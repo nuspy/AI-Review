@@ -1,0 +1,1 @@
+{"name":"mermaid-check","private":true,"version":"0.0.0","description":"Verifica che i diagrammi Mermaid dei report si renderizzino (mermaid locale, nessuna rete a runtime)","dependencies":{"mermaid":"^10.9.1"}}

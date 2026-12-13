@@ -1,0 +1,192 @@
+"""Archivio SQLite per repository (`.aigit/aigit.db`): review, finding, stato delle librerie."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from pathlib import Path
+
+from .models import Finding, STATUS_OPEN
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS review(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  scope TEXT NOT NULL, ref_range TEXT, started REAL, finished REAL,
+  status TEXT, blocked INTEGER DEFAULT 0, summary TEXT
+);
+CREATE TABLE IF NOT EXISTS finding(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  review_id INTEGER NOT NULL REFERENCES review(id),
+  fingerprint TEXT, source TEXT, rule_id TEXT, category TEXT, severity INTEGER,
+  confidence REAL, file TEXT, line_start INTEGER, line_end INTEGER,
+  message TEXT, evidence TEXT, on_changed_line INTEGER, blocking INTEGER DEFAULT 0,
+  status TEXT DEFAULT 'open', extra TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_finding_review ON finding(review_id);
+CREATE INDEX IF NOT EXISTS ix_finding_fp ON finding(fingerprint);
+CREATE TABLE IF NOT EXISTS llm_cache(
+  key TEXT PRIMARY KEY, role TEXT, model TEXT, created REAL, response TEXT,
+  prompt_tokens INTEGER, completion_tokens INTEGER
+);
+CREATE TABLE IF NOT EXISTS llm_call(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, review_id INTEGER, role TEXT, lens TEXT, model TEXT, provider TEXT,
+  cached INTEGER, prompt_tokens INTEGER, completion_tokens INTEGER, seconds REAL, ok INTEGER, error TEXT, created REAL
+);
+-- Stato di una finding per fingerprint: sopravvive tra review (falsi positivi, rinvii, rischio accettato).
+CREATE TABLE IF NOT EXISTS finding_state(
+  fingerprint TEXT PRIMARY KEY, status TEXT NOT NULL, note TEXT, expires REAL, updated REAL
+);
+-- Correzioni proposte (anche su piu' file): `edits` e `base_hashes` bastano per riapplicarle; nulla tocca il progetto
+-- finche' non e' `applied`.
+CREATE TABLE IF NOT EXISTS fix(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, review_id INTEGER, fingerprint TEXT, file TEXT, line INTEGER,
+  model TEXT, created REAL, status TEXT DEFAULT 'proposed', verification TEXT, explanation TEXT,
+  files TEXT, edits TEXT, base_hashes TEXT, diff TEXT, checks TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_fix_fp ON fix(fingerprint);
+-- Piano di review ricavato da reviews.md: l'LLM divide le richieste in sessioni separate; si rifa quando il file cambia.
+CREATE TABLE IF NOT EXISTS review_plan(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, spec_hash TEXT, created REAL, model TEXT, source TEXT, steps TEXT, ignored TEXT
+);
+-- Verifica delle librerie: chiave (ecosistema, nome, versione, fonte); non si rifa finche' valida.
+CREATE TABLE IF NOT EXISTS dep_check(
+  ecosystem TEXT, name TEXT, version TEXT, source TEXT,
+  status TEXT, checked_at REAL, db_stamp TEXT, max_severity INTEGER, kev INTEGER DEFAULT 0,
+  epss REAL, exploit_public INTEGER DEFAULT 0, fixed_in TEXT, result TEXT,
+  PRIMARY KEY(ecosystem, name, version, source)
+);
+"""
+
+
+class Store:
+    def __init__(self, repo: Path):
+        self.repo = repo
+        d = repo / ".aigit"
+        d.mkdir(exist_ok=True)
+        gi = d / ".gitignore"
+        if not gi.exists():
+            gi.write_text("aigit.db*\nreports/\ncache/\n", encoding="utf-8")
+        self.db = sqlite3.connect(d / "aigit.db")
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(SCHEMA)
+
+    def close(self) -> None:
+        self.db.close()
+
+    # --- review / finding -------------------------------------------------
+    def start_review(self, scope: str, ref_range: str = "") -> int:
+        cur = self.db.execute(
+            "INSERT INTO review(scope, ref_range, started, status) VALUES(?,?,?,?)",
+            (scope, ref_range, time.time(), "running"))
+        self.db.commit()
+        return int(cur.lastrowid)
+
+    def finish_review(self, review_id: int, blocked: bool, summary: dict) -> None:
+        self.db.execute(
+            "UPDATE review SET finished=?, status=?, blocked=?, summary=? WHERE id=?",
+            (time.time(), "done", int(blocked), json.dumps(summary), review_id))
+        self.db.commit()
+
+    def add_finding(self, review_id: int, f: Finding, blocking: bool) -> int:
+        state = self.finding_state(f.fingerprint)
+        status = state["status"] if state else f.status
+        cur = self.db.execute(
+            """INSERT INTO finding(review_id, fingerprint, source, rule_id, category, severity, confidence,
+               file, line_start, line_end, message, evidence, on_changed_line, blocking, status, extra)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (review_id, f.fingerprint, f.source, f.rule_id, f.category, int(f.severity), f.confidence,
+             f.file, f.line_start, f.line_end, f.message, f.evidence, int(f.on_changed_line),
+             int(blocking and status == STATUS_OPEN), status, json.dumps(f.extra)))
+        f.status = status
+        return int(cur.lastrowid)
+
+    def findings(self, review_id: int, status: str | None = None) -> list[sqlite3.Row]:
+        q, args = "SELECT * FROM finding WHERE review_id=?", [review_id]
+        if status:
+            q += " AND status=?"
+            args.append(status)
+        return self.db.execute(q + " ORDER BY severity DESC, file, line_start", args).fetchall()
+
+    def finding_dicts(self, review_id: int) -> list[dict]:
+        return [dict(r) | {"extra": json.loads(r["extra"] or "{}")} for r in self.findings(review_id)]
+
+    def update_summary(self, review_id: int, **kw) -> None:
+        row = self.db.execute("SELECT summary FROM review WHERE id=?", (review_id,)).fetchone()
+        data = json.loads(row["summary"] or "{}") | kw
+        self.db.execute("UPDATE review SET summary=? WHERE id=?", (json.dumps(data), review_id))
+        self.db.commit()
+
+    # --- cache e registro delle chiamate LLM ---------------------------------
+    def llm_cache_get(self, key: str):
+        return self.db.execute("SELECT * FROM llm_cache WHERE key=?", (key,)).fetchone()
+
+    def llm_cache_put(self, key: str, role: str, model: str, response: str, pt: int, ct: int) -> None:
+        self.db.execute("INSERT OR REPLACE INTO llm_cache VALUES(?,?,?,?,?,?,?)",
+                        (key, role, model, time.time(), response, pt, ct))
+        self.db.commit()
+
+    def llm_log(self, review_id, role, lens, model, provider, cached, pt, ct, seconds, ok, error="") -> None:
+        self.db.execute("INSERT INTO llm_call(review_id,role,lens,model,provider,cached,prompt_tokens,"
+                        "completion_tokens,seconds,ok,error,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (review_id, role, lens, model, provider, int(cached), pt, ct, seconds, int(ok), error, time.time()))
+        self.db.commit()
+
+    # --- correzioni proposte -------------------------------------------------
+    def add_fix(self, review_id, fingerprint: str, file: str, line: int, p) -> int:
+        cur = self.db.execute(
+            "INSERT INTO fix(review_id,fingerprint,file,line,model,created,verification,explanation,files,edits,"
+            "base_hashes,diff,checks) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (review_id, fingerprint, file, line, p.model, time.time(), p.verification, p.explanation,
+             json.dumps(p.files), json.dumps(p.edits), json.dumps(p.base_hashes), p.diff, json.dumps(p.checks)))
+        self.db.commit()
+        return int(cur.lastrowid)
+
+    def get_fix(self, fix_id: int) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM fix WHERE id=?", (fix_id,)).fetchone()
+
+    def fixes(self, fingerprint: str | None = None) -> list[sqlite3.Row]:
+        if fingerprint:
+            return self.db.execute("SELECT * FROM fix WHERE fingerprint=? ORDER BY id DESC", (fingerprint,)).fetchall()
+        return self.db.execute("SELECT * FROM fix ORDER BY id DESC").fetchall()
+
+    def latest_fix(self, fingerprint: str) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM fix WHERE fingerprint=? AND status!='discarded' ORDER BY id DESC LIMIT 1",
+                               (fingerprint,)).fetchone()
+
+    def set_fix_status(self, fix_id: int, status: str) -> None:
+        self.db.execute("UPDATE fix SET status=? WHERE id=?", (status, fix_id))
+        self.db.commit()
+
+    # --- piano di review (reviews.md) -----------------------------------------
+    def add_plan(self, spec_hash: str, model: str, source: str, steps: list, ignored: list) -> int:
+        cur = self.db.execute("INSERT INTO review_plan(spec_hash,created,model,source,steps,ignored) VALUES(?,?,?,?,?,?)",
+                              (spec_hash, time.time(), model, source, json.dumps(steps), json.dumps(ignored)))
+        self.db.commit()
+        return int(cur.lastrowid)
+
+    def latest_plan(self) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM review_plan ORDER BY id DESC LIMIT 1").fetchone()
+
+    def latest_review(self) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM review ORDER BY id DESC LIMIT 1").fetchone()
+
+    # --- stato per fingerprint (falso positivo, rinvio, rischio accettato) -----
+    def finding_state(self, fingerprint: str) -> sqlite3.Row | None:
+        row = self.db.execute("SELECT * FROM finding_state WHERE fingerprint=?", (fingerprint,)).fetchone()
+        if row and row["expires"] and row["expires"] < time.time():
+            return None
+        return row
+
+    def mark(self, fingerprint: str, status: str, note: str = "", expires: float | None = None) -> None:
+        self.db.execute(
+            "INSERT INTO finding_state(fingerprint,status,note,expires,updated) VALUES(?,?,?,?,?) "
+            "ON CONFLICT(fingerprint) DO UPDATE SET status=excluded.status, note=excluded.note, "
+            "expires=excluded.expires, updated=excluded.updated",
+            (fingerprint, status, note, expires, time.time()))
+        self.db.execute("UPDATE finding SET status=?, blocking=0 WHERE fingerprint=?", (status, fingerprint))
+        self.db.commit()
+
+    def clear_mark(self, fingerprint: str) -> None:
+        self.db.execute("DELETE FROM finding_state WHERE fingerprint=?", (fingerprint,))
+        self.db.execute("UPDATE finding SET status=? WHERE fingerprint=?", (STATUS_OPEN, fingerprint))
+        self.db.commit()

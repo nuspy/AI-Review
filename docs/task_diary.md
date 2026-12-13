@@ -1,0 +1,52 @@
+# Diario dei task — aigit-review
+
+Aggiornato il 13/12/2026.
+
+## In corso adesso
+- Fase 3 e 3b finite (vedi «Fatti»). In corso: commit, README e pubblicazione su GitHub (nuspy/AI-Review) e voce nel profilo nuspy, richiesti dall'utente.
+
+## In coda (senza GPU)
+- Piccole rifiniture della fase 1: togliere i doppioni tra advisory dello stesso problema (GHSA e PYSEC), aggiungere Semgrep, copertura dei test e fonte Exploit-DB.
+- Diagrammi del documento: oggi solo per Python, JS/TS e Java (grafo dei file) e classi Python; tutti gli altri linguaggi con tree-sitter nella fase 3.
+- Nella GUI (fase 4): scheda per vedere e modificare `reviews.md`, bottone «Rifai le sessioni» (stesso codice di `aigit plan refresh`) e bottone «Esporta».
+- Pulsante «Esporta» nella GUI (il comando `aigit export` c'è già).
+- Fase 5b: pre-studio dei ticket (scarico, collegamento al codice, analisi preliminare, implementazione proposta, bozze di commento ed email con approvazione).
+- Giudizio dell'LLM sui criteri di lente da affinare dopo la prima prova con un modello vero (soglie di confidenza, lunghezza dei prompt).
+- Fase 4: GUI web in React.
+- Fase 5: integrazione ticket (Jira per primo) con verifica dei criteri e azioni dopo il push.
+- Fase 6: altri linguaggi (Java con Spring, Rust, C#, JS/TS, Go).
+- Fase 7: generazione dei test.
+- Fase 8: skill per agente e pacchettizzazione.
+
+## In coda (con GPU)
+- Prova con un modello locale vero via llmswitch (LM Studio).
+
+## Decisioni in attesa dell'utente
+- Come mappare gli stati dei ticket (si scopre dal workflow del Jira collegato, quando si arriva alla fase ticket).
+
+## Fatti
+- 13/12/2026: fase 3 finita. Grafo del codice con tree-sitter (Python, Java, JS/TS, Rust, C#, Go): simboli, import e riferimenti pesati per vicinanza; un nome ambiguo non viene indovinato. Il contesto collegato (chi usa il codice e cosa usa) arriva al modello a profondità per coesione o a numero fisso di salti. Correzioni su più file (`aigit fix propose|show|apply|discard|list`): il modello propone modifiche «cerca e sostituisci», si provano in una copia temporanea (sintassi, analizzatori, test) e si scrivono nel progetto solo con `apply`, senza mai committare. Verificato con test su progetto Python reale con pytest, fine riga CRLF conservata, file cambiato dopo la proposta rifiutato. Import per Rust, C# e Go anche nei diagrammi del report.
+- 13/12/2026: fase 3b finita. `reviews.md` per ogni progetto con le regole supplementari del team; l'LLM le divide in sessioni separate (una chiamata propria per tema, con solo le sue istruzioni) e rifà la divisione quando il file cambia o a richiesta (`aigit plan refresh`); senza modello si divide per titoli; richieste non verificabili leggendo il codice elencate a parte. Comandi `aigit spec init|show|open|path` e `aigit plan show|refresh`. Il bottone nella GUI e la scheda di modifica arrivano con la GUI (fase 4). 90 test automatici passano.
+- 13/12/2026: piano approvato (file di piano nella cartella utente di Claude).
+- 13/12/2026: creata la cartella del progetto, il repository git e l'ambiente Python con Ruff e Bandit.
+- 13/12/2026: fase 0 e 1 finite e verificate. Hook pre-push vero in un repo di prova con remote locale: il push con codice difettoso e una libreria vulnerabile viene bloccato; dopo aver segnato falsi positivi e un rischio accettato il push passa. Hook pre-commit solo su richiesta. Export SARIF funzionante. Gitleaks non è installato su questo PC (lo strumento viene saltato con un avviso).
+- 13/12/2026: fase 1b finita e verificata. Lo stato delle librerie si salva e non si rifà finché è valido; ricontrollo a richiesta (`aigit deps --recheck`); versioni diverse della stessa libreria sono voci separate; dati reali da OSV, più KEV ed EPSS. Parser per Python, npm, Cargo, Maven, NuGet e Go.
+- 13/12/2026: 14 test automatici passano (senza rete, OSV simulato).
+- 13/12/2026: ogni review scrive un documento Markdown con cosa è stato fatto, trovato, cambiato e NON cambiato, più diagrammi Mermaid (architettura e dipendenze, classi, librerie, flusso della review, vicinato di ogni problema bloccante). I diagrammi sono stati disegnati davvero con Mermaid locale in Chrome senza interfaccia: 6 su 6 si renderizzano e un diagramma rotto di prova viene riconosciuto. Gli advisory doppi (GHSA e PYSEC) ora sono fusi.
+- 13/12/2026: fase 2 finita. Collegamento ai modelli tramite llmswitch (un provider per ruolo: triage, review, judge, fix, study), cache delle risposte, registro delle chiamate, consenso esplicito per il cloud (anche i CLI ad abbonamento contano come cloud), mai caricamento di modelli in VRAM da parte di aigit. Triage dei risultati statici, tre lenti (semplicità, sicurezza, architettura), giudice di conferma, segreti rimossi dai prompt, file sensibili mai inviati, righe inventate dal modello scartate. In modalità consiglio i finding LLM non bloccano mai; in modalità blocco solo con confidenza e gravità sufficienti. Comandi `aigit llm status|add|use|test|lenses`. Provato con un server HTTP finto, registro vero e hook vero; 47 test automatici passano. NON ancora provato con un modello vero (LM Studio e vLLM erano spenti).
+- 13/12/2026: export `aigit export` in md, md-img (diagrammi come immagini SVG), html (file unico), pdf, sarif, json e bundle zip. Verificato a vista l'HTML su desktop e a 390 px (nessuno scorrimento orizzontale). 26 test automatici passano.
+
+## Decisioni già prese
+- Motore in Python, GUI web locale in React con API FastAPI.
+- Modelli LLM collegati tramite la libreria dell'utente `C:\Projects\llmswitch` (niente LiteLLM).
+- Hook `pre-push` più comandi `aigit push/commit/review`.
+- Le librerie già verificate non si riverificano finché lo stato è valido; ricontrollo sempre possibile a mano.
+- Ogni azione sui ticket richiede sempre l'approvazione di una persona, anche i cambi di stato. Nessuna modalità automatica.
+- L'hook pre-commit è facoltativo: si attiva solo dalla GUI o con un comando esplicito.
+- Soglie uguali per tutti i branch.
+- Jira: supportare sia Cloud sia Data Center, con OAuth o token personale a seconda della configurazione.
+- Tutto resta in locale (GUI e dati sul PC).
+- Alla prima esecuzione i problemi già presenti diventano "debito" e bloccano solo i nuovi (baseline).
+
+## Altri progetti aperti
+- Nessuno collegato a questo.

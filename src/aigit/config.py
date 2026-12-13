@@ -1,0 +1,110 @@
+"""Configurazione per progetto: `.aigit/config.yml` (committabile, senza segreti)."""
+from __future__ import annotations
+
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+DEFAULTS: dict[str, Any] = {
+    "analyzers": {
+        # nome -> {enabled, blocking_from (gravita' minima che blocca), options...}
+        "ruff": {"enabled": True, "blocking_from": "high"},
+        "bandit": {"enabled": True, "blocking_from": "high"},
+        "gitleaks": {"enabled": True, "blocking_from": "medium"},
+        "semgrep": {"enabled": False, "blocking_from": "high", "config": "auto"},
+        "coverage": {"enabled": False, "blocking_from": "high", "min_total": 0, "min_changed": 0},
+    },
+    "gate": {
+        "block_from": "high",          # gravita' minima che blocca, se l'analizzatore non dice altro
+        "block_preexisting": False,    # problemi su righe non toccate dal diff: passabili
+        "fail_on_tool_missing": False,
+        "llm_mode": "advisory",        # off | advisory | blocking
+        "llm_unreachable": "open",     # open = non blocca | closed = blocca
+    },
+    "deps": {
+        "enabled": True,
+        "mode": "online",              # online | cache-only | offline
+        "ttl_days": 14,                # 0 = mai riverificare in automatico
+        "sources": ["osv", "kev", "epss"],
+        "block_from": "high",
+        "block_if_kev": True,
+    },
+    "llm": {
+        "registry_app": "aigit",       # registro llmswitch in %LOCALAPPDATA%/<app>/llm_providers.json
+        "registry_path": "",           # oppure un file preciso
+        "cloud_consent": False,        # il codice esce dal PC solo se lo consenti (provider cloud o CLI ad abbonamento)
+        "load_models": False,          # mai caricare un modello in VRAM di iniziativa di aigit
+        "lenses": ["simplicity", "security", "architecture"],
+        "triage": True,
+        "triage_min_severity": "medium",
+        "triage_can_unblock": False,   # il triage LLM puo' togliere il blocco a un finding statico (confidenza >= 0.8)
+        "judge_from": "high",          # seconda passata di conferma per i finding LLM da questa gravita'
+        "block_from": "high",          # gravita' minima dei finding LLM che bloccano (solo con gate.llm_mode: blocking)
+        "min_confidence": 0.6,
+        "max_units": 30, "max_unit_lines": 150, "max_calls": 80,
+        "temperature": 0.1, "reasoning": "none", "max_tokens": 1500, "timeout_s": 180,
+        "context": {                   # codice collegato mostrato al modello insieme all'unita' in revisione
+            "enabled": True,
+            "mode": "auto",            # auto = per coesione | depth = numero fisso di salti
+            "depth": 1,                # salti, solo con mode: depth
+            "max_depth": 3,            # tetto dei salti in modo auto
+            "min_score": 0.45,         # coesione minima in modo auto (cala a ogni salto)
+            "decay": 0.8,
+            "max_items": 6, "max_lines_each": 50, "max_chars": 6000,
+            "callers": True,           # chi usa questo codice (impatto di una modifica)
+            "callees": True,           # cosa usa questo codice (per capirlo)
+        },
+    },
+    "spec": {                          # specifiche supplementari di review scritte dal team (reviews.md)
+        "enabled": True,
+        "path": "reviews.md",
+        "max_steps": 8,                # sessioni separate in cui l'LLM divide le richieste
+        "max_chars": 20000,            # oltre questo il file viene troncato
+    },
+    "fixes": {
+        "auto": "off",                 # off | blocking: genera da solo la correzione dei finding bloccanti a fine review
+        "max_auto": 3,
+        "verify": True,                # prova la correzione in una copia temporanea (sintassi, strumenti, test)
+        "run_tests": "auto",           # auto = comando rilevato o `test_command` | never
+        "test_command": "",            # es. "pytest -x -q"; vuoto = rilevamento automatico (Python, Go, Rust)
+        "test_timeout_s": 300,
+        "llm_recheck": True,           # per i finding da LLM: un secondo parere sul fatto che la patch li risolva
+        "max_files": 6,                # file toccabili da una sola correzione
+        "copy_limit_mb": 300,          # oltre questo la copia temporanea non si fa e la correzione resta «non verificata»
+        "context": {"mode": "auto", "depth": 1},
+    },
+    "report": {"enabled": True, "auto_export": [], "browser": "", "dir": ".aigit/reports", "max_nodes": 30, "depth": 1, "snippet_lines": 3},
+    "paths": {"exclude": [".git", ".venv", "venv", "node_modules", "target", "build", "dist", "__pycache__", ".aigit"]},
+}
+
+
+def _merge(base: dict, over: dict) -> dict:
+    out = deepcopy(base)
+    for k, v in (over or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def config_path(repo: Path) -> Path:
+    return repo / ".aigit" / "config.yml"
+
+
+def load(repo: Path) -> dict[str, Any]:
+    p = config_path(repo)
+    if p.exists():
+        data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+        return _merge(DEFAULTS, data)
+    return deepcopy(DEFAULTS)
+
+
+def write_default(repo: Path) -> Path:
+    p = config_path(repo)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    if not p.exists():
+        p.write_text(yaml.safe_dump(DEFAULTS, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    return p

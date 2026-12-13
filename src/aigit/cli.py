@@ -1,0 +1,668 @@
+"""Comando `aigit`: install/uninstall, review, gate, findings, mark, baseline, deps, push/commit, hook."""
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from . import config as cfgmod
+from . import gitutil, hooks, scope as scopemod
+from .models import STATUS_DEFERRED, STATUS_FALSE_POSITIVE, STATUS_ACCEPTED, Severity
+from .pipeline import finding_rows, run_review
+from .sarif import to_sarif
+from .store import Store
+
+_ANSI = {4: "\033[1;31m", 3: "\033[31m", 2: "\033[33m", 1: "\033[36m", 0: "\033[90m"}
+_MARKS = {"false_positive": "falso positivo", "accepted": "rischio accettato", "deferred": "rinviato/debito",
+          "fixed": "corretto"}
+
+
+def _repo(args) -> Path:
+    return gitutil.repo_root(Path(args.repo).resolve() if getattr(args, "repo", None) else Path.cwd())
+
+
+def _parse_scope(repo: Path, spec: str, cfg: dict):
+    kind, _, arg = spec.partition(":")
+    return scopemod.build(repo, kind, arg, cfg["paths"]["exclude"])
+
+
+def _print_findings(rows: list[dict], out=sys.stderr, color: bool | None = None) -> None:
+    color = out.isatty() if color is None else color
+    for r in rows:
+        sev = Severity(r["severity"])
+        tag = f"{sev.label.upper():8}"
+        if color:
+            tag = f"{_ANSI[int(sev)]}{tag}\033[0m"
+        grey = r["status"] != "open"
+        where = f"{r['file']}:{r['line_start']}" if r["line_start"] else r["file"]
+        flag = "BLOCCA " if r.get("blocking") else ""
+        st = f" [{_MARKS.get(r['status'], r['status'])}]" if grey else ""
+        pre = " (preesistente)" if not r["on_changed_line"] else ""
+        print(f"  {flag}{tag} {where} [{r['source']}:{r['rule_id']}] {r['message']}{st}{pre}  #{r['fingerprint'][:8]}",
+              file=out)
+
+
+def _summarize(outcome, store: Store, out=sys.stderr) -> None:
+    rows = finding_rows(store, outcome.review_id)
+    for run in outcome.runs:
+        if not run.available:
+            print(f"  (analizzatore {run.name} saltato: {run.skipped_reason})", file=out)
+        elif run.error:
+            print(f"  (analizzatore {run.name} in errore: {run.error})", file=out)
+    if outcome.llm:
+        l = outcome.llm
+        if l.get("enabled"):
+            g = l.get("gateway", {})
+            print(f"  LLM ({l['mode']}, {'locale' if l.get('local') else 'CLOUD'}, {l['provider']}): {l['units']} unità, "
+                  f"{g.get('calls', 0)} chiamate ({g.get('cached', 0)} da cache), {l['findings']} finding, "
+                  f"{l['triage_false_positive']} probabili falsi positivi", file=out)
+        else:
+            print(f"  (controllo LLM non eseguito: {l.get('skipped')})", file=out)
+    if outcome.dep_summary:
+        d = outcome.dep_summary
+        print(f"  librerie: {d['total']} controllate, {d['vulnerable']} vulnerabili, "
+              f"{d['unverified']} non verificabili, {d['from_cache']} dallo stato salvato", file=out)
+    _print_findings(rows, out)
+    if outcome.report_path:
+        print(f"  documento: {outcome.report_path}", file=out)
+    elif outcome.report_error:
+        print(f"  (documento non generato: {outcome.report_error})", file=out)
+    print(f"review #{outcome.review_id} [{outcome.scope.label}]: {len(rows)} finding, "
+          f"{len(outcome.blocking)} bloccanti -> {'BLOCCATO' if outcome.blocked else 'ok'}", file=out)
+
+
+# ---------------------------------------------------------------------------- comandi
+def cmd_install(args) -> int:
+    repo = _repo(args)
+    cfgmod.write_default(repo)
+    Store(repo).close()
+    p = hooks.install(repo, "pre-push")
+    print(f"hook pre-push installato: {p}")
+    from . import spec as specmod
+    sp, created = specmod.init(repo, cfgmod.load(repo))
+    print(f"specifiche di review: {sp} ({'creato col modello: scrivici le tue regole' if created else 'gia presente'})")
+    if args.pre_commit:
+        print(f"hook pre-commit installato: {hooks.install(repo, 'pre-commit')}")
+    return 0
+
+
+def cmd_uninstall(args) -> int:
+    repo = _repo(args)
+    names = ["pre-commit"] if args.pre_commit else ["pre-push", "pre-commit"]
+    for n in names:
+        print(f"{n}: {'rimosso' if hooks.uninstall(repo, n) else 'non installato da aigit'}")
+    return 0
+
+
+def cmd_review(args) -> int:
+    repo = _repo(args)
+    cfg = cfgmod.load(repo)
+    store = Store(repo)
+    sc = _parse_scope(repo, args.scope, cfg)
+    if args.llm:
+        cfg["gate"]["llm_mode"] = args.llm
+    outcome = run_review(store, sc, cfg, recheck_deps=args.recheck_deps, with_deps=not args.no_deps,
+                         dep_mode=args.deps_mode)
+    rows = finding_rows(store, outcome.review_id)
+    if args.json:
+        print(json.dumps({"review_id": outcome.review_id, "blocked": outcome.blocked, "findings": rows}, indent=2))
+    else:
+        _summarize(outcome, store, sys.stdout)
+    if args.sarif:
+        Path(args.sarif).write_text(json.dumps(to_sarif(rows), indent=2), encoding="utf-8")
+    store.close()
+    return 1 if outcome.blocked else 0
+
+
+def cmd_report(args) -> int:
+    from . import report
+    repo = _repo(args)
+    cfg = cfgmod.load(repo)
+    store = Store(repo)
+    rv = store.db.execute("SELECT id FROM review WHERE id=?", (args.review,)).fetchone() if args.review         else store.latest_review()
+    if not rv:
+        print("nessuna review", file=sys.stderr)
+        return 2
+    p = report.generate(store, rv["id"], cfg)
+    print(p)
+    if args.open:
+        import os
+        os.startfile(p) if hasattr(os, "startfile") else subprocess.call(["xdg-open", str(p)])
+    store.close()
+    return 0
+
+
+def cmd_export(args) -> int:
+    from .report import export as exp
+    repo = _repo(args)
+    cfg = cfgmod.load(repo)
+    store = Store(repo)
+    rv = store.db.execute("SELECT id FROM review WHERE id=?", (args.review,)).fetchone() if args.review         else store.latest_review()
+    if not rv:
+        print("nessuna review", file=sys.stderr)
+        return 2
+    try:
+        files = exp.export(store, rv["id"], cfg, args.format, Path(args.out) if args.out else None)
+    except exp.ExportError as e:
+        print(f"export non riuscito: {e}", file=sys.stderr)
+        return 1
+    finally:
+        store.close()
+    for f in files:
+        print(f)
+    if args.open and files:
+        import os
+        main_file = next((f for f in files if f.suffix in (".html", ".pdf")), files[0])
+        os.startfile(main_file) if hasattr(os, "startfile") else subprocess.call(["xdg-open", str(main_file)])
+    return 0
+
+
+def _gateway(args):
+    from .llm import LlmGateway
+    repo = _repo(args)
+    return repo, LlmGateway(cfgmod.load(repo))
+
+
+def cmd_llm(args) -> int:
+    from .llm.gateway import ROLES, FALLBACK, LlmUnavailable
+    from .llm.lenses import load_lenses
+    repo, gw = _gateway(args)
+    if args.llm_cmd == "status":
+        try:
+            reg = gw.registry
+        except LlmUnavailable as e:
+            print(e)
+            return 1
+        print(f"registro: {reg.path}")
+        from llmswitch.providers import TYPES
+        from .llm.gateway import _is_local
+        pub = reg.public()
+        raw = {p.get('id'): p for p in reg.load().get('providers', [])}
+        for p in pub["providers"]:
+            loc = _is_local(raw.get(p['id'], {}), TYPES.get(p['type'], {}))
+            print(f"  provider {p['id']:<14} {p['type']:<12} modello {p['model'] or '-':<30} "
+                  f"{'locale' if loc else 'CLOUD'}")
+        if not pub["providers"]:
+            print("  nessun provider: aigit llm add <tipo> --model <modello>  (poi aigit llm use all <id>)")
+        for role in ROLES:
+            ok, why = gw.available(role)
+            print(f"  ruolo {role:<8} -> {'OK ' + why if ok else 'non disponibile: ' + why}")
+        print(f"  consenso cloud: {'SI' if gw.lcfg.get('cloud_consent') else 'no'}; "
+              f"caricamento modelli in VRAM: {'si' if gw.lcfg.get('load_models') else 'mai'}")
+        return 0
+    if args.llm_cmd == "add":
+        prov = {"type": args.type, "model": args.model or ""}
+        for k, v in (("base_url", args.base_url), ("api_key", args.api_key), ("id", args.id)):
+            if v:
+                prov[k] = v
+        print(gw.registry.add(prov).get("id", "ok"))
+        return 0
+    if args.llm_cmd == "use":
+        roles = ROLES if args.role == "all" else (args.role,)
+        for r in roles:
+            gw.registry.assign(r, args.provider)
+        print(f"assegnato {args.provider} a: {', '.join(roles)}")
+        return 0
+    if args.llm_cmd == "test":
+        try:
+            r = gw.complete(args.role, "You answer with a single word.", "Reply with the single word: ok",
+                            use_cache=False, max_tokens=64)
+        except LlmUnavailable as e:
+            print(f"NON funziona: {e}")
+            return 1
+        print(f"risposta: {r.text!r}  modello: {r.model}  provider: {r.provider}  {r.seconds:.1f}s")
+        return 0
+    if args.llm_cmd == "lenses":
+        enabled = set(gw.lcfg.get("lenses", []))
+        for l in load_lenses(repo).values():
+            print(f"  {'[x]' if l.id in enabled else '[ ]'} {l.id:<14} {l.name:<28} {l.category:<13} "
+                  f"{'blocca' if l.blocking else 'consiglia':<9} ({l.source})")
+        return 0
+    return 2
+
+
+def cmd_gate(args) -> int:
+    repo = _repo(args)
+    store = Store(repo)
+    last = store.latest_review()
+    if not last:
+        print("nessuna review", file=sys.stderr)
+        return 2
+    blocking = [r for r in store.findings(last["id"]) if r["blocking"]]
+    print(f"review #{last['id']}: {len(blocking)} bloccanti")
+    store.close()
+    return 1 if blocking else 0
+
+
+def cmd_findings(args) -> int:
+    repo = _repo(args)
+    store = Store(repo)
+    last = store.latest_review()
+    rows = finding_rows(store, last["id"]) if last else []
+    if args.status:
+        rows = [r for r in rows if r["status"] == args.status]
+    if args.min_severity:
+        rows = [r for r in rows if r["severity"] >= int(Severity.parse(args.min_severity))]
+    if args.json:
+        print(json.dumps(rows, indent=2))
+    else:
+        _print_findings(rows, sys.stdout)
+    store.close()
+    return 0
+
+
+def _resolve_fp(store: Store, prefix: str) -> str:
+    rows = store.db.execute("SELECT DISTINCT fingerprint FROM finding WHERE fingerprint LIKE ?", (prefix + "%",)).fetchall()
+    if len(rows) != 1:
+        raise SystemExit(f"fingerprint '{prefix}': {'nessuno' if not rows else 'ambiguo'}")
+    return rows[0][0]
+
+
+def cmd_mark(args) -> int:
+    repo = _repo(args)
+    store = Store(repo)
+    fp = _resolve_fp(store, args.fingerprint)
+    status = {"false-positive": STATUS_FALSE_POSITIVE, "accepted": STATUS_ACCEPTED, "deferred": STATUS_DEFERRED}[args.status]
+    store.mark(fp, status, args.note or "")
+    print(f"{fp}: {status}")
+    store.close()
+    return 0
+
+
+def cmd_unmark(args) -> int:
+    store = Store(_repo(args))
+    store.clear_mark(_resolve_fp(store, args.fingerprint))
+    store.close()
+    return 0
+
+
+def _print_plan(pr, out=None) -> None:
+    out = out or sys.stdout
+    how = {"llm": "divise dal modello", "fallback": "divise per titoli (nessun modello)"}.get(pr.source, pr.source)
+    print(f"{len(pr.steps)} sessioni di revisione separate, {how}:", file=out)
+    for s in pr.steps:
+        flags = ", ".join(x for x in (("BLOCCANTE" if s["blocking"] else ""), (f"solo {', '.join(s['files'])}" if s["files"] else ""),
+                                      f"gravita max {s['severity_cap']}") if x)
+        print(f"  - {s['id']}: {s['title']} ({flags})", file=out)
+    for i in pr.ignored:
+        print(f"  non verificabile leggendo il codice: {i['text'][:90]} -> {i['reason']}", file=out)
+    if pr.note:
+        print(f"  nota: {pr.note}", file=out)
+
+
+def cmd_spec(args) -> int:
+    from . import spec as specmod
+    repo = _repo(args)
+    cfg = cfgmod.load(repo)
+    p = specmod.spec_path(repo, cfg)
+    if args.spec_cmd == "init":
+        path, created = specmod.init(repo, cfg)
+        print(f"{'creato' if created else 'esiste gia'}: {path}")
+        return 0
+    if args.spec_cmd == "path":
+        print(p)
+        return 0
+    if args.spec_cmd == "show":
+        if not p.is_file():
+            print(f"{p} non esiste: `aigit spec init` lo crea")
+            return 1
+        print(p.read_text(encoding="utf-8"))
+        return 0
+    # open: crea il file se manca e lo apre nel programma predefinito (la GUI avra' lo stesso comando nella sua scheda)
+    specmod.init(repo, cfg)
+    how = specmod.open_in_editor(p)
+    print(f"aperto con {how}: {p}")
+    print("Quando lo salvi, la divisione in sessioni si rifa da sola alla prossima review (o subito: aigit plan refresh).")
+    return 0
+
+
+def cmd_plan(args) -> int:
+    from . import plan as planmod
+    from . import spec as specmod
+    from .llm import LlmGateway
+    repo = _repo(args)
+    cfg = cfgmod.load(repo)
+    store = Store(repo)
+    try:
+        if args.plan_cmd == "refresh":
+            pr = planmod.ensure(store, LlmGateway(cfg, store), cfg, repo, force=True)
+            if pr is None:
+                print(f"{specmod.spec_path(repo, cfg)} manca o non contiene richieste: niente da dividere")
+                return 1
+            _print_plan(pr)
+            return 0
+        row = store.latest_plan()
+        if row is None:
+            print("nessun piano: si crea alla prima review con reviews.md compilato, o con `aigit plan refresh`")
+            return 1
+        pr = planmod._from_row(row)
+        text, _ = specmod.read(repo, cfg)
+        if args.json:
+            print(json.dumps({"steps": pr.steps, "ignored": pr.ignored, "source": pr.source, "spec_hash": pr.spec_hash,
+                              "stale": specmod.digest(text) != pr.spec_hash}, indent=2))
+            return 0
+        _print_plan(pr)
+        if text and specmod.digest(text) != pr.spec_hash:
+            print("  ATTENZIONE: reviews.md e' cambiato dopo questo piano: si rifa alla prossima review (o `aigit plan refresh`).")
+        return 0
+    finally:
+        store.close()
+
+
+def _print_fix(row) -> None:
+    files = json.loads(row["files"])
+    print(f"correzione #{row['id']} per {row['file']}:{row['line']} [{row['fingerprint'][:8]}]  "
+          f"stato: {row['status']}  verifica: {row['verification']}  modello: {row['model']}")
+    if row["explanation"]:
+        print(f"  {row['explanation']}")
+    print(f"  file toccati: {', '.join(files)}")
+    for ck in json.loads(row["checks"]):
+        mark = {True: "ok ", False: "NO ", None: "-- "}[ck["ok"]]
+        print(f"  [{mark}] {ck['name']}: {ck['detail']}")
+
+
+def cmd_fix(args) -> int:
+    from . import fixes
+    from .llm import LlmGateway
+    from .llm.gateway import LlmUnavailable
+    repo = _repo(args)
+    cfg = cfgmod.load(repo)
+    store = Store(repo)
+    try:
+        if args.fix_cmd == "list":
+            for r in store.fixes(args.fingerprint and _resolve_fp(store, args.fingerprint)):
+                print(f"  #{r['id']:<4} {r['status']:<9} {r['verification']:<10} {r['file']}:{r['line']} "
+                      f"[{r['fingerprint'][:8]}] {', '.join(json.loads(r['files']))}")
+            return 0
+        if args.fix_cmd == "show":
+            row = store.get_fix(args.id)
+            if row is None:
+                print(f"correzione #{args.id} inesistente")
+                return 1
+            _print_fix(row)
+            print("\n" + row["diff"])
+            return 0
+        if args.fix_cmd == "apply":
+            try:
+                files = fixes.apply_fix(store, repo, args.id, cfg, force=args.force)
+            except ValueError as e:
+                print(f"non applicata: {e}")
+                return 1
+            print(f"applicata nei file: {', '.join(files)}\n"
+                  f"(nessun commit fatto: guarda `git diff`, poi rilancia `aigit review` per confermare)")
+            return 0
+        if args.fix_cmd == "discard":
+            store.set_fix_status(args.id, "discarded")
+            print(f"correzione #{args.id} scartata")
+            return 0
+        # propose
+        last = store.latest_review() if args.review is None else None
+        rid = args.review or (last["id"] if last else None)
+        if rid is None:
+            print("nessuna review: lancia prima `aigit review`")
+            return 1
+        rows = [r for r in finding_rows(store, rid) if r["fingerprint"].startswith(args.fingerprint)]
+        if len(rows) != 1:
+            print(f"finding «{args.fingerprint}» nella review #{rid}: {'nessuno' if not rows else 'ambiguo'}")
+            return 1
+        gw = LlmGateway(cfg, store)
+        try:
+            p = fixes.propose_fix(store, gw, cfg, repo, rows[0], verify=False if args.no_verify else None,
+                                  mode=args.mode, depth=args.depth, review_id=rid)
+        except LlmUnavailable as e:
+            print(f"nessuna correzione: {e}")
+            return 1
+        _print_fix(store.get_fix(p.fix_id))
+        print("\n" + p.diff)
+        print(f"Per applicarla: aigit fix apply {p.fix_id}   |   per scartarla: aigit fix discard {p.fix_id}")
+        return 0
+    finally:
+        store.close()
+
+
+def cmd_baseline(args) -> int:
+    """Congela i problemi esistenti come «debito»: restano in lista ma non bloccano; bloccano solo i nuovi."""
+    repo = _repo(args)
+    cfg = cfgmod.load(repo)
+    store = Store(repo)
+    outcome = run_review(store, _parse_scope(repo, "all", cfg), cfg, with_deps=True)
+    n = 0
+    for r in store.findings(outcome.review_id, "open"):
+        store.mark(r["fingerprint"], STATUS_DEFERRED, "baseline")
+        n += 1
+    print(f"baseline: {n} problemi esistenti segnati come debito")
+    store.close()
+    return 0
+
+
+def cmd_deps(args) -> int:
+    from .deps import check_dependencies, inventory
+    repo = _repo(args)
+    cfg = cfgmod.load(repo)
+    if args.mode:
+        cfg["deps"]["mode"] = args.mode
+    store = Store(repo)
+    inv = inventory(repo, exclude=tuple(cfg["paths"]["exclude"]))
+    only = None
+    if args.recheck and args.recheck != "all":
+        name, _, ver = args.recheck.partition("@")
+        only = {d.key for d in inv if d.name == name and (not ver or d.version == ver)}
+    results = check_dependencies(store, inv, cfg, recheck=bool(args.recheck), only=only)
+    if args.json:
+        print(json.dumps([{"ecosystem": r.dep.ecosystem, "name": r.dep.name, "version": r.dep.version,
+                           "file": r.dep.file, "status": r.status, "from_cache": r.from_cache,
+                           "checked_at": r.checked_at, "kev": r.kev, "max_severity": r.max_severity,
+                           "vulns": r.vulns, "note": r.note} for r in results], indent=2))
+    else:
+        import datetime as dt
+        for r in results:
+            when = dt.datetime.fromtimestamp(r.checked_at).strftime("%Y-%m-%d %H:%M") if r.checked_at else "-"
+            src = "cache" if r.from_cache else "rete" if r.checked_at else "-"
+            ids = ", ".join(v["id"] for v in r.vulns)
+            print(f"{r.status:10} {r.dep.ecosystem:9} {r.dep.name}@{r.dep.version or '?'}  "
+                  f"verificata {when} ({src}) {ids} {r.note}")
+    store.close()
+    return 0
+
+
+def _run_git(args, cmd: str) -> int:
+    return subprocess.call(["git", cmd, *args.git_args])
+
+
+def cmd_push(args) -> int:
+    repo = _repo(args)
+    if not hooks.status(repo)["pre-push"]:     # senza hook installato la review si fa qui
+        cfg = cfgmod.load(repo)
+        store = Store(repo)
+        sc = _parse_scope(repo, "range:@{u}..HEAD", cfg)
+        out = run_review(store, sc, cfg)
+        _summarize(out, store)
+        store.close()
+        if out.blocked:
+            return 1
+    return _run_git(args, "push")
+
+
+def cmd_commit(args) -> int:
+    repo = _repo(args)
+    cfg = cfgmod.load(repo)
+    store = Store(repo)
+    out = run_review(store, _parse_scope(repo, "staged", cfg), cfg, dep_mode="cache-only")
+    _summarize(out, store)
+    store.close()
+    return 1 if out.blocked else _run_git(args, "commit")
+
+
+def cmd_hook(args) -> int:
+    try:
+        return _hook(args)
+    except Exception as e:  # un difetto dello strumento non deve bloccare il lavoro dell'utente
+        print(f"aigit: errore interno, controlli NON eseguiti ({type(e).__name__}: {e})", file=sys.stderr)
+        return 0
+
+
+def _hook(args) -> int:
+    repo = gitutil.repo_root(Path.cwd())
+    if hooks.skipped():
+        print("aigit: AIGIT_SKIP=1, controlli saltati", file=sys.stderr)
+        return 0
+    cfg = cfgmod.load(repo)
+    store = Store(repo)
+    try:
+        if args.name == "pre-commit":
+            out = run_review(store, scopemod.build(repo, "staged", "", cfg["paths"]["exclude"]), cfg,
+                             dep_mode="cache-only")
+            _summarize(out, store)
+            return 1 if out.blocked else 0
+        remote = args.hook_args[0] if args.hook_args else "origin"
+        blocked = False
+        for line in sys.stdin.read().splitlines():
+            parts = line.split()
+            if len(parts) < 4:
+                continue
+            _lref, lsha, _rref, rsha = parts[:4]
+            rng = gitutil.push_range(repo, remote, lsha, rsha)
+            if not rng:
+                continue
+            sc = scopemod.build(repo, "range", rng, cfg["paths"]["exclude"])
+            out = run_review(store, sc, cfg)
+            _summarize(out, store)
+            if out.blocked:
+                blocked = True
+        if blocked:
+            print("\naigit: push BLOCCATO. Correggi, oppure segna un falso positivo "
+                  "(`aigit mark <id> false-positive`), oppure salta con AIGIT_SKIP=1.", file=sys.stderr)
+        return 1 if blocked else 0
+    finally:
+        store.close()
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="aigit", description="Gate di qualita' pre-push")
+    p.add_argument("--repo", help="radice del repository (default: cartella corrente)")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("install", help="installa l'hook pre-push")
+    s.add_argument("--pre-commit", action="store_true", help="installa anche l'hook pre-commit (facoltativo)")
+    s.set_defaults(fn=cmd_install)
+    s = sub.add_parser("uninstall", help="rimuove gli hook")
+    s.add_argument("--pre-commit", action="store_true", help="rimuove solo il pre-commit")
+    s.set_defaults(fn=cmd_uninstall)
+
+    s = sub.add_parser("review", help="esegue una review")
+    s.add_argument("--scope", default="staged", help="staged | all | range:A..B | commit:SHA | dir:PATH | module:PATH")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--sarif", help="scrive anche un file SARIF 2.1.0")
+    s.add_argument("--no-deps", action="store_true")
+    s.add_argument("--recheck-deps", action="store_true", help="ignora lo stato salvato delle librerie")
+    s.add_argument("--deps-mode", choices=["online", "cache-only", "offline"])
+    s.add_argument("--llm", choices=["off", "advisory", "blocking"], help="modo del controllo LLM per questa review")
+    s.set_defaults(fn=cmd_review)
+
+    s = sub.add_parser("report", help="rigenera il documento Markdown con diagrammi Mermaid di una review")
+    s.add_argument("--review", type=int, help="numero della review (default: l'ultima)")
+    s.add_argument("--open", action="store_true", help="apre il documento")
+    s.set_defaults(fn=cmd_report)
+    s = sub.add_parser("export", help="esporta una review: md, md-img (diagrammi come immagini), html, pdf, sarif, json, bundle")
+    s.add_argument("--review", type=int, help="numero della review (default: l'ultima)")
+    s.add_argument("--format", "-f", default="md", choices=["md", "md-img", "html", "pdf", "sarif", "json", "bundle"])
+    s.add_argument("--out", help="cartella (o file) di destinazione; default .aigit/exports/review-N/")
+    s.add_argument("--open", action="store_true")
+    s.set_defaults(fn=cmd_export)
+    s = sub.add_parser("llm", help="provider LLM (via llmswitch) e lenti di revisione")
+    ls = s.add_subparsers(dest="llm_cmd", required=True)
+    ls.add_parser("status", help="provider, ruoli e consenso")
+    a = ls.add_parser("add", help="aggiunge un provider al registro di aigit")
+    a.add_argument("type", help="es. lmstudio, vllm, openai_compat, zai_coding, claude, codex_cli")
+    a.add_argument("--model")
+    a.add_argument("--base-url")
+    a.add_argument("--api-key")
+    a.add_argument("--id")
+    a = ls.add_parser("use", help="assegna un provider a un ruolo (triage|review|judge|fix|study|all)")
+    a.add_argument("role")
+    a.add_argument("provider")
+    a = ls.add_parser("test", help="prova il provider di un ruolo con una domanda banale")
+    a.add_argument("role", nargs="?", default="review")
+    ls.add_parser("lenses", help="elenco delle lenti di revisione")
+    s.set_defaults(fn=cmd_llm)
+    s = sub.add_parser("gate", help="esito dell'ultima review (exit code 1 se bloccata)")
+    s.set_defaults(fn=cmd_gate)
+    s = sub.add_parser("findings", help="finding dell'ultima review")
+    s.add_argument("--status")
+    s.add_argument("--min-severity")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_findings)
+    s = sub.add_parser("mark", help="segna un finding")
+    s.add_argument("fingerprint")
+    s.add_argument("status", choices=["false-positive", "accepted", "deferred"])
+    s.add_argument("--note")
+    s.set_defaults(fn=cmd_mark)
+    s = sub.add_parser("unmark", help="toglie il segno da un finding")
+    s.add_argument("fingerprint")
+    s.set_defaults(fn=cmd_unmark)
+    s = sub.add_parser("spec", help="reviews.md: specifiche supplementari di review del progetto")
+    ss = s.add_subparsers(dest="spec_cmd", required=True)
+    ss.add_parser("init", help="crea reviews.md col modello (non sovrascrive)")
+    ss.add_parser("show", help="stampa reviews.md")
+    ss.add_parser("path", help="percorso di reviews.md")
+    ss.add_parser("open", help="apre reviews.md per modificarlo")
+    s.set_defaults(fn=cmd_spec)
+    s = sub.add_parser("plan", help="le sessioni di revisione ricavate da reviews.md")
+    ps = s.add_subparsers(dest="plan_cmd", required=True)
+    a = ps.add_parser("show", help="sessioni correnti")
+    a.add_argument("--json", action="store_true")
+    ps.add_parser("refresh", help="rifa la divisione in sessioni con il modello")
+    s.set_defaults(fn=cmd_plan)
+    s = sub.add_parser("fix", help="correzioni proposte dal modello (anche su piu' file), provate prima di applicarle")
+    fs = s.add_subparsers(dest="fix_cmd", required=True)
+    a = fs.add_parser("propose", help="genera e verifica la correzione di un finding")
+    a.add_argument("fingerprint", help="inizio del fingerprint mostrato come #xxxxxxxx")
+    a.add_argument("--review", type=int, help="numero della review (predefinito: l'ultima)")
+    a.add_argument("--mode", choices=["auto", "depth"], help="contesto: per coesione o numero fisso di salti")
+    a.add_argument("--depth", type=int, help="salti del grafo con --mode depth")
+    a.add_argument("--no-verify", action="store_true", help="non provarla nella copia temporanea")
+    a = fs.add_parser("show", help="dettagli e diff di una correzione")
+    a.add_argument("id", type=int)
+    a = fs.add_parser("apply", help="scrive la correzione nel progetto (approvazione); non committa")
+    a.add_argument("id", type=int)
+    a.add_argument("--force", action="store_true", help="anche se la verifica e' fallita o non e' stata fatta")
+    a = fs.add_parser("discard", help="scarta una correzione")
+    a.add_argument("id", type=int)
+    a = fs.add_parser("list", help="correzioni salvate")
+    a.add_argument("fingerprint", nargs="?")
+    s.set_defaults(fn=cmd_fix)
+    s = sub.add_parser("baseline", help="congela i problemi esistenti come debito")
+    s.set_defaults(fn=cmd_baseline)
+
+    s = sub.add_parser("deps", help="stato delle librerie (usa lo stato salvato)")
+    s.add_argument("--recheck", nargs="?", const="all", metavar="pkg[@ver]|all", help="riverifica (tutte o una)")
+    s.add_argument("--mode", choices=["online", "cache-only", "offline"])
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_deps)
+
+    for name, fn in (("push", cmd_push), ("commit", cmd_commit)):
+        s = sub.add_parser(name, help=f"git {name} con i controlli")
+        s.add_argument("git_args", nargs=argparse.REMAINDER)
+        s.set_defaults(fn=fn)
+
+    s = sub.add_parser("hook", help=argparse.SUPPRESS)
+    s.add_argument("name", choices=["pre-push", "pre-commit"])
+    s.add_argument("hook_args", nargs="*")
+    s.set_defaults(fn=cmd_hook)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    args = build_parser().parse_args(argv)
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

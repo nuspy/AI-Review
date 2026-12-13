@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aigit-review"
+version = "0.1.0"
+description = "Gate di qualita' pre-push: analisi deterministica + LLM, GUI di triage, integrazione ticket."
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = ["pyyaml>=6", "markdown>=3.5", "requests>=2.28", "tree-sitter>=0.25",
+  "tree-sitter-python", "tree-sitter-java", "tree-sitter-javascript", "tree-sitter-typescript",
+  "tree-sitter-rust", "tree-sitter-c-sharp", "tree-sitter-go"]
+
+[project.optional-dependencies]
+# Collegamento ai provider LLM: libreria locale dell'utente (C:\Projects\llmswitch).
+llm = ["llmswitch"]
+gui = ["fastapi>=0.110", "uvicorn>=0.29"]
+# Analizzatori Python che il progetto stesso puo' lanciare.
+analyzers = ["ruff", "bandit", "coverage"]
+test = ["pytest>=8.0"]
+
+[project.scripts]
+aigit = "aigit.cli:main"
+
+[tool.setuptools.package-data]
+"aigit.report" = ["vendor/*.js"]
+"aigit" = ["lenses/*.md"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
