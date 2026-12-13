@@ -4,7 +4,7 @@ A quality gate that sits between you and `git push`. Before code reaches `origin
 
 Everything runs on your machine. The GUI, the database and the reports are local; code leaves the PC only if you point it at a cloud model and say so explicitly.
 
-> **Status:** the engine, the command line and the first pages of the local GUI (problems, fixes as a GitHub-style diff with inline editing, `reviews.md`) are working and tested. Ticket integration (Jira), test generation, the rest of the GUI and the analyzers for languages other than Python are planned and **not built yet**. See [What is and is not there](#what-is-and-is-not-there).
+> **Status:** the engine, the command line and the local GUI (problems, new review, fixes as a GitHub-style diff with inline editing, libraries, rules, settings) are working and tested. Ticket integration (Jira), test generation, charts in the GUI and the analyzers for languages other than Python are planned and **not built yet**. See [What is and is not there](#what-is-and-is-not-there).
 
 ## How it works
 
@@ -55,22 +55,28 @@ The model answers with search-and-replace edits (`old` → `new`) that must matc
 
 The result is `verified`, `partial`, `unverified` or `failed`; `failed` and `unverified` need `--force` to apply. The code graph supplies the callers of the changed code, so a fix can update them too.
 
-## The GUI (first pages)
+## The GUI
 
-`aigit gui` opens a local page on `127.0.0.1` (a per-launch token and a Host check guard it against other sites in your browser). It is React with no build step, mobile-first (checked at 360 and 390 px wide, no horizontal page scroll, touch targets of 44 px or more), with a light and a dark theme.
+`aigit gui` opens a local page on `127.0.0.1` (a per-launch token and a Host check guard it against other sites in your browser). It is React with no build step, mobile-first (checked at 360 and 390 px wide: no horizontal page scroll, touch targets of 44 px or more, a five-item bottom bar on phones), with a light and a dark theme.
 
-- **Problems:** the last review, sorted by severity and written out in words as well as colour, with a filter: words separated by spaces are AND, `a|b` is OR, `-word` is NOT. False positives stay in the list, greyed out.
-- **A problem:** the code with the offending lines marked, the model's reasoning, buttons for *false positive / accepted risk / defer*, and **Generate fix**.
+- **Problems:** the last review, sorted by severity and written out in words as well as colour. The filter takes words separated by spaces as AND, `a|b` as OR and `-word` as NOT, with switches for case, whole word and regular expression. False positives stay in the list, greyed out. **Export** downloads the review as HTML, Markdown, PDF, SARIF, JSON or a zip, and **Compare** shows what is new, fixed or unchanged against an earlier review.
+- **New review:** pick what to review (staged changes, a commit, from a commit to today, a folder or module, the whole project), see how many files and changed lines that is, choose the model mode and whether to check libraries, and start it. It runs in the background with the current step shown, one at a time.
+- **A problem:** the code with the offending lines marked, the model's reasoning, buttons for *false positive / accepted risk / defer*, **Generate fix**, and an accordion with the **related code** (who calls this code and what it calls), by cohesion or by a fixed number of hops you choose.
 - **A fix as a GitHub-style diff:** light green and red lines, old and new line numbers, `+` and `-` signs, `@@` hunk headers and the changed words highlighted inside a line. Per file you can **edit it inline** (the edit is saved on its own and never touches your project), **restore** the model's version, or **replace just that file**; **replace all** writes every file. Writing always asks for a second click, and a failed or unverified fix needs an explicit "apply anyway". After an edit the checks are marked stale; **Verify again** re-runs them in the temporary copy on your text.
+- **Libraries:** every library and version with its state (vulnerable, clean, unverified), severity, the CISA KEV flag, the version that fixes it, when it was last verified and whether that came from the saved state. Opening the page never uses the network; **Recheck** does, for one library or all.
 - **Rules (`reviews.md`):** view and edit the file, see the review sessions the model derived from it, and rebuild them with a button.
+- **Settings:** what blocks the push, the model controls (mode, thresholds, budgets, cloud consent behind a confirmation), the related-code mode and depth, library rules, fix behaviour, the lenses, each analyzer, which provider serves each role, and installing or removing the git hooks. Every change is validated and written to `.aigit/config.yml`; commands and paths cannot be set from the page.
 
-The review document uses the same diff: a `diff` block that GitHub colours by itself in Markdown, and the same table in the HTML export. The same actions exist as commands: `aigit fix show|apply [--file path]|discard`, `aigit spec open`, `aigit plan refresh`.
+The review document uses the same diff: a `diff` block that GitHub colours by itself in Markdown, and the same table in the HTML export. The same actions exist as commands: `aigit review`, `aigit fix show|apply [--file path]|discard`, `aigit deps --recheck`, `aigit export`, `aigit install`, `aigit spec open`, `aigit plan refresh`.
 
 | | |
 |---|---|
 | ![Problems](docs/screenshots/01-problemi-desktop.png) | ![A fix as a diff](docs/screenshots/03-correzione-diff-desktop.png) |
 | ![Inline edit](docs/screenshots/04-modifica-inline-desktop.png) | ![Dark theme](docs/screenshots/09-correzione-diff-scuro-desktop.png) |
 | ![Rules](docs/screenshots/08-regole-sessioni-desktop.png) | ![In the review document](docs/screenshots/10-documento-review-html.png) |
+| ![New review](docs/screenshots/12-nuova-review-desktop.png) | ![Related code](docs/screenshots/14-codice-collegato-desktop.png) |
+| ![Libraries](docs/screenshots/15-librerie-desktop.png) | ![Settings](docs/screenshots/16-impostazioni-desktop.png) |
+| ![Advanced filters](docs/screenshots/11-filtri-avanzati-desktop.png) | ![Mobile, new review](docs/screenshots/mobile-390-nuova.png) |
 | ![Mobile, problems](docs/screenshots/mobile-390-problemi.png) | ![Mobile, fix](docs/screenshots/mobile-390-correzione.png) |
 
 ## Context that follows the code
@@ -130,11 +136,11 @@ Every review writes a Markdown document: what was done, what was found, what cha
 
 ## What is and is not there
 
-**Working and tested** (100+ automated tests, and the GUI driven end to end in a real Chrome against a running server: every button checked against the backend call it makes and the files it writes; hook, report and export also exercised end to end on a real repository with a bare remote):
-pre-push gate, Ruff/Bandit/Gitleaks analyzers, dependency audit with persisted state, baseline, false-positive handling, SARIF, review document and exports, LLM stage (triage, lenses, judge, cache, redaction, cloud consent), code graph and context expansion, verified multi-file fixes, `reviews.md` sessions, GUI pages for problems, fixes and rules.
+**Working and tested** (120+ automated tests, and the GUI driven end to end in a real Chrome against a running server, 100+ checks: every button checked against the backend call it makes and the files it writes; hook, report and export also exercised end to end on a real repository with a bare remote):
+pre-push gate, Ruff/Bandit/Gitleaks analyzers, dependency audit with persisted state, baseline, false-positive handling, SARIF, review document and exports, LLM stage (triage, lenses, judge, cache, redaction, cloud consent), code graph and context expansion, verified multi-file fixes, `reviews.md` sessions, and the GUI (problems, new review, fixes, libraries, rules, settings, export, compare).
 
 **Not built yet:**
-- The rest of the GUI: new-review launcher, accordions for related code and dependencies, charts, the libraries tab, settings (blocking vs passable, thresholds, providers, hook), export button. What exists is listed above.
+- Charts in the GUI (a treemap by folder, the dependency graph, severity by category), the tests tab, editing a lens's text and adding a provider from the page. What exists is listed above.
 - Ticket integration (Jira Cloud and Data Center first, behind a provider interface): checking code against a ticket's acceptance criteria, post-push updates and a pre-study of a ticket. Every ticket action will require explicit human approval.
 - Analyzers for Java/Spring, Rust, C#, JS/TS and Go (the graph, units and dependency audit already cover them; the linters and SAST adapters do not).
 - Generated tests, a test-coverage gate, Semgrep, and an agent skill.

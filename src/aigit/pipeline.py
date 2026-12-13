@@ -51,18 +51,28 @@ def _line_text(repo: Path, f: Finding, cache: dict[str, list[str]]) -> str:
 
 def run_review(store: Store, scope: Scope, cfg: dict, recheck_deps: bool = False,
                with_deps: bool = True, dep_mode: str | None = None, with_llm: bool = True,
-               llm_transport=None) -> Outcome:
+               llm_transport=None, progress=None) -> Outcome:
+    """`progress(testo)`: chiamata a ogni fase (per la GUI); un suo errore non ferma la review."""
+    def note(msg: str) -> None:
+        if progress:
+            try:
+                progress(msg)
+            except Exception:  # noqa: BLE001
+                pass
+
     if dep_mode:
         cfg = {**cfg, "deps": {**cfg["deps"], "mode": dep_mode}}
     rid = store.start_review(scope.label, scope.ref_range)
     out = Outcome(rid, scope)
 
     for a in az.select(cfg, scope):
+        note(f"analizzatore {a.name}")
         run = a.analyze(scope)
         out.runs.append(run)
         out.findings += run.findings
 
     if with_deps and cfg["deps"].get("enabled", True):
+        note("librerie")
         inv = inventory(scope.repo, exclude=tuple(cfg["paths"]["exclude"]))
         if inv:
             results = check_dependencies(store, inv, cfg, recheck=recheck_deps)
@@ -84,6 +94,7 @@ def run_review(store: Store, scope: Scope, cfg: dict, recheck_deps: bool = False
     llm_mode = cfg["gate"].get("llm_mode", "advisory")
     unreachable_block = None
     if with_llm and llm_mode != "off":
+        note("controllo con il modello")
         try:
             gw = LlmGateway(cfg, store, transport=llm_transport)
             stage = run_stage(store, gw, cfg, scope, out.findings, rid)
@@ -97,6 +108,7 @@ def run_review(store: Store, scope: Scope, cfg: dict, recheck_deps: bool = False
         except Exception as e:  # un difetto dello stadio LLM non deve fermare ne' cambiare il gate deterministico
             out.llm = {"enabled": False, "mode": llm_mode, "skipped": f"errore interno: {type(e).__name__}: {e}"}
 
+    note("stato dei finding e gate")
     cache: dict[str, list[str]] = {}
     for f in out.findings:
         if not f.fingerprint:
@@ -129,6 +141,7 @@ def run_review(store: Store, scope: Scope, cfg: dict, recheck_deps: bool = False
         "branch": gitutil.current_branch(scope.repo),
         "head": gitutil.git(scope.repo, "rev-parse", "HEAD", check=False).strip()})
     if cfg.get("report", {}).get("enabled", True):
+        note("documento")
         try:                                   # un errore del documento non deve mai cambiare l'esito del gate
             out.report_path = report.generate(store, rid, cfg)
             store.update_summary(rid, report=str(out.report_path))

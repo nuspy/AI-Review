@@ -1,0 +1,384 @@
+"""Altre API della GUI: nuova review in background, impostazioni, librerie, codice collegato, export, confronto.
+
+Tutto passa dal token e dal controllo dell'host di `server.create_app`; qui si aggiungono solo le rotte.
+"""
+from __future__ import annotations
+
+import re
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import yaml
+from fastapi import Body, Depends, FastAPI
+from fastapi.responses import FileResponse
+
+from .. import config as cfgmod
+from .. import context as ctxmod
+from .. import gitutil, hooks, scope as scopemod
+from ..graph import CodeGraph
+from ..llm import LlmGateway
+from ..llm.gateway import ROLES
+from ..llm.lenses import load_lenses
+from ..llm.units import build_units
+from ..models import Severity
+from ..pipeline import run_review
+from ..report import export as exp
+from ..store import Store
+
+SEV = ["info", "low", "medium", "high", "critical"]
+_REF = re.compile(r"^[\w./^~@{}-]+(\.\.\.?[\w./^~@{}-]+)?$")
+
+# chiave puntata -> regola. Solo cio' che e' qui si puo' cambiare dalla GUI (niente comandi da eseguire, niente percorsi).
+SETTINGS: dict[str, dict] = {
+    "gate.block_from": {"enum": SEV, "label": "Gravità minima che blocca il push"},
+    "gate.block_preexisting": {"type": "bool", "label": "Blocca anche i problemi già presenti (su righe non toccate)"},
+    "gate.llm_mode": {"enum": ["off", "advisory", "blocking"], "label": "Controllo del modello: spento · solo consigli · può bloccare"},
+    "gate.llm_unreachable": {"enum": ["open", "closed"], "label": "Se il modello non risponde: non bloccare · bloccare"},
+    "gate.fail_on_tool_missing": {"type": "bool", "label": "Blocca se manca uno strumento di analisi"},
+    "deps.enabled": {"type": "bool", "label": "Controlla le librerie"},
+    "deps.mode": {"enum": ["online", "cache-only", "offline"], "label": "Librerie: rete · solo stato salvato · offline"},
+    "deps.ttl_days": {"type": "int", "min": 0, "max": 365, "label": "Giorni di validità di una verifica (0 = mai riverificare da sola)"},
+    "deps.block_from": {"enum": SEV, "label": "Librerie: gravità minima che blocca"},
+    "deps.block_if_kev": {"type": "bool", "label": "Blocca se la vulnerabilità è sfruttata attivamente (CISA KEV)"},
+    "llm.triage": {"type": "bool", "label": "Il modello giudica i risultati degli strumenti"},
+    "llm.triage_min_severity": {"enum": SEV, "label": "Triage da questa gravità"},
+    "llm.triage_can_unblock": {"type": "bool", "label": "Il triage può togliere il blocco a un problema statico"},
+    "llm.judge_from": {"enum": SEV, "label": "Seconda passata di conferma da questa gravità"},
+    "llm.block_from": {"enum": SEV, "label": "Finding del modello: gravità minima che blocca"},
+    "llm.min_confidence": {"type": "float", "min": 0, "max": 1, "label": "Confidenza minima per bloccare"},
+    "llm.max_calls": {"type": "int", "min": 1, "max": 1000, "label": "Chiamate al modello al massimo per review"},
+    "llm.max_units": {"type": "int", "min": 1, "max": 500, "label": "Funzioni/classi rivedute al massimo per review"},
+    "llm.cloud_consent": {"type": "bool", "label": "Consenso a mandare il codice a modelli nel cloud"},
+    "llm.context.enabled": {"type": "bool", "label": "Mostra al modello il codice collegato"},
+    "llm.context.mode": {"enum": ["auto", "depth"], "label": "Codice collegato: per coesione · numero fisso di salti"},
+    "llm.context.depth": {"type": "int", "min": 0, "max": 5, "label": "Salti (modo «numero fisso»)"},
+    "llm.context.max_depth": {"type": "int", "min": 1, "max": 5, "label": "Salti al massimo (modo «per coesione»)"},
+    "llm.context.min_score": {"type": "float", "min": 0, "max": 1, "label": "Coesione minima (modo «per coesione»)"},
+    "fixes.auto": {"enum": ["off", "blocking"], "label": "Genera da sola la correzione dei problemi bloccanti"},
+    "fixes.verify": {"type": "bool", "label": "Prova le correzioni in una copia temporanea"},
+    "fixes.run_tests": {"enum": ["auto", "never"], "label": "Esegui i test nella verifica"},
+    "spec.enabled": {"type": "bool", "label": "Usa reviews.md"},
+    "spec.max_steps": {"type": "int", "min": 1, "max": 20, "label": "Sessioni al massimo ricavate da reviews.md"},
+}
+
+
+def _get(d: dict, dotted: str):
+    for k in dotted.split("."):
+        d = d.get(k, {}) if isinstance(d, dict) else {}
+    return d
+
+
+def _set(d: dict, dotted: str, value) -> None:
+    keys = dotted.split(".")
+    for k in keys[:-1]:
+        d = d.setdefault(k, {})
+    d[keys[-1]] = value
+
+
+def _check(key: str, value, rule: dict, lenses: set[str]):
+    """Valore normalizzato, o ValueError con il motivo."""
+    if key == "llm.lenses":
+        if not isinstance(value, list) or not all(isinstance(x, str) and x in lenses for x in value):
+            raise ValueError("lenti sconosciute")
+        return value
+    if "enum" in rule:
+        if value not in rule["enum"]:
+            raise ValueError(f"valori ammessi: {', '.join(rule['enum'])}")
+        return value
+    t = rule["type"]
+    if t == "bool":
+        if not isinstance(value, bool):
+            raise ValueError("serve vero/falso")
+        return value
+    if t in ("int", "float"):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("serve un numero")
+        v = int(value) if t == "int" else float(value)
+        if not (rule["min"] <= v <= rule["max"]):
+            raise ValueError(f"tra {rule['min']} e {rule['max']}")
+        return v
+    raise ValueError("regola sconosciuta")
+
+
+def register(app: FastAPI, repo: Path, ctx, fail) -> None:
+    jobs: dict[str, dict] = {}
+    lock = threading.Lock()
+    graph_cache: dict = {}
+
+    # ------------------------------------------------------------------ scelta dello scope
+    @app.get("/api/git/refs")
+    def refs(c=Depends(ctx)):
+        cfg, _ = c
+        log = gitutil.git(repo, "log", "--pretty=format:%h%x1f%s%x1f%cr", "-n", "30", check=False)
+        commits = [dict(zip(("sha", "subject", "when"), l.split("\x1f"))) for l in log.splitlines() if l]
+        branches = [b.strip() for b in gitutil.git(repo, "branch", "--format=%(refname:short)", check=False).splitlines() if b.strip()]
+        skip = set(cfg["paths"]["exclude"])
+        dirs = sorted({f.split("/")[0] for f in gitutil.tracked_files(repo) if "/" in f and f.split("/")[0] not in skip})
+        try:
+            staged = len(gitutil.changed_files(repo, staged=True))
+        except Exception:  # noqa: BLE001
+            staged = 0
+        return {"commits": commits, "branches": branches, "dirs": dirs, "staged": staged,
+                "branch": gitutil.current_branch(repo)}
+
+    def build_scope(spec: str, cfg: dict):
+        kind, _, arg = spec.partition(":")
+        if kind not in ("staged", "range", "commit", "dir", "module", "all"):
+            raise ValueError("tipo di scope sconosciuto")
+        if kind in ("range", "commit") and (not arg or arg.startswith("-") or not _REF.match(arg)):
+            raise ValueError("riferimento git non valido")
+        if kind in ("dir", "module"):
+            p = (repo / arg).resolve()
+            if not arg or not p.is_relative_to(repo.resolve()) or not p.is_dir():
+                raise ValueError("cartella non valida")
+        try:
+            return scopemod.build(repo, kind, arg, cfg["paths"]["exclude"])
+        except Exception as e:  # noqa: BLE001
+            raise ValueError(f"scope non valido: {e}") from e
+
+    @app.get("/api/scope")
+    def scope_preview(spec: str, c=Depends(ctx)):
+        cfg, _ = c
+        try:
+            sc = build_scope(spec, cfg)
+        except ValueError as e:
+            fail(422, str(e))
+        lines = None if sc.lines is None else sum(len(v) for v in sc.lines.values())
+        return {"label": sc.label, "files": len(sc.files), "changed_lines": lines, "sample": sc.files[:12]}
+
+    # ------------------------------------------------------------------ nuova review in background
+    @app.post("/api/reviews")
+    def start_review(body: dict = Body(...), c=Depends(ctx)):
+        cfg, _ = c
+        spec = str(body.get("spec", ""))
+        llm = body.get("llm", "default")
+        if llm not in ("default", "off", "advisory", "blocking"):
+            fail(422, "modalità del modello non valida")
+        try:
+            build_scope(spec, cfg)
+        except ValueError as e:
+            fail(422, str(e))
+        with lock:
+            if any(j["state"] == "running" for j in jobs.values()):
+                fail(409, "c'è già una review in corso: aspetta che finisca")
+            jid = uuid.uuid4().hex[:10]
+            jobs[jid] = {"id": jid, "state": "running", "message": "avvio", "started": time.time(), "spec": spec}
+
+        def work() -> None:
+            store = Store(repo)
+            try:
+                cfg2 = cfgmod.load(repo)
+                if llm in ("advisory", "blocking"):
+                    cfg2["gate"]["llm_mode"] = llm
+                out = run_review(store, build_scope(spec, cfg2), cfg2, with_deps=bool(body.get("deps", True)),
+                                 recheck_deps=bool(body.get("recheck_deps", False)), with_llm=llm != "off",
+                                 progress=lambda m: jobs[jid].update(message=m))
+                jobs[jid].update(state="done", review_id=out.review_id, blocked=out.blocked,
+                                 findings=len(out.findings), blocking=len(out.blocking), message="finita")
+            except Exception as e:  # noqa: BLE001
+                jobs[jid].update(state="error", message=f"{type(e).__name__}: {e}")
+            finally:
+                jobs[jid]["finished"] = time.time()
+                store.close()
+
+        threading.Thread(target=work, daemon=True, name=f"review-{jid}").start()
+        return dict(jobs[jid])
+
+    @app.get("/api/jobs/{job_id}")
+    def job(job_id: str):
+        j = jobs.get(job_id)
+        if j is None:
+            fail(404, "job inesistente")
+        return dict(j, seconds=round((j.get("finished") or time.time()) - j["started"], 1))
+
+    # ------------------------------------------------------------------ impostazioni
+    def _settings_view(cfg: dict, store: Store) -> dict:
+        gw = LlmGateway(cfg, store)
+        catalog = load_lenses(repo)
+        enabled = set(cfg["llm"].get("lenses", []))
+        roles = []
+        for r in ROLES:
+            ok, why = gw.available(r)
+            roles.append({"role": r, "ok": ok, "detail": why})
+        providers, assigned = [], {}
+        try:
+            from llmswitch.providers import TYPES
+            from ..llm.gateway import _is_local
+            reg = gw.registry
+            raw = {p.get("id"): p for p in reg.load().get("providers", [])}
+            providers = [{"id": p["id"], "type": p["type"], "model": p.get("model", ""),
+                          "local": _is_local(raw.get(p["id"], {}), TYPES.get(p["type"], {}))}
+                         for p in reg.public()["providers"]]
+            assigned = {r: (reg.provider_for(r) or {}).get("id", "") for r in ROLES}
+        except Exception:  # noqa: BLE001
+            pass
+        return {"values": {k: _get(cfg, k) for k in SETTINGS},
+                "schema": {k: {kk: vv for kk, vv in v.items()} for k, v in SETTINGS.items()},
+                "lenses": [{"id": l.id, "name": l.name, "category": l.category, "blocking": l.blocking,
+                            "source": l.source, "enabled": l.id in enabled} for l in catalog.values()],
+                "analyzers": {n: {"enabled": a.get("enabled", True), "blocking_from": a.get("blocking_from", "high")}
+                              for n, a in cfg["analyzers"].items()},
+                "roles": roles, "providers": providers, "assigned": assigned, "hooks": hooks.status(repo)}
+
+    @app.get("/api/settings")
+    def settings_get(c=Depends(ctx)):
+        return _settings_view(*c)
+
+    @app.put("/api/settings")
+    def settings_put(body: dict = Body(...), c=Depends(ctx)):
+        cfg, store = c
+        changes = body.get("changes")
+        if not isinstance(changes, dict) or not changes:
+            fail(422, "nessuna modifica")
+        lens_ids = set(load_lenses(repo))
+        errors, ok = {}, {}
+        for key, value in changes.items():
+            try:
+                if key == "llm.lenses":
+                    ok[key] = _check(key, value, {}, lens_ids)
+                elif key.startswith("analyzers."):
+                    _, name, field = (key.split(".") + ["", ""])[:3]
+                    if name not in cfg["analyzers"] or field not in ("enabled", "blocking_from"):
+                        raise ValueError("analizzatore o campo sconosciuto")
+                    ok[key] = _check(key, value, {"type": "bool"} if field == "enabled" else {"enum": SEV}, lens_ids)
+                elif key in SETTINGS:
+                    ok[key] = _check(key, value, SETTINGS[key], lens_ids)
+                else:
+                    raise ValueError("impostazione non modificabile da qui")
+            except ValueError as e:
+                errors[key] = str(e)
+        if errors:
+            fail(422, "; ".join(f"{k}: {v}" for k, v in errors.items()))
+        path = cfgmod.config_path(repo)
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
+        data = data or {}
+        for k, v in ok.items():
+            _set(data, k, v)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+        return _settings_view(cfgmod.load(repo), store)
+
+    @app.post("/api/hooks")
+    def hooks_post(body: dict = Body(...)):
+        name, action = body.get("name"), body.get("action")
+        if name not in ("pre-push", "pre-commit") or action not in ("install", "uninstall"):
+            fail(422, "hook o azione non valida")
+        if action == "install":
+            hooks.install(repo, name)
+        else:
+            hooks.uninstall(repo, name)
+        return hooks.status(repo)
+
+    @app.post("/api/llm/assign")
+    def llm_assign(body: dict = Body(...), c=Depends(ctx)):
+        cfg, store = c
+        role, prov = body.get("role"), body.get("provider")
+        if role not in ROLES:
+            fail(422, "ruolo sconosciuto")
+        try:
+            reg = LlmGateway(cfg, store).registry
+            if prov not in [p["id"] for p in reg.public()["providers"]]:
+                fail(422, "provider sconosciuto")
+            reg.assign(role, prov)
+        except Exception as e:  # noqa: BLE001
+            if getattr(e, "status_code", None):
+                raise
+            fail(422, f"{type(e).__name__}: {e}")
+        return _settings_view(cfg, store)
+
+    # ------------------------------------------------------------------ librerie
+    def _deps_rows(store: Store, cfg: dict, recheck: bool, only=None) -> list[dict]:
+        from ..deps import check_dependencies, inventory
+        cfg = {**cfg, "deps": {**cfg["deps"], "mode": cfg["deps"]["mode"] if recheck else "cache-only"}}
+        inv = inventory(repo, exclude=tuple(cfg["paths"]["exclude"]))
+        res = check_dependencies(store, inv, cfg, recheck=recheck, only=only)
+        versions: dict[tuple, set] = {}
+        for r in res:
+            versions.setdefault((r.dep.ecosystem, r.dep.name), set()).add(r.dep.version)
+        rows = [{"ecosystem": r.dep.ecosystem, "name": r.dep.name, "version": r.dep.version or "", "file": r.dep.file,
+                 "direct": getattr(r.dep, "direct", None), "status": r.status, "from_cache": r.from_cache,
+                 "checked_at": r.checked_at, "kev": r.kev, "max_severity": r.max_severity, "note": r.note,
+                 "versions": len(versions[(r.dep.ecosystem, r.dep.name)]),
+                 "vulns": [{"id": v["id"], "severity": v.get("effective", v["severity"]), "kev": v.get("kev", False),
+                            "fixed": v.get("fixed", []), "summary": str(v.get("summary", ""))[:160]} for v in r.vulns]}
+                for r in res]
+        order = {"vulnerable": 0, "error": 1, "unverified": 2, "clean": 3}
+        return sorted(rows, key=lambda r: (order.get(r["status"], 9), -r["max_severity"], r["name"], r["version"]))
+
+    @app.get("/api/deps")
+    def deps_get(c=Depends(ctx)):
+        cfg, store = c
+        return {"ttl_days": cfg["deps"]["ttl_days"], "mode": cfg["deps"]["mode"], "items": _deps_rows(store, cfg, False)}
+
+    @app.post("/api/deps/recheck")
+    def deps_recheck(body: dict = Body(default={}), c=Depends(ctx)):
+        cfg, store = c
+        only = None
+        if body.get("name"):
+            from ..deps import inventory
+            inv = inventory(repo, exclude=tuple(cfg["paths"]["exclude"]))
+            only = {d.key for d in inv if d.name == body["name"] and (not body.get("version") or d.version == body["version"])}
+            if not only:
+                fail(404, "libreria non trovata")
+        return {"ttl_days": cfg["deps"]["ttl_days"], "mode": cfg["deps"]["mode"], "items": _deps_rows(store, cfg, True, only)}
+
+    # ------------------------------------------------------------------ codice collegato a un problema
+    def _graph(cfg: dict) -> CodeGraph:
+        head = gitutil.git(repo, "rev-parse", "HEAD", check=False).strip()
+        key = (head, round(time.time() / 90))
+        if graph_cache.get("key") != key:
+            graph_cache.update(key=key, graph=CodeGraph.build(repo, gitutil.tracked_files(repo), cfg["paths"]["exclude"]))
+        return graph_cache["graph"]
+
+    @app.get("/api/findings/{finding_id}/related")
+    def related(finding_id: int, mode: str = "", depth: int | None = None, c=Depends(ctx)):
+        cfg, store = c
+        f = store.get_finding(finding_id)
+        if f is None:
+            fail(404, "finding inesistente")
+        if mode not in ("", "auto", "depth") or (depth is not None and not 0 <= depth <= 5):
+            fail(422, "modo o profondità non validi")
+        if not f["file"] or not (repo / f["file"]).is_file():
+            return {"items": [], "note": "il finding non punta a un file del progetto"}
+        line = f["line_start"] or 1
+        units, _ = build_units(repo, [f["file"]], {f["file"]: {line}}, max_lines=int(cfg["llm"].get("max_unit_lines", 150)),
+                               max_units=1)
+        if not units:
+            return {"items": [], "note": "nessuna unità di codice attorno alla riga"}
+        u = units[0]
+        items = ctxmod.expand(_graph(cfg), repo, u.file, u.start, u.end, cfg, mode=mode or None, depth=depth)
+        return {"unit": {"file": u.file, "start": u.start, "end": u.end, "symbol": u.symbol},
+                "items": [{"file": r.file, "start": r.start, "end": r.end, "symbol": r.symbol, "kind": r.kind,
+                           "relation": r.relation, "hop": r.depth, "score": r.score, "text": r.text} for r in items]}
+
+    # ------------------------------------------------------------------ export e confronto
+    @app.get("/api/reviews/{review_id}/export")
+    def export_review(review_id: int, format: str = "html", c=Depends(ctx)):
+        cfg, store = c
+        if format not in ("md", "html", "pdf", "sarif", "json", "bundle"):
+            fail(422, "formato non valido")
+        if store.db.execute("SELECT 1 FROM review WHERE id=?", (review_id,)).fetchone() is None:
+            fail(404, "review inesistente")
+        try:
+            files = exp.export(store, review_id, cfg, format)
+        except exp.ExportError as e:
+            fail(422, str(e))
+        main = files[-1] if format == "bundle" else files[0]
+        return FileResponse(main, filename=main.name)
+
+    @app.get("/api/reviews/{a}/compare/{b}")
+    def compare(a: int, b: int, c=Depends(ctx)):
+        _, store = c
+        ra, rb = store.finding_dicts(a), store.finding_dicts(b)
+        if not ra and store.db.execute("SELECT 1 FROM review WHERE id=?", (a,)).fetchone() is None:
+            fail(404, "review inesistente")
+        fa, fb = {x["fingerprint"]: x for x in ra}, {x["fingerprint"]: x for x in rb}
+
+        def brief(x: dict) -> dict:
+            return {"id": x["id"], "severity_label": Severity(x["severity"]).label, "file": x["file"], "line": x["line_start"],
+                    "rule": f"{x['source']}:{x['rule_id']}", "message": x["message"], "status": x["status"]}
+        return {"a": a, "b": b, "new": [brief(fb[k]) for k in fb if k not in fa],
+                "fixed": [brief(fa[k]) for k in fa if k not in fb],
+                "same": [brief(fb[k]) for k in fb if k in fa]}

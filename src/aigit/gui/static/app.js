@@ -180,37 +180,67 @@
           ${busy ? html`<span className="spin"></span>` : "✨"} ${live.length ? "Genera un'altra correzione" : "Genera correzione"}</button>
       </div>
       ${busy && html`<p className="muted">Il modello sta scrivendo e verificando la correzione: può volerci un po'.</p>`}
+      <${Related} id=${f.id} />
       ${live.length ? html`<${FixView} key=${live[0].id} fixId=${live[0].id} toast=${toast} onChange=${reload} />`
         : html`<p className="muted">Nessuna correzione ancora. Con «Genera correzione» il modello la scrive, la prova in una copia temporanea del progetto e te la mostra come diff: il progetto non cambia finché non scegli di sostituire.</p>`}
     </div>`;
   }
 
-  // ---------------------------------------------------------------- elenco problemi con filtro E / O / NON
-  function matches(item, query) {
-    const hay = `${item.file} ${item.rule_id} ${item.source} ${item.message} ${item.category} ${item.severity_label} ${SEV_IT[item.severity_label]} ${STATUS_IT[item.status] || ""}`.toLowerCase();
-    return query.toLowerCase().split(/\s+/).filter(Boolean).every((t) => {
-      const neg = t.startsWith("-") && t.length > 1; const body = neg ? t.slice(1) : t;
-      const hit = body.split("|").filter(Boolean).some((p) => hay.includes(p));
-      return neg ? !hit : hit;
-    });
+  // ---------------------------------------------------------------- elenco problemi con filtro E / O / NON (+ maiuscole, parola intera, regex)
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  function makeMatcher(query, o) {
+    const terms = query.split(/\s+/).filter(Boolean).map((t) => { const neg = t.startsWith("-") && t.length > 1; return { neg, alts: (neg ? t.slice(1) : t).split("|").filter(Boolean) }; });
+    let bad = false;
+    const test = (hay, p) => {
+      if (o.re) { try { return new RegExp(p, o.cs ? "" : "i").test(hay); } catch (e) { bad = true; return false; } }
+      const h = o.cs ? hay : hay.toLowerCase(), q = o.cs ? p : p.toLowerCase();
+      if (o.word) return new RegExp("(^|[^\\p{L}\\p{N}_])" + esc(q) + "($|[^\\p{L}\\p{N}_])", "u").test(h);
+      return h.includes(q);
+    };
+    const fn = (item) => {
+      const hay = `${item.file} ${item.rule_id} ${item.source} ${item.message} ${item.category} ${item.severity_label} ${SEV_IT[item.severity_label]} ${STATUS_IT[item.status] || ""}`;
+      return terms.every((t) => { const hit = t.alts.some((p) => test(hay, p)); return t.neg ? !hit : hit; });
+    };
+    fn.invalid = () => bad;
+    return fn;
   }
-  function ReviewPage({ id, reviews }) {
+
+  function Compare({ current, reviews, toast }) {
+    const [other, setOther] = useState("");
+    const [d, setD] = useState(null);
+    const older = reviews.filter((r) => r.id < current);
+    useEffect(() => { setD(null); if (other) api("GET", `/reviews/${other}/compare/${current}`).then(setD).catch((e) => toast(e.message, true)); }, [other, current]);
+    if (!older.length) return null;
+    const list = (title, items, cls) => html`<div><b>${title} (${items.length})</b>${items.map((f) => html`<div key=${f.id} className="row" style=${{ margin: "4px 0" }}><${Sev} label=${f.severity_label} /> <a href=${"#/finding/" + f.id}><code>${f.file}${f.line ? ":" + f.line : ""}</code></a> <span className="muted">${f.rule}</span></div>`)}</div>`;
+    return html`<details className="card acc"><summary><b>Confronta con una review precedente</b></summary>
+      <div className="row" style=${{ margin: "8px 0" }}><label htmlFor="cmp" className="muted">Rispetto a</label>
+        <select id="cmp" value=${other} onChange=${(e) => setOther(e.target.value)}><option value="">scegli…</option>${older.map((r) => html`<option key=${r.id} value=${r.id}>#${r.id} · ${r.scope}</option>`)}</select></div>
+      ${d && html`<div>${list("Nuovi", d.new)}${list("Corretti", d.fixed)}<p className="muted">${d.same.length} invariati.</p></div>`}
+    </details>`;
+  }
+
+  function ReviewPage({ id, reviews, toast }) {
     const rid = id || (reviews[0] && reviews[0].id);
     const [s] = useLoad(() => (rid ? api("GET", `/reviews/${rid}`) : Promise.resolve(null)), [rid]);
     const [q, setQ] = useState("");
     const [grey, setGrey] = useState(true);
     const [sort, setSort] = useState("sev");
+    const [o, setO] = useState({ cs: false, word: false, re: false });
+    const [fmt, setFmt] = useState("html");
+    const [exporting, setExporting] = useState(false);
     const rv = s.data;
+    const matcher = useMemo(() => makeMatcher(q, o), [q, o]);
     const list = useMemo(() => {
       if (!rv) return [];
-      const l = rv.findings.filter((f) => matches(f, q) && (grey || f.status === "open"));
+      const l = rv.findings.filter((f) => matcher(f) && (grey || f.status === "open"));
       const key = { sev: (a, b) => b.severity - a.severity || a.file.localeCompare(b.file), file: (a, b) => a.file.localeCompare(b.file) || (a.line || 0) - (b.line || 0), rule: (a, b) => a.rule_id.localeCompare(b.rule_id) }[sort];
       return l.sort(key);
-    }, [rv, q, grey, sort]);
-    if (!rid) return html`<div className="card"><h1>Nessuna review ancora</h1><p>Lancia <code>aigit review</code> in questo progetto, oppure fai un <code>git push</code> con l'hook installato.</p></div>`;
+    }, [rv, matcher, grey, sort]);
+    if (!rid) return html`<div className="card"><h1>Nessuna review ancora</h1><p>Lancia una review dalla scheda <a href="#/new">Nuova</a>, oppure <code>aigit review</code>, oppure fai un <code>git push</code> con l'hook installato.</p></div>`;
     if (s.error) return html`<p className="banner">${s.error}</p>`;
     if (!rv) return html`<p className="muted"><span className="spin"></span> Carico…</p>`;
     const counts = {}; rv.findings.filter((f) => f.status === "open").forEach((f) => { counts[f.severity_label] = (counts[f.severity_label] || 0) + 1; });
+    const flag = (k, label, title) => html`<label className="check" title=${title}><input type="checkbox" checked=${o[k]} onChange=${(e) => setO({ ...o, [k]: e.target.checked })} /> ${label}</label>`;
     return html`<div>
       <div className="row"><h1 className="grow" style=${{ margin: 0 }}>Review #${rv.id} <span className="muted" style=${{ fontWeight: 400 }}>${rv.scope}</span></h1>
         <span className=${"chip " + (rv.blocked ? "block" : "ok")}>${rv.blocked ? "PUSH BLOCCATO" : "push consentito"}</span></div>
@@ -218,13 +248,21 @@
         ${!Object.keys(counts).length && html`<span className="muted">nessun problema aperto</span>`}</p>
       ${rv.llm && rv.llm.plan && html`<p className="muted">Sessioni da <code>reviews.md</code>: ${rv.llm.plan.steps.join(" · ")}</p>`}
       <div className="row card">
-        <div className="grow"><label className="muted" htmlFor="q">Filtra: parole separate da spazio = E · <code>a|b</code> = O · <code>-parola</code> = NON</label>
+        <div className="grow"><label className="muted" htmlFor="q">Filtra: spazio = E · <code>a|b</code> = O · <code>-parola</code> = NON</label>
           <input id="q" type="search" style=${{ width: "100%" }} value=${q} placeholder="es. bandit -test alta|media" onChange=${(e) => setQ(e.target.value)} /></div>
         <div><label className="muted" htmlFor="sort">Ordina</label><br/><select id="sort" value=${sort} onChange=${(e) => setSort(e.target.value)}>
           <option value="sev">gravità</option><option value="file">file</option><option value="rule">regola</option></select></div>
-        <label className="check"><input type="checkbox" checked=${grey} onChange=${(e) => setGrey(e.target.checked)} /> mostra anche i grigi</label>
+        <div className="row" style=${{ flexBasis: "100%" }}>${flag("cs", "Maiuscole/minuscole", "distingue A da a")}${flag("word", "Parola intera", "«log» non trova «login»")}${flag("re", "Espressione regolare", "ogni termine è una regex")}
+          <label className="check"><input type="checkbox" checked=${grey} onChange=${(e) => setGrey(e.target.checked)} /> mostra anche i grigi</label>
+          ${o.re && matcher.invalid() && html`<span className="chip block">espressione non valida</span>`}</div>
       </div>
-      <p className="muted" aria-live="polite">${list.length} di ${rv.findings.length} problemi</p>
+      <div className="row" style=${{ margin: "6px 0" }}>
+        <span className="muted grow" aria-live="polite">${list.length} di ${rv.findings.length} problemi</span>
+        <label className="muted" htmlFor="fmt">Esporta</label>
+        <select id="fmt" value=${fmt} onChange=${(e) => setFmt(e.target.value)}><option value="html">HTML</option><option value="md">Markdown</option><option value="pdf">PDF</option><option value="sarif">SARIF</option><option value="json">JSON</option><option value="bundle">Tutto (zip)</option></select>
+        <button disabled=${exporting} onClick=${() => { setExporting(true); download(`/reviews/${rv.id}/export?format=${fmt}`, `review-${rv.id}.${fmt}`).then((n) => toast("Scaricato " + n)).catch((e) => toast(e.message, true)).finally(() => setExporting(false)); }}>${exporting ? html`<span className="spin"></span>` : "⭳"} Scarica</button>
+      </div>
+      <${Compare} current=${rv.id} reviews=${reviews} toast=${toast} />
       <ul className="findings">${list.map((f) => html`<li key=${f.id} className=${`finding s${SEV_N[f.severity_label]}` + (f.status !== "open" ? " grey" : "")}>
         <a className="item" href=${"#/finding/" + f.id}>
           <div className="row"><${Sev} label=${f.severity_label} />
@@ -271,6 +309,200 @@
     </div>`;
   }
 
+  // ---------------------------------------------------------------- download con il token (un link semplice non lo porterebbe)
+  async function download(path, fallbackName) {
+    const res = await fetch("/api" + path, { headers: { "X-Aigit-Token": TOKEN } });
+    if (!res.ok) { let d = null; try { d = await res.json(); } catch (e) { /* niente */ } throw new Error((d && d.detail) || `errore ${res.status}`); }
+    const m = /filename="?([^";]+)"?/.exec(res.headers.get("content-disposition") || "");
+    const blob = await res.blob(); const url = URL.createObjectURL(blob);
+    const a = document.createElement("a"); a.href = url; a.download = m ? m[1] : fallbackName; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 3000);
+    return a.download;
+  }
+  const ago = (t) => { if (!t) return "mai"; const s = Math.max(0, Date.now() / 1000 - t); return s < 3600 ? `${Math.round(s / 60)} min fa` : s < 172800 ? `${Math.round(s / 3600)} ore fa` : `${Math.round(s / 86400)} giorni fa`; };
+
+  // ---------------------------------------------------------------- nuova review
+  function NewReviewPage({ toast }) {
+    const [refs] = useLoad(() => api("GET", "/git/refs"), []);
+    const [kind, setKind] = useState("all");
+    const [commit, setCommit] = useState("");
+    const [base, setBase] = useState("");
+    const [dir, setDir] = useState("");
+    const [llm, setLlm] = useState("default");
+    const [deps, setDeps] = useState(true);
+    const [recheck, setRecheck] = useState(false);
+    const [prev, setPrev] = useState(null);
+    const [job, setJob] = useState(null);
+    const r = refs.data;
+    useEffect(() => { if (r) { setCommit((c) => c || (r.commits[0] && r.commits[0].sha) || ""); setBase((c) => c || (r.commits[1] && r.commits[1].sha) || ""); setDir((c) => c || r.dirs[0] || ""); if (r.staged) setKind("staged"); } }, [r]);
+    const spec = kind === "all" ? "all" : kind === "staged" ? "staged" : kind === "commit" ? `commit:${commit}` : kind === "range" ? `range:${base}..HEAD` : `dir:${dir}`;
+    useEffect(() => {
+      let live = true; setPrev(null);
+      if (!r) return;
+      api("GET", `/scope?spec=${encodeURIComponent(spec)}`).then((d) => live && setPrev(d)).catch((e) => live && setPrev({ error: e.message }));
+      return () => { live = false; };
+    }, [spec, !!r]);
+    useEffect(() => {
+      if (!job || job.state !== "running") return;
+      const t = setInterval(() => api("GET", `/jobs/${job.id}`).then(setJob).catch(() => {}), 1000);
+      return () => clearInterval(t);
+    }, [job && job.id, job && job.state]);
+    const start = () => api("POST", "/reviews", { spec, llm, deps, recheck_deps: recheck }).then(setJob).catch((e) => toast(e.message, true));
+    if (refs.error) return html`<p className="banner">${refs.error}</p>`;
+    if (!r) return html`<p className="muted"><span className="spin"></span> Carico…</p>`;
+    const running = job && job.state === "running";
+    const opt = (v, label, extra) => html`<label className="check"><input type="radio" name="kind" checked=${kind === v} onChange=${() => setKind(v)} /> ${label} ${extra || ""}</label>`;
+    return html`<div>
+      <h1>Nuova review</h1>
+      <div className="card" role="radiogroup" aria-label="Cosa rivedere">
+        <b>Cosa rivedere</b>
+        <div>${opt("staged", `Modifiche in staging (${r.staged} file)`)}</div>
+        <div>${opt("commit", "Un commit", html`<select aria-label="Commit" value=${commit} disabled=${kind !== "commit"} onChange=${(e) => setCommit(e.target.value)}>${r.commits.map((c) => html`<option key=${c.sha} value=${c.sha}>${c.sha} · ${c.subject.slice(0, 50)}</option>`)}</select>`)}</div>
+        <div>${opt("range", "Da un commit fino a oggi", html`<select aria-label="Da" value=${base} disabled=${kind !== "range"} onChange=${(e) => setBase(e.target.value)}>${r.commits.map((c) => html`<option key=${c.sha} value=${c.sha}>${c.sha} · ${c.subject.slice(0, 50)}</option>`)}</select>`)}</div>
+        <div>${opt("dir", "Una cartella o un modulo", html`<select aria-label="Cartella" value=${dir} disabled=${kind !== "dir"} onChange=${(e) => setDir(e.target.value)}>${r.dirs.map((d) => html`<option key=${d} value=${d}>${d}</option>`)}</select>`)}</div>
+        <div>${opt("all", "Tutto il progetto")}</div>
+        <p className="muted" aria-live="polite">${!prev ? "…" : prev.error ? prev.error : `${prev.files} file${prev.changed_lines !== null ? `, ${prev.changed_lines} righe cambiate` : ", ogni riga conta come toccata"}.`}${prev && prev.sample && prev.sample.length ? " Es.: " + prev.sample.slice(0, 4).join(", ") : ""}</p>
+      </div>
+      <div className="card">
+        <b>Controlli</b>
+        <div className="row"><label htmlFor="llm">Modello</label>
+          <select id="llm" value=${llm} onChange=${(e) => setLlm(e.target.value)}>
+            <option value="default">come da impostazioni</option><option value="off">spento</option><option value="advisory">solo consigli</option><option value="blocking">può bloccare</option></select></div>
+        <div><label className="check"><input type="checkbox" checked=${deps} onChange=${(e) => setDeps(e.target.checked)} /> controlla le librerie</label></div>
+        <div><label className="check"><input type="checkbox" checked=${recheck} disabled=${!deps} onChange=${(e) => setRecheck(e.target.checked)} /> riverifica le librerie anche se lo stato salvato è valido</label></div>
+      </div>
+      <button className="primary" disabled=${running || !prev || !!prev.error || !prev.files} onClick=${start}>${running ? html`<span className="spin"></span>` : "▶"} Avvia la review</button>
+      ${job && html`<div className="card" role="status" aria-live="polite">
+        ${job.state === "running" && html`<p><span className="spin"></span> In corso: <b>${job.message}</b> · ${job.seconds || 0} s</p>`}
+        ${job.state === "done" && html`<p><b>Finita</b> in ${job.seconds} s: ${job.findings} problemi, ${job.blocking} bloccanti → <b>${job.blocked ? "push bloccato" : "push consentito"}</b>.</p><a className="btn primary" href=${"#/review/" + job.review_id}>Apri i risultati</a>`}
+        ${job.state === "error" && html`<p className="banner">${job.message}</p>`}
+      </div>`}
+    </div>`;
+  }
+
+  // ---------------------------------------------------------------- impostazioni
+  const GROUPS = [
+    ["Cosa blocca il push", ["gate.block_from", "gate.block_preexisting", "gate.fail_on_tool_missing"]],
+    ["Controllo con il modello", ["gate.llm_mode", "gate.llm_unreachable", "llm.triage", "llm.triage_min_severity", "llm.triage_can_unblock", "llm.judge_from", "llm.block_from", "llm.min_confidence", "llm.max_calls", "llm.max_units", "llm.cloud_consent"]],
+    ["Codice collegato mostrato al modello", ["llm.context.enabled", "llm.context.mode", "llm.context.depth", "llm.context.max_depth", "llm.context.min_score"]],
+    ["Librerie", ["deps.enabled", "deps.mode", "deps.ttl_days", "deps.block_from", "deps.block_if_kev"]],
+    ["Correzioni", ["fixes.auto", "fixes.verify", "fixes.run_tests"]],
+    ["reviews.md", ["spec.enabled", "spec.max_steps"]],
+  ];
+  const ENUM_IT = { off: "spento", advisory: "solo consigli", blocking: "può bloccare", open: "non bloccare", closed: "bloccare", online: "rete", "cache-only": "solo stato salvato", offline: "offline", never: "mai", info: "info", low: "bassa", medium: "media", high: "alta", critical: "critica" };
+  const ENUM_KEY = { "llm.context.mode": { auto: "per coesione", depth: "numero fisso di salti" }, "fixes.run_tests": { auto: "automatico", never: "mai" } };
+  const enumLabel = (k, o) => (ENUM_KEY[k] && ENUM_KEY[k][o]) || ENUM_IT[o] || o;
+
+  function Field({ k, sc, value, save, busy }) {
+    const [draft, setDraft] = useState(null);
+    const id = "f-" + k;
+    if (sc.type === "bool") return html`<div><label className="check"><input id=${id} type="checkbox" checked=${!!value} disabled=${busy} onChange=${(e) => save(k, e.target.checked)} /> ${sc.label}</label></div>`;
+    if (sc.enum) return html`<div className="row"><label htmlFor=${id} className="grow">${sc.label}</label><select id=${id} value=${value} disabled=${busy} onChange=${(e) => save(k, e.target.value)}>${sc.enum.map((o) => html`<option key=${o} value=${o}>${enumLabel(k, o)}</option>`)}</select></div>`;
+    const commit = () => { if (draft !== null && Number(draft) !== value) save(k, sc.type === "int" ? parseInt(draft, 10) : parseFloat(draft)); setDraft(null); };
+    return html`<div className="row"><label htmlFor=${id} className="grow">${sc.label}</label>
+      <input id=${id} type="number" min=${sc.min} max=${sc.max} step=${sc.type === "int" ? 1 : 0.05} style=${{ width: 110 }} value=${draft !== null ? draft : value} disabled=${busy}
+        onChange=${(e) => setDraft(e.target.value)} onBlur=${commit} onKeyDown=${(e) => { if (e.key === "Enter") commit(); }} /></div>`;
+  }
+
+  function SettingsPage({ toast }) {
+    const [s, reload, setData] = useLoad(() => api("GET", "/settings"), []);
+    const [busy, setBusy] = useState(false);
+    const [askCloud, setAskCloud] = useState(false);
+    const d = s.data;
+    if (s.error) return html`<p className="banner">${s.error}</p>`;
+    if (!d) return html`<p className="muted"><span className="spin"></span> Carico…</p>`;
+    const run = (fn, ok) => { setBusy(true); return fn().then((x) => { if (x && x.values) setData(x); else reload(); toast(ok); }).catch((e) => toast(e.message, true)).finally(() => setBusy(false)); };
+    const save = (k, v) => { if (k === "llm.cloud_consent" && v === true) { setAskCloud(true); return; } return run(() => api("PUT", "/settings", { changes: { [k]: v } }), "Salvato"); };
+    const toggleLens = (id, on) => save("llm.lenses", d.lenses.filter((l) => (l.id === id ? on : l.enabled)).map((l) => l.id));
+    return html`<div>
+      <h1>Impostazioni</h1>
+      <p className="muted">Si salvano subito in <code>.aigit/config.yml</code> (valgono per tutti i branch: un branch finisce comunque in main).</p>
+      ${GROUPS.map(([title, keys]) => html`<section key=${title} className="card"><h2 style=${{ margin: "0 0 6px" }}>${title}</h2>
+        ${keys.map((k) => html`<${Field} key=${k} k=${k} sc=${d.schema[k]} value=${d.values[k]} save=${save} busy=${busy} />`)}
+        ${title === "Controllo con il modello" && askCloud && html`<div className="banner" role="alert">Con il consenso, il codice (senza segreti) può uscire dal PC verso i provider cloud e i CLI ad abbonamento. Confermi?
+          <div className="row" style=${{ marginTop: 6 }}><button className="primary" onClick=${() => { setAskCloud(false); run(() => api("PUT", "/settings", { changes: { "llm.cloud_consent": true } }), "Consenso dato"); }}>Sì, consento</button><button onClick=${() => setAskCloud(false)}>No</button></div></div>`}
+      </section>`)}
+
+      <section className="card"><h2 style=${{ margin: "0 0 6px" }}>Lenti di revisione</h2>
+        ${d.lenses.map((l) => html`<div key=${l.id}><label className="check"><input type="checkbox" checked=${l.enabled} disabled=${busy} onChange=${(e) => toggleLens(l.id, e.target.checked)} />
+          <span><b>${l.name}</b> <span className="chip">${l.category}</span> <span className="chip">${l.blocking ? "può bloccare" : "solo consigli"}</span> <span className="chip">${l.source}</span></span></label></div>`)}
+        <p className="muted">Per cambiare il testo di una lente: file Markdown in <code>.aigit/lenses/</code>.</p></section>
+
+      <section className="card"><h2 style=${{ margin: "0 0 6px" }}>Analizzatori</h2>
+        ${Object.entries(d.analyzers).map(([n, a]) => html`<div key=${n} className="row"><label className="check grow"><input type="checkbox" checked=${a.enabled} disabled=${busy} onChange=${(e) => save(`analyzers.${n}.enabled`, e.target.checked)} /> ${n}</label>
+          <label className="muted" htmlFor=${"b-" + n}>blocca da</label><select id=${"b-" + n} value=${a.blocking_from} disabled=${busy} onChange=${(e) => save(`analyzers.${n}.blocking_from`, e.target.value)}>${["info", "low", "medium", "high", "critical"].map((o) => html`<option key=${o} value=${o}>${ENUM_IT[o]}</option>`)}</select></div>`)}</section>
+
+      <section className="card"><h2 style=${{ margin: "0 0 6px" }}>Modelli per ruolo</h2>
+        ${d.roles.map((r) => html`<div key=${r.role} className="row"><b style=${{ minWidth: 70 }}>${r.role}</b>
+          <span className=${"chip " + (r.ok ? "ok" : "warn")}>${r.ok ? "disponibile" : "non disponibile"}</span>
+          <select aria-label=${"Provider per " + r.role} value=${d.assigned[r.role] || ""} disabled=${busy || !d.providers.length} onChange=${(e) => run(() => api("POST", "/llm/assign", { role: r.role, provider: e.target.value }), "Assegnato")}>
+            <option value="">—</option>${d.providers.map((p) => html`<option key=${p.id} value=${p.id}>${p.id} · ${p.model || p.type}${p.local ? "" : " (cloud)"}</option>`)}</select>
+          ${!r.ok && html`<span className="muted" style=${{ flexBasis: "100%", overflowWrap: "anywhere" }}>${r.detail}</span>`}</div>`)}
+        ${!d.providers.length && html`<p className="muted">Nessun provider nel registro: <code>aigit llm add …</code> da terminale.</p>`}</section>
+
+      <section className="card"><h2 style=${{ margin: "0 0 6px" }}>Hook git</h2>
+        ${[["pre-push", "Blocca i push (consigliato)"], ["pre-commit", "Controllo veloce a ogni commit (facoltativo)"]].map(([n, label]) => html`<div key=${n} className="row">
+          <span className="grow"><b>${n}</b> · ${label} <span className=${"chip " + (d.hooks[n] ? "ok" : "")}>${d.hooks[n] ? "installato" : "non installato"}</span></span>
+          <button disabled=${busy} onClick=${() => run(() => api("POST", "/hooks", { name: n, action: d.hooks[n] ? "uninstall" : "install" }).then((h) => ({ ...d, hooks: h, values: d.values })).then((x) => { setData(x); return x; }), d.hooks[n] ? "Hook tolto" : "Hook installato")}>${d.hooks[n] ? "Disinstalla" : "Installa"}</button></div>`)}</section>
+    </div>`;
+  }
+
+  // ---------------------------------------------------------------- librerie
+  const LIB_IT = { vulnerable: "vulnerabile", clean: "pulita", unverified: "non verificata", error: "errore" };
+  function LibsPage({ toast }) {
+    const [s, , setData] = useLoad(() => api("GET", "/deps"), []);
+    const [busy, setBusy] = useState("");
+    const [q, setQ] = useState("");
+    const d = s.data;
+    const recheck = (body, key) => { setBusy(key); api("POST", "/deps/recheck", body).then((x) => { setData(x); toast("Verifica fatta"); }).catch((e) => toast(e.message, true)).finally(() => setBusy("")); };
+    if (s.error) return html`<p className="banner">${s.error}</p>`;
+    if (!d) return html`<p className="muted"><span className="spin"></span> Carico…</p>`;
+    const items = d.items.filter((i) => !q || `${i.name} ${i.version} ${i.ecosystem} ${LIB_IT[i.status]} ${i.vulns.map((v) => v.id).join(" ")}`.toLowerCase().includes(q.toLowerCase()));
+    const bad = d.items.filter((i) => i.status === "vulnerable").length, unv = d.items.filter((i) => i.status === "unverified" || i.status === "error").length;
+    const SEVN = ["info", "low", "medium", "high", "critical"];
+    return html`<div>
+      <div className="row"><h1 className="grow" style=${{ margin: 0 }}>Librerie</h1>
+        <button className="primary" disabled=${!!busy} onClick=${() => recheck({}, "all")}>${busy === "all" ? html`<span className="spin"></span>` : "↻"} Ricontrolla tutte</button></div>
+      <p className="muted">${d.items.length} librerie · <b>${bad}</b> vulnerabili · ${unv} non verificate. Una verifica vale ${d.ttl_days ? d.ttl_days + " giorni" : "per sempre"}; versioni diverse della stessa libreria sono voci separate.</p>
+      <label className="muted" htmlFor="lq">Cerca</label><br/><input id="lq" type="search" style=${{ width: "100%", maxWidth: 420 }} value=${q} onChange=${(e) => setQ(e.target.value)} placeholder="nome, versione, GHSA…" />
+      <ul className="findings" style=${{ marginTop: 10 }}>${items.map((i) => html`<li key=${i.ecosystem + i.name + i.version + i.file} className=${"finding" + (i.status === "vulnerable" ? " s" + Math.min(4, Math.max(1, i.max_severity)) : " grey")}>
+        <div className="item" style=${{ display: "block", background: "var(--panel)", border: "1px solid var(--line)", borderLeft: "6px solid var(--line)", borderRadius: 10, padding: "10px 14px" }}>
+          <div className="row"><b>${i.name}</b> <code>${i.version || "versione non fissata"}</code> <span className="chip">${i.ecosystem}</span>
+            <span className=${"chip " + (i.status === "vulnerable" ? "block" : i.status === "clean" ? "ok" : "warn")}>${LIB_IT[i.status] || i.status}</span>
+            ${i.status === "vulnerable" && html`<${Sev} label=${SEVN[Math.min(4, i.max_severity)]} />`}
+            ${i.kev && html`<span className="chip block">sfruttata attivamente (KEV)</span>`}
+            ${i.versions > 1 && html`<span className="chip warn">stessa libreria in ${i.versions} versioni</span>`}</div>
+          <div className="muted">${i.file} · verificata ${ago(i.checked_at)}${i.from_cache ? " (stato salvato)" : ""}</div>
+          ${i.vulns.map((v) => html`<div key=${v.id} style=${{ overflowWrap: "anywhere" }}><code>${v.id}</code> ${v.summary}${v.fixed && v.fixed.length ? html` → <b>aggiorna a ${v.fixed.join(", ")}</b>` : ""}</div>`)}
+          ${i.note && html`<div className="muted">${i.note}</div>`}
+          <div style=${{ marginTop: 6 }}><button disabled=${!!busy} onClick=${() => recheck({ name: i.name, version: i.version }, i.name + i.version)}>${busy === i.name + i.version ? html`<span className="spin"></span>` : "↻"} Ricontrolla</button></div>
+        </div></li>`)}</ul>
+      ${!items.length && html`<p className="muted">Nessuna libreria trovata nei file di dipendenze del progetto.</p>`}
+    </div>`;
+  }
+
+  // ---------------------------------------------------------------- codice collegato (accordion nella pagina del problema)
+  function Related({ id }) {
+    const [open, setOpen] = useState(false);
+    const [mode, setMode] = useState("auto");
+    const [depth, setDepth] = useState(1);
+    const query = mode === "depth" ? `?mode=depth&depth=${depth}` : "?mode=auto";
+    const [s] = useLoad(() => (open ? api("GET", `/findings/${id}/related${query}`) : Promise.resolve(null)), [open, id, query]);
+    return html`<details className="card acc" onToggle=${(e) => setOpen(e.target.open)}>
+      <summary><b>Codice collegato</b> <span className="muted">chi usa questo codice e cosa usa</span></summary>
+      <div className="row" style=${{ margin: "8px 0" }}>
+        <label htmlFor="rmode" className="muted">Profondità</label>
+        <select id="rmode" value=${mode} onChange=${(e) => setMode(e.target.value)}><option value="auto">per coesione</option><option value="depth">numero fisso di salti</option></select>
+        ${mode === "depth" && html`<input aria-label="Salti" type="number" min="0" max="5" style=${{ width: 80 }} value=${depth} onChange=${(e) => setDepth(Math.max(0, Math.min(5, parseInt(e.target.value || "0", 10))))} />`}</div>
+      ${open && s.loading && html`<p className="muted"><span className="spin"></span> Calcolo il grafo…</p>`}
+      ${s.error && html`<p className="banner">${s.error}</p>`}
+      ${s.data && !s.data.items.length && html`<p className="muted">${s.data.note || "Nessun codice collegato con questa profondità."}</p>`}
+      ${s.data && s.data.items.map((r) => html`<div key=${r.file + r.start} className="aig-file">
+        <div className="aig-file-head"><span className="aig-path">${r.file}:${r.start}-${r.end}</span><span className="aig-tag">${r.relation}</span><span className="aig-tag">${r.kind} ${r.symbol}</span><span className="aig-tag">salto ${r.hop} · coesione ${r.score}</span></div>
+        <pre className="code" style=${{ margin: 0, border: 0 }}>${r.text.split("\n").map((l, i) => html`<span key=${i} className="ln">${l}</span>`)}</pre></div>`)}
+    </details>`;
+  }
+
   // ---------------------------------------------------------------- app
   function App() {
     const route = useRoute();
@@ -281,16 +513,22 @@
     const state = st.data;
     const page = route.page;
     return html`<div>
-      <header className="top"><span className="brand">aigit</span><span className="repo">${state ? state.repo + (state.branch ? " · " + state.branch : "") : ""}</span>
-        <nav className="tabs" aria-label="Sezioni">
-          <a href="#/" aria-current=${page === "review" || page === "finding" || page === "fix" ? "page" : undefined}>Problemi</a>
-          <a href="#/spec" aria-current=${page === "spec" ? "page" : undefined}>Regole</a></nav></header>
+      <header className="top"><span className="brand">aigit</span><span className="repo">${state ? state.repo + (state.branch ? " · " + state.branch : "") : ""}</span></header>
+      <nav className="tabs" aria-label="Sezioni">
+        <a href="#/" aria-current=${["review", "finding", "fix"].includes(page) ? "page" : undefined}><span aria-hidden="true">▤</span>Problemi</a>
+        <a href="#/new" aria-current=${page === "new" ? "page" : undefined}><span aria-hidden="true">▶</span>Nuova</a>
+        <a href="#/libs" aria-current=${page === "libs" ? "page" : undefined}><span aria-hidden="true">▦</span>Librerie</a>
+        <a href="#/spec" aria-current=${page === "spec" ? "page" : undefined}><span aria-hidden="true">✎</span>Regole</a>
+        <a href="#/settings" aria-current=${page === "settings" ? "page" : undefined}><span aria-hidden="true">⚙</span>Impostazioni</a></nav>
       <main>
         ${st.error && html`<p className="banner">${st.error}</p>`}
-        ${state && (page === "review") && html`<${ReviewPage} id=${route.id} reviews=${state.reviews} />`}
+        ${state && (page === "review") && html`<${ReviewPage} id=${route.id} reviews=${state.reviews} toast=${toast} />`}
         ${page === "finding" && route.id && html`<${FindingPage} id=${route.id} toast=${toast} />`}
         ${page === "fix" && route.id && html`<div><p><a href="#/">← Tutti i problemi</a></p><${FixView} fixId=${route.id} toast=${toast} /></div>`}
         ${page === "spec" && html`<${SpecPage} toast=${toast} />`}
+        ${page === "new" && html`<${NewReviewPage} toast=${toast} />`}
+        ${page === "libs" && html`<${LibsPage} toast=${toast} />`}
+        ${page === "settings" && html`<${SettingsPage} toast=${toast} />`}
       </main>
       ${toastMsg && html`<div className=${"toast" + (toastMsg.err ? " err" : "")} role="status" aria-live="polite">${toastMsg.msg}</div>`}
     </div>`;
