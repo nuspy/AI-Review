@@ -3,7 +3,7 @@
 Aggiornato il 13/12/2026.
 
 ## In corso adesso
-- Fase 3 e 3b finite (vedi «Fatti»). In corso: commit, README e pubblicazione su GitHub (nuspy/AI-Review) e voce nel profilo nuspy, richiesti dall'utente.
+- Niente di avviato: fasi 3 e 3b finite e pubblicate; si aspetta l'ok dell'utente per la fase 4 (GUI in React).
 
 ## In coda (senza GPU)
 - Piccole rifiniture della fase 1: togliere i doppioni tra advisory dello stesso problema (GHSA e PYSEC), aggiungere Semgrep, copertura dei test e fonte Exploit-DB.
@@ -22,9 +22,11 @@ Aggiornato il 13/12/2026.
 - Prova con un modello locale vero via llmswitch (LM Studio).
 
 ## Decisioni in attesa dell'utente
+- Quale licenza mettere sul repository pubblico AI-Review (ora non ce n'è nessuna).
 - Come mappare gli stati dei ticket (si scopre dal workflow del Jira collegato, quando si arriva alla fase ticket).
 
 ## Fatti
+- 13/12/2026: README scritto, progetto pubblicato su https://github.com/nuspy/AI-Review (commit iniziale sul ramo main) e aggiunto al profilo https://github.com/nuspy/ in seconda posizione, dopo TaDaMoo, con scheda e descrizione. Nessuna licenza scelta: da decidere.
 - 13/12/2026: fase 3 finita. Grafo del codice con tree-sitter (Python, Java, JS/TS, Rust, C#, Go): simboli, import e riferimenti pesati per vicinanza; un nome ambiguo non viene indovinato. Il contesto collegato (chi usa il codice e cosa usa) arriva al modello a profondità per coesione o a numero fisso di salti. Correzioni su più file (`aigit fix propose|show|apply|discard|list`): il modello propone modifiche «cerca e sostituisci», si provano in una copia temporanea (sintassi, analizzatori, test) e si scrivono nel progetto solo con `apply`, senza mai committare. Verificato con test su progetto Python reale con pytest, fine riga CRLF conservata, file cambiato dopo la proposta rifiutato. Import per Rust, C# e Go anche nei diagrammi del report.
 - 13/12/2026: fase 3b finita. `reviews.md` per ogni progetto con le regole supplementari del team; l'LLM le divide in sessioni separate (una chiamata propria per tema, con solo le sue istruzioni) e rifà la divisione quando il file cambia o a richiesta (`aigit plan refresh`); senza modello si divide per titoli; richieste non verificabili leggendo il codice elencate a parte. Comandi `aigit spec init|show|open|path` e `aigit plan show|refresh`. Il bottone nella GUI e la scheda di modifica arrivano con la GUI (fase 4). 90 test automatici passano.
 - 13/12/2026: piano approvato (file di piano nella cartella utente di Claude).
