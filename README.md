@@ -24,13 +24,22 @@ The pre-push hook calls the same pipeline, so a plain `git push` is gated too. I
 ## What it checks
 
 **Deterministic (no model needed)**
-- **Python code:** Ruff (bugs, style) and Bandit (security). Severity is mapped to `info … critical`.
+- **Python:** Ruff (bugs, style) and Bandit (security). Severity is mapped to `info … critical`.
+- **Go:** `go vet` (ships with Go), plus staticcheck and gosec when installed. Run per module, build errors are reported.
+- **Rust:** `cargo clippy` (rustc warnings and errors included), per crate. The first run compiles, so it is slow; later runs use the build cache.
+- **C#:** `dotnet build` with the .NET analyzers (CAxxxx security and quality rules) and the compiler warnings (CSxxxx).
+- **JavaScript and TypeScript:** your project's own ESLint, with your own configuration. aigit never downloads code from the network inside a hook: without ESLint installed or a configuration it says why and skips.
+- **Java:** PMD, which reads sources without compiling (good for Spring/Maven projects whose dependencies are not resolved here).
+- **Any language:** Semgrep (off by default: it downloads its rules from a registry; not supported on Windows).
+- **Test coverage (Python):** runs your tests under `coverage` and checks two thresholds, `min_total` (whole project) and `min_changed` (the executable lines your push touches), reporting the uncovered new lines file by file; a failing test is a finding of its own. Off by default because it runs the test suite (`analyzers.coverage.enabled: true`, thresholds in `.aigit/config.yml`; `0` means do not check).
 - **Secrets:** Gitleaks, when installed (a missing tool is reported and skipped, never silently ignored).
+
+Tools are found in the `PATH`, in Go's and Cargo's bin folders, or at `analyzers.<name>.path` in `.aigit/config.yml`. Build-based tools report the whole project, but only the files of the push are kept; `blocking_from` per analyzer decides what blocks. Which tool ran, was skipped (and why) or failed is listed in the review document.
 - **Dependencies:** an inventory built from `requirements*.txt`, `poetry.lock`, `uv.lock`, `package-lock.json`, `Cargo.lock`, `pom.xml`, `packages.lock.json` / `*.csproj` and `go.mod`/`go.sum`, checked against **OSV.dev**. Severity is raised when the vulnerability is in the **CISA KEV** list (actively exploited) and EPSS is shown. The result is stored per `(ecosystem, name, version)`: a library already verified is not checked again until its record expires (14 days by default) or you ask (`aigit deps --recheck`). Different versions of the same library are separate entries. Unpinned versions are reported as *unverified*, never as clean.
 
 **Generative (a model of your choice)**
 - **Triage:** the model looks at each static finding in its code and says *real*, *false positive* or *uncertain*, with a reason.
-- **Review lenses:** simplicity, application security and architecture (design patterns, with before/after class diagrams). One call per lens per **unit of code** (the function or class containing the changed lines, found with tree-sitter), not per file, so each check stays focused. Lenses are Markdown files you can override per project in `.aigit/lenses/`.
+- **Review lenses:** ten ship with the tool, each one a separate call per **unit of code** (the function or class containing the changed lines, found with tree-sitter), not per file, so every check stays focused. On by default: simplicity, application security and architecture. Available to switch on in Settings: design patterns (a catalogue with *how to recognise it* and *how to transform it*, with before/after class diagrams), deployment and operability, library usage, test quality, performance and concurrency, correctness and error handling, API and backward compatibility. Lenses are Markdown files you can override per project in `.aigit/lenses/`. Only the security lens can block; the others advise.
 - **Judge:** a second, skeptical pass that confirms or refutes the serious findings.
 - **Your own rules, `reviews.md`:** a Markdown file at the project root where the team writes extra review criteria in plain language. The model **splits it into separate review sessions** (one theme each, run as their own calls with only their own instructions), so a long list of requests does not get diluted. The split is redone automatically when the file changes, and on request (`aigit plan refresh`). Requests that cannot be checked by reading code are listed as such instead of being silently dropped.
 
@@ -142,8 +151,9 @@ pre-push gate, Ruff/Bandit/Gitleaks analyzers, dependency audit with persisted s
 **Not built yet:**
 - Charts in the GUI (a treemap by folder, the dependency graph, severity by category), the tests tab, editing a lens's text and adding a provider from the page. What exists is listed above.
 - Ticket integration (Jira Cloud and Data Center first, behind a provider interface): checking code against a ticket's acceptance criteria, post-push updates and a pre-study of a ticket. Every ticket action will require explicit human approval.
-- Analyzers for Java/Spring, Rust, C#, JS/TS and Go (the graph, units and dependency audit already cover them; the linters and SAST adapters do not).
-- Generated tests, a test-coverage gate, Semgrep, and an agent skill.
+- Generated tests, and an agent skill.
+
+**Analyzers for other languages, honestly:** `go vet`, Clippy, `dotnet build` and ESLint were run for real on this machine and their parsers are tested on the recorded output. staticcheck, gosec, PMD and Semgrep are implemented from the formats their documentation describes and tested on sample output, but **not yet run with the real tools** (not installed here): expect to fix a detail the first time. SpotBugs and Checkstyle (which need a build) and Java rules beyond PMD's quickstart set are not covered.
 
 **Honest limits:** the LLM stage has been exercised against a simulated OpenAI-compatible server, not yet against a real model, so confidence thresholds and prompt sizes are untuned. The code graph links references by name and is not a type checker. The PDF export has been validated structurally but its pages have not been inspected by eye.
 
