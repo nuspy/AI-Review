@@ -147,6 +147,17 @@ pre-push gate, Ruff/Bandit/Gitleaks analyzers, dependency audit with persisted s
 
 **Honest limits:** the LLM stage has been exercised against a simulated OpenAI-compatible server, not yet against a real model, so confidence thresholds and prompt sizes are untuned. The code graph links references by name and is not a type checker. The PDF export has been validated structurally but its pages have not been inspected by eye.
 
+## License
+
+AI-Review is licensed under the **AI-Review (aigit) Community and Commercial License**, the same terms as the author's TaDaMoo repository (see [LICENSE](LICENSE)). In short:
+
+- **Free** for individuals (personal, research, hobby, educational use) and for organisations whose consolidated annual gross revenue, affiliates included, is **below USD 10 million**. You may use and modify it internally.
+- **Organisations at or above USD 10 million** need a separate written Enterprise Commercial License for any production or operational use (30 days of non-production evaluation are allowed). Contact: a.taini@gmail.com.
+- **No managed service:** you may not offer the software, its API or its model-backed features to third parties as a hosted service for a fee without a separate agreement.
+- Copies must keep the notices and the complete license text. This is **not** an OSI open-source license; read the file for the exact terms, which are the only ones that count.
+
+Vendored third-party components (React, htm, Mermaid) keep their own licenses: [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).
+
 ## Layout
 
 ```
