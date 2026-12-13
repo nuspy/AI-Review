@@ -1,0 +1,14 @@
+@ROOT@\Program.cs(12,27): warning CS8602: Dereference of a possibly null reference. [@ROOT@\demo.csproj]
+@ROOT@\Program.cs(8,13): warning CS0219: The variable 'unused' is assigned but its value is never used [@ROOT@\demo.csproj]
+@ROOT@\Program.cs(4,7): warning CA1852: Type 'Program' can be sealed because it has no subtypes in its containing assembly and is not externally visible (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1852) [@ROOT@\demo.csproj]
+
+Build succeeded.
+
+@ROOT@\Program.cs(12,27): warning CS8602: Dereference of a possibly null reference. [@ROOT@\demo.csproj]
+@ROOT@\Program.cs(8,13): warning CS0219: The variable 'unused' is assigned but its value is never used [@ROOT@\demo.csproj]
+@ROOT@\Program.cs(4,7): warning CA1852: Type 'Program' can be sealed because it has no subtypes in its containing assembly and is not externally visible (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1852) [@ROOT@\demo.csproj]
+    3 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:00.27
+

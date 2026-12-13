@@ -13,7 +13,14 @@ DEFAULTS: dict[str, Any] = {
         "ruff": {"enabled": True, "blocking_from": "high"},
         "bandit": {"enabled": True, "blocking_from": "high"},
         "gitleaks": {"enabled": True, "blocking_from": "medium"},
-        "semgrep": {"enabled": False, "blocking_from": "high", "config": "auto"},
+        "govet": {"enabled": True, "blocking_from": "high"},          # Go: go vet (incluso in Go)
+        "staticcheck": {"enabled": True, "blocking_from": "high"},
+        "gosec": {"enabled": True, "blocking_from": "high"},
+        "clippy": {"enabled": True, "blocking_from": "high", "timeout_s": 900},       # Rust: compila, la prima volta e' lento
+        "dotnet": {"enabled": True, "blocking_from": "high", "timeout_s": 900},       # C#: dotnet build con gli analizzatori
+        "eslint": {"enabled": True, "blocking_from": "high"},                         # JS/TS: ESLint e configurazione del progetto
+        "pmd": {"enabled": True, "blocking_from": "high", "ruleset": "rulesets/java/quickstart.xml"},
+        "semgrep": {"enabled": False, "blocking_from": "high", "config": "p/default"},  # scarica le regole dal registro
         "coverage": {"enabled": False, "blocking_from": "high", "min_total": 0, "min_changed": 0},
     },
     "gate": {

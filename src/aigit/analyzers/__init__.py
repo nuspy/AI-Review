@@ -4,10 +4,18 @@ from __future__ import annotations
 from ..detect import languages
 from ..scope import Scope
 from .base import Analyzer
+from .coverage_tool import Coverage
+from .dotnet_tools import Dotnet
+from .go_tools import Gosec, GoVet, Staticcheck
+from .java_tools import Pmd
+from .js_tools import Eslint
 from .python_tools import Bandit, Ruff
+from .rust_tools import Clippy
 from .secrets import Gitleaks
+from .semgrep import Semgrep
 
-REGISTRY: dict[str, type[Analyzer]] = {c.name: c for c in (Ruff, Bandit, Gitleaks)}
+REGISTRY: dict[str, type[Analyzer]] = {c.name: c for c in (
+    Ruff, Bandit, Gitleaks, GoVet, Staticcheck, Gosec, Clippy, Dotnet, Eslint, Pmd, Semgrep, Coverage)}
 
 
 def select(config: dict, scope: Scope) -> list[Analyzer]:

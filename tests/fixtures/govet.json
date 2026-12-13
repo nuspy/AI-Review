@@ -1,0 +1,11 @@
+{
+	"example.com/demo": {
+		"printf": [
+			{
+				"posn": "@ROOT@\\main.go:9:14",
+				"end": "@ROOT@\\main.go:9:16",
+				"message": "fmt.Printf format %d has arg name of wrong type string"
+			}
+		]
+	}
+}

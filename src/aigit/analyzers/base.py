@@ -1,6 +1,7 @@
 """Interfaccia degli analizzatori deterministici e utilita' per lanciare strumenti esterni."""
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -11,11 +12,25 @@ from ..models import AnalyzerRun, Finding
 from ..scope import Scope
 
 
+def _extra_dirs() -> list[Path]:
+    """Cartelle dove gli strumenti di Go e Rust si installano e che spesso non sono nel PATH."""
+    home = Path.home()
+    dirs = [home / "go" / "bin", home / ".cargo" / "bin"]
+    for var, sub in (("GOBIN", ""), ("GOPATH", "bin"), ("CARGO_HOME", "bin")):
+        if os.environ.get(var):
+            dirs.append(Path(os.environ[var]) / sub)
+    return dirs
+
+
 def find_tool(name: str, repo: Path | None = None) -> list[str] | None:
-    """Comando per lanciare lo strumento: eseguibile nel PATH, oppure modulo Python dell'interprete corrente."""
+    """Comando per lanciare lo strumento: eseguibile nel PATH o nelle cartelle di Go/Cargo, oppure modulo Python."""
     exe = shutil.which(name)
     if exe:
         return [exe]
+    for d in _extra_dirs():
+        hit = shutil.which(name, path=str(d))
+        if hit:
+            return [hit]
     scripts = Path(sys.executable).parent / (name + (".exe" if sys.platform == "win32" else ""))
     if scripts.exists():
         return [str(scripts)]
@@ -29,6 +44,10 @@ def find_tool(name: str, repo: Path | None = None) -> list[str] | None:
 def run(cmd: list[str], cwd: Path, timeout: int = 300) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
                           errors="replace", timeout=timeout)
+
+
+class Skipped(Exception):
+    """L'analizzatore non si applica a questo progetto (es. nessuna configurazione): non e' un errore, si dice perche'."""
 
 
 class Analyzer:
@@ -46,19 +65,26 @@ class Analyzer:
     def scoped_files(self, scope: Scope) -> list[str]:
         return list(scope.files)
 
+    def locate(self, scope: Scope) -> list[str] | None:
+        """Come si lancia lo strumento: percorso indicato in `analyzers.<nome>.path`, oppure PATH e cartelle di Go/Cargo."""
+        explicit = str(self.options.get("path") or "")
+        return [explicit] if explicit and Path(explicit).exists() else find_tool(self.tool, scope.repo)
+
     def analyze(self, scope: Scope) -> AnalyzerRun:
         t0 = time.time()
-        cmd = find_tool(self.tool, scope.repo)
+        cmd = self.locate(scope)
         if not cmd:
             return AnalyzerRun(self.name, False, skipped_reason=f"strumento assente: {self.tool}. {self.install_hint}")
         try:
             findings = self.run(cmd, scope)
+        except Skipped as e:
+            return AnalyzerRun(self.name, False, skipped_reason=str(e), duration_s=time.time() - t0)
         except subprocess.TimeoutExpired:
             return AnalyzerRun(self.name, True, error="timeout", duration_s=time.time() - t0)
         except Exception as e:  # un analizzatore rotto non deve fermare gli altri
             return AnalyzerRun(self.name, True, error=f"{type(e).__name__}: {e}", duration_s=time.time() - t0)
         for f in findings:
-            f.on_changed_line = scope.is_changed(f.file, f.line_start)
+            f.on_changed_line = bool(f.extra.get("project_level")) or scope.is_changed(f.file, f.line_start)
         return AnalyzerRun(self.name, True, findings, duration_s=time.time() - t0)
 
     def run(self, cmd: list[str], scope: Scope) -> list[Finding]:  # pragma: no cover - interfaccia
