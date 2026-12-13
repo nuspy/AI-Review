@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import context as ctxmod
-from . import gitutil
+from . import diffview, gitutil
 from .graph import CodeGraph
 from .llm.gateway import LlmBadResponse, LlmGateway, LlmUnavailable
 from .llm.redact import is_sensitive_file, redact
@@ -384,9 +384,106 @@ def _llm_recheck(gw: LlmGateway, f: dict, diff: str, unit, checks: list[dict]) -
     return ok
 
 
+# ---------------------------------------------------------------------------- viste, modifica inline, nuova verifica
+MAX_OVERRIDE = 2_000_000
+
+
+def materialize(repo: Path, row, cfg: dict) -> tuple[dict[str, str], dict[str, str | None], dict[str, bool]]:
+    """Testo nuovo di ogni file della correzione: le modifiche del modello, poi le modifiche a mano (che vincono)."""
+    hashes = json.loads(row["base_hashes"])
+    done = set(json.loads(row["applied_files"] or "[]"))
+    allowed = {rel for rel, h in hashes.items() if h is not None and rel not in done}
+    edits = [e for e in json.loads(row["edits"]) if str(e.get("file", "")).replace("\\", "/").strip() not in done]
+    new, crlf = {}, {}
+    if edits:
+        new, _, crlf = apply_edits(repo, edits, allowed, cfg["paths"]["exclude"], max(len(hashes), 1))
+    for rel in done:                                     # gia' scritti nel progetto: il testo vero e' quello su disco
+        if (repo / rel).is_file():
+            new[rel], crlf[rel], _ = _read(repo, rel)
+    for rel, text in json.loads(row["overrides"] or "{}").items():
+        if rel in hashes and rel not in done:
+            new[rel] = text
+    for rel in hashes:                                   # una modifica a mano puo' riportare un file al testo originale
+        new.setdefault(rel, _read(repo, rel)[0] if hashes[rel] is not None and (repo / rel).is_file() else "")
+    return new, hashes, crlf
+
+
+def file_views(repo: Path, row, cfg: dict) -> list[dict]:
+    """Per ogni file: testo prima/dopo, diff in stile GitHub, se e' stato modificato a mano o gia' applicato."""
+    new, hashes, _ = materialize(repo, row, cfg)
+    overrides = set(json.loads(row["overrides"] or "{}"))
+    applied = set(json.loads(row["applied_files"] or "[]"))
+    out = []
+    for rel in sorted(new):
+        old = _read(repo, rel)[0] if hashes[rel] is not None and (repo / rel).is_file() else None
+        if rel in applied:                               # gia' scritto nel progetto: il «prima» non esiste piu'
+            out.append({"path": rel, "applied": True, "edited": rel in overrides, "old_text": None, "new_text": new[rel],
+                        "diff": {"path": rel, "status": "modified", "added": 0, "removed": 0, "hunks": []}})
+            continue
+        fd = diffview.parse_unified(diffview.unified(rel, old, new[rel]))
+        d = diffview.to_dict(fd[0]) if fd else {"path": rel, "status": "modified", "added": 0, "removed": 0, "hunks": []}
+        if not fd:
+            d["status"] = "new" if old is None else "modified"
+        out.append({"path": rel, "applied": False, "edited": rel in overrides, "old_text": old, "new_text": new[rel],
+                    "diff": d})
+    return out
+
+
+def _refresh_diff(store, repo: Path, fix_id: int, cfg: dict) -> None:
+    row = store.get_fix(fix_id)
+    new, _, _ = materialize(repo, row, cfg)
+    applied = set(json.loads(row["applied_files"] or "[]"))
+    store.update_fix(fix_id, diff=make_diff(repo, {k: v for k, v in new.items() if k not in applied}))
+
+
+def save_override(store, repo: Path, fix_id: int, rel: str, text: str, cfg: dict) -> dict:
+    """Salva la modifica a mano di un file della correzione. Non tocca il progetto; la verifica diventa «da rifare»."""
+    row = store.get_fix(fix_id)
+    if row is None:
+        raise ValueError(f"correzione #{fix_id} inesistente")
+    if row["status"] == "applied":
+        raise ValueError("la correzione e' gia' stata applicata: non si modifica piu'")
+    hashes = json.loads(row["base_hashes"])
+    if rel not in hashes:
+        raise ValueError(f"«{rel}» non fa parte della correzione")
+    if rel in json.loads(row["applied_files"] or "[]"):
+        raise ValueError(f"«{rel}» e' gia' stato applicato")
+    if not isinstance(text, str) or len(text) > MAX_OVERRIDE:
+        raise ValueError("testo non valido o troppo grande")
+    text = text.replace("\r\n", "\n")
+    base_new, _, _ = materialize(repo, {**dict(row), "overrides": "{}"}, cfg)
+    overrides = json.loads(row["overrides"] or "{}")
+    if text == base_new.get(rel):
+        overrides.pop(rel, None)                         # uguale alla proposta del modello: nessuna modifica a mano
+    else:
+        overrides[rel] = text
+    store.update_fix(fix_id, overrides=overrides, verification="unverified", checks=[
+        {"name": "modifica a mano", "ok": None,
+         "detail": "il testo e' stato modificato dopo la verifica: rilancia la verifica prima di applicare"}])
+    _refresh_diff(store, repo, fix_id, cfg)
+    warn = _syntax_errors(rel, text)
+    return {"syntax_error": bool(warn), "edited_files": sorted(overrides)}
+
+
+def reverify(store, gw, repo: Path, fix_id: int, cfg: dict) -> str:
+    """Rifa la verifica in copia temporanea sul testo attuale (modifiche a mano comprese)."""
+    row = store.get_fix(fix_id)
+    f = store.finding_by_fp(row["fingerprint"]) or {"source": "aigit", "rule_id": "?", "file": row["file"],
+                                                    "line_start": row["line"], "line_end": row["line"], "message": ""}
+    new, _, crlf = materialize(repo, row, cfg)
+    applied = set(json.loads(row["applied_files"] or "[]"))
+    new = {k: v for k, v in new.items() if k not in applied}
+    units, _ = build_units(repo, [row["file"]], {row["file"]: {row["line"] or 1}}, max_lines=150, max_units=1) \
+        if (repo / row["file"]).is_file() else ([], 0)
+    status, checks = verify_fix(repo, cfg, f, new, crlf, make_diff(repo, new), gw, units[0] if units else None)
+    store.update_fix(fix_id, verification=status, checks=checks)
+    return status
+
+
 # ---------------------------------------------------------------------------- applicazione (approvazione umana)
-def apply_fix(store, repo: Path, fix_id: int, cfg: dict, *, force: bool = False) -> list[str]:
-    """Scrive la correzione nel progetto. Non fa git add ne' commit. ValueError se non e' applicabile."""
+def apply_fix(store, repo: Path, fix_id: int, cfg: dict, *, force: bool = False, files: list[str] | None = None) -> list[str]:
+    """Scrive la correzione nel progetto (tutta, o solo i `files` indicati). Non fa git add ne' commit.
+    ValueError se non e' applicabile: file cambiati dopo la proposta, o verifica fallita/mancante senza `force`."""
     row = store.get_fix(fix_id)
     if row is None:
         raise ValueError(f"correzione #{fix_id} inesistente")
@@ -395,17 +492,23 @@ def apply_fix(store, repo: Path, fix_id: int, cfg: dict, *, force: bool = False)
     if row["verification"] in ("failed", "unverified") and not force:
         raise ValueError(f"la correzione #{fix_id} e' «{row['verification']}»: guarda i controlli con `aigit fix show {fix_id}` "
                          f"e, se la vuoi lo stesso, usa --force")
-    edits = json.loads(row["edits"])
     hashes = json.loads(row["base_hashes"])
-    for rel, h in hashes.items():
+    done = set(json.loads(row["applied_files"] or "[]"))
+    wanted = [r for r in (files if files else sorted(hashes)) if r not in done]
+    unknown = [r for r in wanted if r not in hashes]
+    if unknown:
+        raise ValueError(f"non fanno parte della correzione: {', '.join(unknown)}")
+    if not wanted:
+        raise ValueError("niente da applicare")
+    for rel in wanted:
         exists = (repo / rel).is_file()
-        if h is None and exists:
+        if hashes[rel] is None and exists:
             raise ValueError(f"«{rel}» esiste ora ma la correzione lo vuole creare: rigenera la correzione")
-        if h is not None and (not exists or _read(repo, rel)[2] != h):
+        if hashes[rel] is not None and (not exists or _read(repo, rel)[2] != hashes[rel]):
             raise ValueError(f"«{rel}» e' cambiato dopo la proposta: rigenera la correzione (aigit fix propose ...)")
-    allowed = {rel for rel, h in hashes.items() if h is not None}
-    new, _, crlf = apply_edits(repo, edits, allowed, cfg["paths"]["exclude"], max(len(hashes), 1))
-    for rel, text in new.items():
-        _write(repo / rel, text, crlf.get(rel, False))
-    store.set_fix_status(fix_id, "applied")
-    return sorted(new)
+    new, _, crlf = materialize(repo, row, cfg)
+    for rel in wanted:
+        _write(repo / rel, new[rel], crlf.get(rel, False))
+    done |= set(wanted)
+    store.update_fix(fix_id, applied_files=sorted(done), status="applied" if done >= set(hashes) else "partial")
+    return sorted(wanted)

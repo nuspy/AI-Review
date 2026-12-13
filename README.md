@@ -4,7 +4,7 @@ A quality gate that sits between you and `git push`. Before code reaches `origin
 
 Everything runs on your machine. The GUI, the database and the reports are local; code leaves the PC only if you point it at a cloud model and say so explicitly.
 
-> **Status:** the engine and the command line are working and tested (phases 0 to 3 of the plan). The React GUI, ticket integration (Jira), test generation and the analyzers for languages other than Python are planned and **not built yet**. See [What is and is not there](#what-is-and-is-not-there).
+> **Status:** the engine, the command line and the first pages of the local GUI (problems, fixes as a GitHub-style diff with inline editing, `reviews.md`) are working and tested. Ticket integration (Jira), test generation, the rest of the GUI and the analyzers for languages other than Python are planned and **not built yet**. See [What is and is not there](#what-is-and-is-not-there).
 
 ## How it works
 
@@ -55,6 +55,24 @@ The model answers with search-and-replace edits (`old` → `new`) that must matc
 
 The result is `verified`, `partial`, `unverified` or `failed`; `failed` and `unverified` need `--force` to apply. The code graph supplies the callers of the changed code, so a fix can update them too.
 
+## The GUI (first pages)
+
+`aigit gui` opens a local page on `127.0.0.1` (a per-launch token and a Host check guard it against other sites in your browser). It is React with no build step, mobile-first (checked at 360 and 390 px wide, no horizontal page scroll, touch targets of 44 px or more), with a light and a dark theme.
+
+- **Problems:** the last review, sorted by severity and written out in words as well as colour, with a filter: words separated by spaces are AND, `a|b` is OR, `-word` is NOT. False positives stay in the list, greyed out.
+- **A problem:** the code with the offending lines marked, the model's reasoning, buttons for *false positive / accepted risk / defer*, and **Generate fix**.
+- **A fix as a GitHub-style diff:** light green and red lines, old and new line numbers, `+` and `-` signs, `@@` hunk headers and the changed words highlighted inside a line. Per file you can **edit it inline** (the edit is saved on its own and never touches your project), **restore** the model's version, or **replace just that file**; **replace all** writes every file. Writing always asks for a second click, and a failed or unverified fix needs an explicit "apply anyway". After an edit the checks are marked stale; **Verify again** re-runs them in the temporary copy on your text.
+- **Rules (`reviews.md`):** view and edit the file, see the review sessions the model derived from it, and rebuild them with a button.
+
+The review document uses the same diff: a `diff` block that GitHub colours by itself in Markdown, and the same table in the HTML export. The same actions exist as commands: `aigit fix show|apply [--file path]|discard`, `aigit spec open`, `aigit plan refresh`.
+
+| | |
+|---|---|
+| ![Problems](docs/screenshots/01-problemi-desktop.png) | ![A fix as a diff](docs/screenshots/03-correzione-diff-desktop.png) |
+| ![Inline edit](docs/screenshots/04-modifica-inline-desktop.png) | ![Dark theme](docs/screenshots/09-correzione-diff-scuro-desktop.png) |
+| ![Rules](docs/screenshots/08-regole-sessioni-desktop.png) | ![In the review document](docs/screenshots/10-documento-review-html.png) |
+| ![Mobile, problems](docs/screenshots/mobile-390-problemi.png) | ![Mobile, fix](docs/screenshots/mobile-390-correzione.png) |
+
 ## Context that follows the code
 
 A tree-sitter graph of symbols, imports and references (Python, Java, JavaScript/TypeScript, Rust, C# and Go) decides which neighbouring code to show the model next to each unit: what the unit calls and who calls it. In `auto` mode it follows the graph while cohesion stays above a threshold; in `depth` mode it follows N hops. References are by name and weighted by proximity (same file or imported file > same folder > unique name), and an ambiguous name is dropped instead of guessed. Sensitive files are never used as context.
@@ -73,7 +91,7 @@ A tree-sitter graph of symbols, imports and references (Python, Java, JavaScript
 git clone https://github.com/nuspy/AI-Review
 cd AI-Review
 python -m venv .venv && .venv\Scripts\activate        # Windows; use bin/activate elsewhere
-pip install -e ".[llm,analyzers,test]"
+pip install -e ".[llm,gui,analyzers,test]"
 ```
 
 The LLM stage connects through [llmswitch](https://github.com/nuspy/llmswitch) (`pip install -e path/to/llmswitch`), which handles local servers (LM Studio, vLLM, llama.cpp), pay-per-use APIs and CLI agents behind one registry.
@@ -99,8 +117,9 @@ git push                           # now gated
 | `aigit mark <fp> false-positive\|accepted\|deferred` | grey a finding out: it stays in the list and stops blocking |
 | `aigit baseline` | freeze existing problems as debt so only new ones block |
 | `aigit deps [--recheck]` | library status from the saved state, or re-verify |
-| `aigit fix propose\|show\|apply\|discard\|list` | verified fixes, applied only on your say-so |
-| `aigit spec init\|show\|open` · `aigit plan show\|refresh` | `reviews.md` and its review sessions |
+| `aigit fix propose\|show\|apply [--file path]\|discard\|list` | verified fixes, applied only on your say-so |
+| `aigit gui [--open spec\|finding/N\|fix/N]` | the local GUI |
+| `aigit spec init\|show\|open [--editor]` · `aigit plan show\|refresh` | `reviews.md` (opens in the GUI) and its review sessions |
 | `aigit llm status\|add\|use\|test\|lenses` | providers, roles, lenses |
 | `aigit report` · `aigit export --format md\|md-img\|html\|pdf\|sarif\|json\|bundle` | the review document |
 | `aigit push` / `commit` | `git push` / `git commit` with the checks |
@@ -111,11 +130,11 @@ Every review writes a Markdown document: what was done, what was found, what cha
 
 ## What is and is not there
 
-**Working and tested** (90+ automated tests; hook, report and export also exercised end to end on a real repository with a bare remote):
-pre-push gate, Ruff/Bandit/Gitleaks analyzers, dependency audit with persisted state, baseline, false-positive handling, SARIF, review document and exports, LLM stage (triage, lenses, judge, cache, redaction, cloud consent), code graph and context expansion, verified multi-file fixes, `reviews.md` sessions.
+**Working and tested** (100+ automated tests, and the GUI driven end to end in a real Chrome against a running server: every button checked against the backend call it makes and the files it writes; hook, report and export also exercised end to end on a real repository with a bare remote):
+pre-push gate, Ruff/Bandit/Gitleaks analyzers, dependency audit with persisted state, baseline, false-positive handling, SARIF, review document and exports, LLM stage (triage, lenses, judge, cache, redaction, cloud consent), code graph and context expansion, verified multi-file fixes, `reviews.md` sessions, GUI pages for problems, fixes and rules.
 
 **Not built yet:**
-- The React GUI (sortable, filterable lists with AND/OR/NOT, accordions for related code and multi-file diffs, settings, buttons for the actions above). The commands exist; the GUI will call the same code.
+- The rest of the GUI: new-review launcher, accordions for related code and dependencies, charts, the libraries tab, settings (blocking vs passable, thresholds, providers, hook), export button. What exists is listed above.
 - Ticket integration (Jira Cloud and Data Center first, behind a provider interface): checking code against a ticket's acceptance criteria, post-push updates and a pre-study of a ticket. Every ticket action will require explicit human approval.
 - Analyzers for Java/Spring, Rust, C#, JS/TS and Go (the graph, units and dependency audit already cover them; the linters and SAST adapters do not).
 - Generated tests, a test-coverage gate, Semgrep, and an agent skill.
@@ -126,10 +145,11 @@ pre-push gate, Ruff/Bandit/Gitleaks analyzers, dependency audit with persisted s
 
 ```
 src/aigit/        engine: pipeline, analyzers, deps, llm (gateway, stage, lenses, units, redact),
-                  graph, context, fixes, spec, plan, report, store, hooks, cli
+                  graph, context, fixes, spec, plan, diffview, report, store, hooks, cli
+src/aigit/gui/    local server (FastAPI) and the React page (static, vendored React and htm)
 src/aigit/lenses/ built-in review lenses (Markdown with a YAML header)
 tests/            pytest suite
-docs/             task diary
+docs/             task diary and screenshots
 ```
 
 Requires Python 3.10+, `git`, and for the PDF/SVG export a Chrome or Edge install.

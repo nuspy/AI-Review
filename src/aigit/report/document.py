@@ -75,6 +75,27 @@ def _snippet(repo: Path, f: dict, ctx: int) -> str:
     return f"```\n{body}\n```\n"
 
 
+_VERIF = {"verified": "verificata", "partial": "verificata in parte", "unverified": "non verificata", "failed": "FALLITA"}
+_MARK = {True: "ok", False: "NO", None: "--"}
+
+
+def _fix_block(w, fx) -> None:
+    """La correzione proposta come diff in stile GitHub (GitHub colora da solo i blocchi ```diff), con i comandi per usarla."""
+    import json
+    files = json.loads(fx["files"])
+    w(f"**Correzione proposta** #{fx['id']}: {_VERIF.get(fx['verification'], fx['verification'])}, "
+      f"stato {fx['status']}, {len(files)} file ({', '.join(f'`{f}`' for f in files)}). {fx['explanation']}\n")
+    for ck in json.loads(fx["checks"]):
+        w(f"- [{_MARK[ck['ok']]}] {ck['name']}: {ck['detail']}")
+    diff = (fx["diff"] or "").rstrip()
+    if diff:
+        fence = "````" if "```" in diff else "```"
+        w(f"\n{fence}diff\n{diff}\n{fence}\n")
+    w(f"Comandi: `aigit fix show {fx['id']}` (rivedere) · `aigit fix apply {fx['id']}` (sostituire nel progetto, nessun commit) · "
+      f"`aigit fix apply {fx['id']} --file <percorso>` (solo un file) · `aigit fix discard {fx['id']}` (scartare) · "
+      f"nella GUI, per modificarla a mano riga per riga: `aigit gui --open fix/{fx['id']}`.\n")
+
+
 def build(store, review_id: int, cfg: dict) -> str:
     repo = store.repo
     rcfg = cfg.get("report", {})
@@ -293,9 +314,13 @@ def build(store, review_id: int, cfg: dict) -> str:
                   + (f"; giudice: {jud['verdict']} — {jud['reason']}" if jud else "") + "._\n")
             if tri:
                 w(f"_Triage LLM: {tri['verdict']} (confidenza {tri['confidence']:.2f}) — {tri['reason']}_\n")
-            fix = r["extra"].get("fix") or ({"spiegazione": sugg} if sugg else None)
-            w("**Correzione proposta:** " + (fix.get("spiegazione", "vedi diff nella GUI") if fix else
-              "non ancora generata (arriva con il motore LLM, fasi 2 e 3).") + "\n")
+            fx = store.latest_fix(r["fingerprint"])
+            if fx:
+                _fix_block(w, fx)
+            else:
+                fix = r["extra"].get("fix") or ({"spiegazione": sugg} if sugg else None)
+                w("**Correzione proposta:** " + (fix.get("spiegazione", "vedi diff nella GUI") if fix else
+                  "non ancora generata.") + f" Per generarne una con il modello: `aigit fix propose {r['fingerprint'][:8]}`.\n")
         if len(blocking) > 10:
             w(f"_(altri {len(blocking) - 10} bloccanti nella GUI)_\n")
 

@@ -16,6 +16,8 @@ from pathlib import Path
 
 import markdown as mdlib
 
+from .. import diffview
+
 from ..sarif import to_sarif
 
 VENDOR = Path(__file__).resolve().parent / "vendor" / "mermaid.min.js"
@@ -135,14 +137,23 @@ summary:focus-visible,a:focus-visible{outline:3px solid var(--accent);outline-of
 """
 
 
+_DIFF = re.compile(r"(`{3,4})diff\n(.*?)\n\1\s*$", re.S | re.M)
+
+
 def to_html(md: str, svgs: list[dict] | None, title: str, fallback_js: bool = False) -> str:
     blocks = blocks_of(md)
     tokens: list[str] = []
+    diffs: list[str] = []
 
     def sub(m: re.Match) -> str:
         tokens.append(m.group(1))
         return f"\n\nAIGITDIAGRAM{len(tokens) - 1}X\n\n"
-    body = mdlib.markdown(_BLOCK.sub(sub, md), extensions=["tables", "fenced_code", "sane_lists"])
+    def sub_diff(m: re.Match) -> str:
+        diffs.append(m.group(2))
+        return f"\n\nAIGITDIFF{len(diffs) - 1}X\n\n"
+    body = mdlib.markdown(_DIFF.sub(sub_diff, _BLOCK.sub(sub, md)), extensions=["tables", "fenced_code", "sane_lists"])
+    for i, src in enumerate(diffs):
+        body = body.replace(f"<p>AIGITDIFF{i}X</p>", diffview.render_block(src))
     body = re.sub(r"<table>", '<div class="table-wrap"><table>', body)
     body = body.replace("</table>", "</table></div>")
     for i, src in enumerate(tokens):
@@ -163,7 +174,7 @@ def to_html(md: str, svgs: list[dict] | None, title: str, fallback_js: bool = Fa
                   "<script>mermaid.initialize({startOnLoad:true,securityLevel:'strict'});</script>")
     return (f'<!doctype html><html lang="it"><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-            f"<title>{htmllib.escape(title)}</title><style>{_CSS}</style><body><main>{body}</main>{script}</body></html>")
+            f"<title>{htmllib.escape(title)}</title><style>{_CSS}{diffview.css()}</style><body><main>{body}</main>{script}</body></html>")
 
 
 def html_to_pdf(html_path: Path, pdf_path: Path, browser: str) -> None:

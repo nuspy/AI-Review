@@ -222,7 +222,7 @@ def test_cli_spec_and_plan_commands(repo, tmp_path, monkeypatch, capsys):
     assert cli.main([*r, "plan", "show"]) == 0 and "e' cambiato dopo questo piano" in capsys.readouterr().out
     opened = []
     monkeypatch.setattr("aigit.spec.open_in_editor", lambda p: opened.append(p) or "test")
-    assert cli.main([*r, "spec", "open"]) == 0 and opened == [repo / "reviews.md"]
+    assert cli.main([*r, "spec", "open", "--editor"]) == 0 and opened == [repo / "reviews.md"]
     capsys.readouterr()
     assert cli.main([*r, "plan", "show", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)

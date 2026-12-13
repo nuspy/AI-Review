@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS finding_state(
 CREATE TABLE IF NOT EXISTS fix(
   id INTEGER PRIMARY KEY AUTOINCREMENT, review_id INTEGER, fingerprint TEXT, file TEXT, line INTEGER,
   model TEXT, created REAL, status TEXT DEFAULT 'proposed', verification TEXT, explanation TEXT,
-  files TEXT, edits TEXT, base_hashes TEXT, diff TEXT, checks TEXT
+  files TEXT, edits TEXT, base_hashes TEXT, diff TEXT, checks TEXT,
+  overrides TEXT DEFAULT '{}', applied_files TEXT DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS ix_fix_fp ON fix(fingerprint);
 -- Piano di review ricavato da reviews.md: l'LLM divide le richieste in sessioni separate; si rifa quando il file cambia.
@@ -69,6 +70,12 @@ class Store:
         self.db = sqlite3.connect(d / "aigit.db")
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        cols = {r["name"] for r in self.db.execute("PRAGMA table_info(fix)")}
+        for col in ("overrides", "applied_files"):                # archivi creati prima delle modifiche inline
+            if col not in cols:
+                self.db.execute(f"ALTER TABLE fix ADD COLUMN {col} TEXT DEFAULT '{{}}'" if col == "overrides"
+                                else f"ALTER TABLE fix ADD COLUMN {col} TEXT DEFAULT '[]'")
+        self.db.commit()
 
     def close(self) -> None:
         self.db.close()
@@ -152,6 +159,21 @@ class Store:
     def latest_fix(self, fingerprint: str) -> sqlite3.Row | None:
         return self.db.execute("SELECT * FROM fix WHERE fingerprint=? AND status!='discarded' ORDER BY id DESC LIMIT 1",
                                (fingerprint,)).fetchone()
+
+    def update_fix(self, fix_id: int, **cols) -> None:
+        allowed = {"overrides", "applied_files", "diff", "checks", "verification", "status", "files"}
+        assert set(cols) <= allowed, set(cols) - allowed
+        self.db.execute(f"UPDATE fix SET {', '.join(k + '=?' for k in cols)} WHERE id=?",
+                        (*[v if isinstance(v, str) else json.dumps(v) for v in cols.values()], fix_id))
+        self.db.commit()
+
+    def get_finding(self, finding_id: int) -> dict | None:
+        r = self.db.execute("SELECT * FROM finding WHERE id=?", (finding_id,)).fetchone()
+        return (dict(r) | {"extra": json.loads(r["extra"] or "{}")}) if r else None
+
+    def finding_by_fp(self, fingerprint: str) -> dict | None:
+        r = self.db.execute("SELECT * FROM finding WHERE fingerprint=? ORDER BY id DESC LIMIT 1", (fingerprint,)).fetchone()
+        return (dict(r) | {"extra": json.loads(r["extra"] or "{}")}) if r else None
 
     def set_fix_status(self, fix_id: int, status: str) -> None:
         self.db.execute("UPDATE fix SET status=? WHERE id=?", (status, fix_id))

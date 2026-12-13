@@ -3,12 +3,12 @@
 Aggiornato il 13/12/2026.
 
 ## In corso adesso
-- Niente di avviato: fasi 3 e 3b finite e pubblicate; si aspetta l'ok dell'utente per la fase 4 (GUI in React).
+- Niente di avviato: prima fetta della GUI finita (non ancora pubblicata su GitHub: si aspetta l'ok dell'utente); si aspetta l'ok per proseguire con il resto della fase 4.
 
 ## In coda (senza GPU)
 - Piccole rifiniture della fase 1: togliere i doppioni tra advisory dello stesso problema (GHSA e PYSEC), aggiungere Semgrep, copertura dei test e fonte Exploit-DB.
 - Diagrammi del documento: oggi solo per Python, JS/TS e Java (grafo dei file) e classi Python; tutti gli altri linguaggi con tree-sitter nella fase 3.
-- Nella GUI (fase 4): scheda per vedere e modificare `reviews.md`, bottone «Rifai le sessioni» (stesso codice di `aigit plan refresh`) e bottone «Esporta».
+- Resto della GUI (fase 4): lancio di una nuova review, accordion per codice e dipendenze collegati, grafici, scheda librerie, impostazioni (blocca/passabile, soglie, provider, hook) e bottone «Esporta».
 - Pulsante «Esporta» nella GUI (il comando `aigit export` c'è già).
 - Fase 5b: pre-studio dei ticket (scarico, collegamento al codice, analisi preliminare, implementazione proposta, bozze di commento ed email con approvazione).
 - Giudizio dell'LLM sui criteri di lente da affinare dopo la prima prova con un modello vero (soglie di confidenza, lunghezza dei prompt).
@@ -26,6 +26,7 @@ Aggiornato il 13/12/2026.
 - Come mappare gli stati dei ticket (si scopre dal workflow del Jira collegato, quando si arriva alla fase ticket).
 
 ## Fatti
+- 13/12/2026: prima fetta della GUI (richiesta dell'utente: diff in stile GitHub, modifica inline con salvataggio, screenshot). Correzioni mostrate come diff GitHub (righe verdi e rosse leggere, numeri di riga, + e -, intestazioni @@, parole cambiate evidenziate) nella GUI, nel documento di review (blocco diff in Markdown e tabella nell'HTML esportato). Modifica inline di ogni file della correzione: si salva senza toccare il progetto, la verifica diventa «da rifare» e si rilancia dal bottone; si può sostituire un solo file o tutto, sempre con doppia conferma; comandi equivalenti `aigit fix apply --file`, `aigit gui`, `aigit spec open` (apre la GUI sulla pagina Regole). Pagine: Problemi (filtro E/O/NON, grigi, gravità a parole), Problema (codice, falso positivo, genera correzione), Correzione, Regole (reviews.md e sessioni, bottone «Rifai le sessioni»). Provata nell'app vera con Chrome: 41 controlli su chiamate al backend, file su disco, nessun commit, nessuno scorrimento orizzontale a 360 e 390 px, bersagli da 44 px, nessun errore in console. Screenshot in docs/screenshots. Server solo su 127.0.0.1 con token e controllo dell'host. Trovato e corretto un difetto: dopo aver applicato un file la correzione non si ricostruiva più.
 - 13/12/2026: README scritto, progetto pubblicato su https://github.com/nuspy/AI-Review (commit iniziale sul ramo main) e aggiunto al profilo https://github.com/nuspy/ in seconda posizione, dopo TaDaMoo, con scheda e descrizione. Nessuna licenza scelta: da decidere.
 - 13/12/2026: fase 3 finita. Grafo del codice con tree-sitter (Python, Java, JS/TS, Rust, C#, Go): simboli, import e riferimenti pesati per vicinanza; un nome ambiguo non viene indovinato. Il contesto collegato (chi usa il codice e cosa usa) arriva al modello a profondità per coesione o a numero fisso di salti. Correzioni su più file (`aigit fix propose|show|apply|discard|list`): il modello propone modifiche «cerca e sostituisci», si provano in una copia temporanea (sintassi, analizzatori, test) e si scrivono nel progetto solo con `apply`, senza mai committare. Verificato con test su progetto Python reale con pytest, fine riga CRLF conservata, file cambiato dopo la proposta rifiutato. Import per Rust, C# e Go anche nei diagrammi del report.
 - 13/12/2026: fase 3b finita. `reviews.md` per ogni progetto con le regole supplementari del team; l'LLM le divide in sessioni separate (una chiamata propria per tema, con solo le sue istruzioni) e rifà la divisione quando il file cambia o a richiesta (`aigit plan refresh`); senza modello si divide per titoli; richieste non verificabili leggendo il codice elencate a parte. Comandi `aigit spec init|show|open|path` e `aigit plan show|refresh`. Il bottone nella GUI e la scheda di modifica arrivano con la GUI (fase 4). 90 test automatici passano.

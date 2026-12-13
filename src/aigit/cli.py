@@ -278,6 +278,20 @@ def cmd_unmark(args) -> int:
     return 0
 
 
+def _run_gui(repo: Path, page: str, port: int, browser: bool = True) -> int:
+    try:
+        from .gui.server import serve
+    except ImportError:
+        print("la GUI richiede fastapi e uvicorn: pip install \"aigit-review[gui]\"")
+        return 1
+    serve(repo, port=port, open_page=page, browser=browser)
+    return 0
+
+
+def cmd_gui(args) -> int:
+    return _run_gui(_repo(args), args.open or "", args.port, not args.no_browser)
+
+
 def _print_plan(pr, out=None) -> None:
     out = out or sys.stdout
     how = {"llm": "divise dal modello", "fallback": "divise per titoli (nessun modello)"}.get(pr.source, pr.source)
@@ -310,12 +324,14 @@ def cmd_spec(args) -> int:
             return 1
         print(p.read_text(encoding="utf-8"))
         return 0
-    # open: crea il file se manca e lo apre nel programma predefinito (la GUI avra' lo stesso comando nella sua scheda)
+    # open: crea il file se manca; di norma lo apre nella GUI (pagina «Regole»), con --editor nel programma del sistema
     specmod.init(repo, cfg)
-    how = specmod.open_in_editor(p)
-    print(f"aperto con {how}: {p}")
-    print("Quando lo salvi, la divisione in sessioni si rifa da sola alla prossima review (o subito: aigit plan refresh).")
-    return 0
+    if args.editor:
+        how = specmod.open_in_editor(p)
+        print(f"aperto con {how}: {p}")
+        print("Quando lo salvi, la divisione in sessioni si rifa da sola alla prossima review (o subito: aigit plan refresh).")
+        return 0
+    return _run_gui(repo, "spec", args.port)
 
 
 def cmd_plan(args) -> int:
@@ -386,7 +402,7 @@ def cmd_fix(args) -> int:
             return 0
         if args.fix_cmd == "apply":
             try:
-                files = fixes.apply_fix(store, repo, args.id, cfg, force=args.force)
+                files = fixes.apply_fix(store, repo, args.id, cfg, force=args.force, files=args.file or None)
             except ValueError as e:
                 print(f"non applicata: {e}")
                 return 1
@@ -602,12 +618,19 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("unmark", help="toglie il segno da un finding")
     s.add_argument("fingerprint")
     s.set_defaults(fn=cmd_unmark)
+    s = sub.add_parser("gui", help="apre la GUI locale (solo 127.0.0.1)")
+    s.add_argument("--open", metavar="PAGINA", help="pagina da aprire: spec | review/N | finding/N | fix/N")
+    s.add_argument("--port", type=int, default=8765)
+    s.add_argument("--no-browser", action="store_true", help="non aprire il browser")
+    s.set_defaults(fn=cmd_gui)
     s = sub.add_parser("spec", help="reviews.md: specifiche supplementari di review del progetto")
     ss = s.add_subparsers(dest="spec_cmd", required=True)
     ss.add_parser("init", help="crea reviews.md col modello (non sovrascrive)")
     ss.add_parser("show", help="stampa reviews.md")
     ss.add_parser("path", help="percorso di reviews.md")
-    ss.add_parser("open", help="apre reviews.md per modificarlo")
+    a = ss.add_parser("open", help="apre reviews.md nella GUI per vederlo e modificarlo")
+    a.add_argument("--editor", action="store_true", help="invece della GUI, il programma predefinito del sistema")
+    a.add_argument("--port", type=int, default=8765)
     s.set_defaults(fn=cmd_spec)
     s = sub.add_parser("plan", help="le sessioni di revisione ricavate da reviews.md")
     ps = s.add_subparsers(dest="plan_cmd", required=True)
@@ -627,6 +650,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("id", type=int)
     a = fs.add_parser("apply", help="scrive la correzione nel progetto (approvazione); non committa")
     a.add_argument("id", type=int)
+    a.add_argument("--file", action="append", help="solo questo file (ripetibile)")
     a.add_argument("--force", action="store_true", help="anche se la verifica e' fallita o non e' stata fatta")
     a = fs.add_parser("discard", help="scarta una correzione")
     a.add_argument("id", type=int)
