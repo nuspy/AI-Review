@@ -246,8 +246,9 @@ def create_app(repo: Path, token: str | None = None, host: str = "127.0.0.1", po
             fail(422, "reviews.md manca o non contiene richieste: niente da dividere")
         return {"plan": _plan_info(store, cfg), "note": pr.note}
 
-    from . import more
+    from . import more, tickets_api
     more.register(app, repo, ctx, fail)
+    tickets_api.register(app, repo, ctx, fail)
     return app
 
 

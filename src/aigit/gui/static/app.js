@@ -1,4 +1,4 @@
-/* aigit GUI: React (UMD) + htm, nessun passaggio di build. Routing a hash: #/  #/review/N  #/finding/N  #/fix/N  #/spec */
+/* aigit GUI: React (UMD) + htm, nessun passaggio di build. Routing a hash: #/  #/review/N  #/finding/N  #/fix/N  #/spec  #/tickets */
 (function () {
   const { useState, useEffect, useMemo, useRef, useCallback } = React;
   const html = htm.bind(React.createElement);
@@ -416,6 +416,7 @@
     const toggleLens = (id, on) => save("llm.lenses", d.lenses.filter((l) => (l.id === id ? on : l.enabled)).map((l) => l.id));
     return html`<div>
       <h1>Impostazioni</h1>
+      <p><a href="#/spec">Regole del progetto (reviews.md) →</a></p>
       <p className="muted">Si salvano subito in <code>.aigit/config.yml</code> (valgono per tutti i branch: un branch finisce comunque in main).</p>
       ${GROUPS.map(([title, keys]) => html`<section key=${title} className="card"><h2 style=${{ margin: "0 0 6px" }}>${title}</h2>
         ${keys.map((k) => html`<${Field} key=${k} k=${k} sc=${d.schema[k]} value=${d.values[k]} save=${save} busy=${busy} />`)}
@@ -503,6 +504,124 @@
     </details>`;
   }
 
+  // ---------------------------------------------------------------- ticket
+  const CRIT_ST = { satisfied: ["✔", "soddisfatto", "ok"], partial: ["◐", "in parte", "warn"], unsatisfied: ["✘", "non soddisfatto", "block"], unverifiable: ["?", "non verificabile", ""] };
+  const KIND_IT = { comment: "Commento", transition: "Cambio di stato", labels: "Etichette", create_issue: "Nuovo ticket" };
+  const ACT_IT = { planned: "da approvare", approved: "approvata", done: "eseguita", failed: "fallita", rejected: "rifiutata", superseded: "sostituita da un piano più recente" };
+
+  function ActionPreview({ a }) {
+    const p = a.params || {};
+    if (a.kind === "comment") return html`<pre className="code" style=${{ whiteSpace: "pre-wrap", padding: 10 }}>${p.text}</pre>`;
+    if (a.kind === "transition") return html`<p style=${{ margin: "4px 0" }}>Porta ${a.key} nello stato <b>${p.to}</b></p>`;
+    if (a.kind === "labels") return html`<p style=${{ margin: "4px 0" }}>Aggiunge a ${a.key}: ${(p.labels || []).map((l) => html`<span key=${l} className="chip">${l}</span> `)}</p>`;
+    if (a.kind === "create_issue") return html`<div><p style=${{ margin: "4px 0" }}><b>${p.summary}</b> · progetto ${p.project} · ${p.issue_type || "Task"}${p.link_to ? " · collegato a " + p.link_to : ""}</p>
+      <pre className="code" style=${{ whiteSpace: "pre-wrap", padding: 10 }}>${p.description}</pre></div>`;
+    return null;
+  }
+
+  function ActionCard({ a, busy, decide, edit }) {
+    const [text, setText] = useState(null);
+    const editable = a.status === "planned" && a.kind === "comment";
+    return html`<li className="card" style=${{ listStyle: "none" }}>
+      <div className="row"><b>${KIND_IT[a.kind] || a.kind}</b><span className="chip">${a.key}</span>
+        <span className=${"chip " + (a.status === "done" ? "ok" : a.status === "failed" ? "block" : a.status === "approved" ? "warn" : "")}>${ACT_IT[a.status] || a.status}</span></div>
+      ${editable ? html`<div><label className="muted" htmlFor=${"t" + a.id}>Testo del commento (puoi cambiarlo prima di approvare)</label>
+        <textarea id=${"t" + a.id} rows="8" style=${{ width: "100%", boxSizing: "border-box" }} value=${text !== null ? text : a.params.text} onChange=${(e) => setText(e.target.value)}></textarea></div>`
+        : html`<${ActionPreview} a=${a} />`}
+      ${a.error && html`<p className="banner" style=${{ overflowWrap: "anywhere" }}>${a.error}</p>`}
+      ${a.response && a.status === "done" && html`<p className="muted">${a.response}</p>`}
+      ${a.status === "planned" && html`<div className="row" style=${{ marginTop: 6 }}>
+        ${editable && text !== null && text !== a.params.text && html`<button disabled=${busy} onClick=${() => edit(a.id, text).then(() => setText(null))}>Salva il testo</button>`}
+        <button className="primary" disabled=${busy || (text !== null && text !== a.params.text)} onClick=${() => decide([a.id], true)}>Approva</button>
+        <button disabled=${busy} onClick=${() => decide([a.id], false)}>Rifiuta</button>
+        ${editable && text !== null && text !== a.params.text && html`<span className="muted">Salva il testo prima di approvare.</span>`}</div>`}
+      ${a.status === "approved" && html`<div className="row" style=${{ marginTop: 6 }}><button disabled=${busy} onClick=${() => decide([a.id], false)}>Ritira l'approvazione</button></div>`}
+    </li>`;
+  }
+
+  function CriteriaEditor({ t, reload, toast }) {
+    const [editing, setEditing] = useState(false);
+    const [draft, setDraft] = useState("");
+    const [busy, setBusy] = useState("");
+    const start = () => { setDraft(t.criteria.items.map((i) => i.text).join("\n")); setEditing(true); };
+    const run = (name, fn, ok) => { setBusy(name); fn().then(() => { toast(ok); setEditing(false); return reload(); }).catch((e) => toast(e.message, true)).finally(() => setBusy("")); };
+    return html`<div>
+      <div className="row"><b>Criteri di accettazione</b>${t.criteria.origin && html`<span className="chip">${t.criteria.origin}</span>`}</div>
+      ${!t.criteria.items.length && !editing && html`<p className="muted">Nessun criterio trovato nel ticket. Puoi scriverli tu.</p>`}
+      ${!editing && html`<ul style=${{ paddingLeft: 0, margin: "6px 0" }}>${t.criteria.items.map((i) => {
+        const c = i.check, st = c ? CRIT_ST[c.status] || ["?", c.status, ""] : ["–", "non giudicato", ""];
+        return html`<li key=${i.id} style=${{ listStyle: "none", padding: "6px 0", borderTop: "1px solid var(--line)" }}>
+          <div className="row"><span className=${"chip " + st[2]}><span aria-hidden="true">${st[0]}</span> ${st[1]}</span><code>${i.id}</code>${c && html`<span className="muted">confidenza ${Math.round(c.confidence * 100)}%</span>`}</div>
+          <div style=${{ overflowWrap: "anywhere" }}>${i.text}</div>
+          ${c && c.note && html`<div className="muted">${c.note}</div>`}
+          ${c && c.evidence && c.evidence.length > 0 && html`<div className="muted">${c.evidence.map((e, n) => html`<code key=${n}>${e.file}${e.line ? ":" + e.line : ""}</code> `)}</div>`}</li>`; })}</ul>`}
+      ${editing && html`<div><label className="muted" htmlFor=${"ce" + t.key}>Un criterio per riga. Restano tuoi finché non chiedi di rifarli.</label>
+        <textarea id=${"ce" + t.key} rows="7" style=${{ width: "100%", boxSizing: "border-box" }} value=${draft} onChange=${(e) => setDraft(e.target.value)}></textarea></div>`}
+      <div className="row" style=${{ marginTop: 6 }}>
+        ${editing ? html`<button className="primary" disabled=${!!busy} onClick=${() => run("save", () => api("PUT", `/tickets/${t.key}/criteria`, { texts: draft.split("\n") }), "Criteri salvati")}>Salva</button>
+          <button disabled=${!!busy} onClick=${() => setEditing(false)}>Annulla</button>`
+          : html`<button disabled=${!!busy} onClick=${start}>Correggi a mano</button>
+            <button disabled=${!!busy} onClick=${() => run("redo", () => api("POST", `/tickets/${t.key}/criteria/refresh`), "Criteri rifatti dal ticket")}>${busy === "redo" ? html`<span className="spin"></span>` : "↻"} Rifai dal ticket</button>`}</div>
+    </div>`;
+  }
+
+  function TicketCard({ t, reload, toast }) {
+    const [busy, setBusy] = useState(false);
+    const refresh = () => { setBusy(true); api("POST", `/tickets/${t.key}/refresh`).then((x) => { toast(x.note || `${t.key} aggiornato`); return reload(); }).catch((e) => toast(e.message, true)).finally(() => setBusy(false)); };
+    return html`<section className="card">
+      <div className="row"><h2 style=${{ margin: 0 }}>${t.url ? html`<a href=${t.url} target="_blank" rel="noopener noreferrer">${t.key}</a>` : t.key}</h2>
+        ${t.status && html`<span className="chip">${t.status}</span>`}
+        <span className=${"chip " + (t.source === "rete" ? "ok" : "warn")}>${t.source === "rete" ? "letto ora" : t.source === "cache" ? "copia salvata" : "non disponibile"}</span></div>
+      ${t.summary && html`<p style=${{ margin: "6px 0", overflowWrap: "anywhere" }}>${t.summary}</p>`}
+      ${t.note && html`<p className="muted" style=${{ overflowWrap: "anywhere" }}>${t.note}</p>`}
+      ${t.source !== "assente" ? html`<${CriteriaEditor} t=${t} reload=${reload} toast=${toast} />` : html`<p className="muted">Il ticket non è stato letto: nessuna copia salvata.</p>`}
+      ${t.out_of_scope.length > 0 && html`<div style=${{ marginTop: 8 }}><b>Modifiche che nessun criterio spiega</b>
+        <ul style=${{ margin: "4px 0", paddingLeft: 20 }}>${t.out_of_scope.map((o, n) => html`<li key=${n} style=${{ overflowWrap: "anywhere" }}><code>${o.file}</code> ${o.why}</li>`)}</ul></div>`}
+      <div className="row" style=${{ marginTop: 8 }}><button disabled=${busy} onClick=${refresh}>${busy ? html`<span className="spin"></span>` : "↻"} Aggiorna da Jira (solo lettura)</button></div>
+    </section>`;
+  }
+
+  function TicketsPage({ toast }) {
+    const [s, reload, setData] = useLoad(() => api("GET", "/tickets"), []);
+    const [busy, setBusy] = useState(false);
+    const [confirmRun, setConfirmRun] = useState(false);
+    const d = s.data;
+    if (s.error) return html`<p className="banner">${s.error}</p>`;
+    if (!d) return html`<p className="muted"><span className="spin"></span> Carico…</p>`;
+    const withActions = (x) => setData({ ...d, actions: x.actions });
+    const decide = (ids, approve) => { setBusy(true); return api("POST", "/tickets/actions/decide", { ids, approve }).then((x) => { withActions(x); toast(approve ? "Approvata" : "Rifiutata"); }).catch((e) => toast(e.message, true)).finally(() => setBusy(false)); };
+    const edit = (id, text) => { setBusy(true); return api("PUT", `/tickets/actions/${id}`, { text }).then((x) => { withActions(x); toast("Testo salvato"); }).catch((e) => toast(e.message, true)).finally(() => setBusy(false)); };
+    const runAll = () => { setConfirmRun(false); setBusy(true); api("POST", "/tickets/actions/run", {}).then((x) => { withActions(x); const bad = x.results.filter((r) => !r.ok).length; toast(bad ? `${bad} azioni non riuscite` : `${x.results.length} azioni eseguite`, !!bad); }).catch((e) => toast(e.message, true)).finally(() => setBusy(false)); };
+    const by = (st) => d.actions.filter((a) => a.status === st);
+    const planned = by("planned"), approved = by("approved"), history = d.actions.filter((a) => !["planned", "approved"].includes(a.status)).slice().reverse();
+    if (!d.enabled) return html`<div><h1>Ticket</h1>
+      <section className="card"><p style=${{ marginTop: 0 }}>L'integrazione con i ticket è spenta. Con Jira (Cloud o Data Center) aigit legge il ticket del push, controlla il diff contro i criteri di accettazione e propone commenti e cambi di stato che partono solo se li approvi qui.</p>
+        <p>Collegamenti salvati su questo PC: ${d.connections.length ? d.connections.map((n) => html`<code key=${n}>${n}</code> `) : html`<span className="muted">nessuno (<code>aigit ticket connect</code>)</span>`}</p>
+        <p className="muted">Per accenderla, in <code>.aigit/config.yml</code>: <code>tickets: {"{"}enabled: true, connection: NOME{"}"}</code>.</p></section></div>`;
+    return html`<div>
+      <div className="row"><h1 className="grow" style=${{ margin: 0 }}>Ticket</h1><button disabled=${busy} onClick=${reload}>↻ Ricarica</button></div>
+      <p className="muted">${d.review_id ? `Dalla review #${d.review_id}` : "Nessuna review ha ancora citato un ticket"} · collegamento ${d.connection ? html`<code>${d.connection}</code>${d.connection_public ? ` (${d.connection_public.variant || d.connection_public.type})` : " non trovato su questo PC"}` : "non impostato"}${d.conformance ? "" : " · giudizio sui criteri spento"}</p>
+      <p className="muted">Nulla arriva al sistema di ticket senza il tuo «Approva», azione per azione, e poi «Esegui».</p>
+      ${d.notes.map((n, i) => html`<p key=${i} className="banner" style=${{ overflowWrap: "anywhere" }}>${n}</p>`)}
+
+      ${planned.length > 0 && html`<h2>Da approvare (${planned.length})</h2>
+        <ul style=${{ padding: 0, margin: 0 }}>${planned.map((a) => html`<${ActionCard} key=${a.id} a=${a} busy=${busy} decide=${decide} edit=${edit} />`)}</ul>
+        ${planned.length > 1 && html`<div className="row"><button disabled=${busy} onClick=${() => decide(planned.map((a) => a.id), true)}>Approva tutte (${planned.length})</button><button disabled=${busy} onClick=${() => decide(planned.map((a) => a.id), false)}>Rifiuta tutte</button></div>`}`}
+      ${approved.length > 0 && html`<h2>Approvate, non ancora eseguite (${approved.length})</h2>
+        <ul style=${{ padding: 0, margin: 0 }}>${approved.map((a) => html`<${ActionCard} key=${a.id} a=${a} busy=${busy} decide=${decide} edit=${edit} />`)}</ul>
+        ${!confirmRun ? html`<button className="primary" disabled=${busy} onClick=${() => setConfirmRun(true)}>Esegui le approvate…</button>`
+          : html`<div className="banner" role="alert">Verranno scritte su ${d.connection || "il sistema di ticket"}: ${approved.map((a) => (KIND_IT[a.kind] || a.kind).toLowerCase() + " su " + a.key).join(", ")}.
+            <div className="row" style=${{ marginTop: 6 }}><button className="primary" onClick=${runAll}>Sì, esegui ora</button><button onClick=${() => setConfirmRun(false)}>Annulla</button></div></div>`}`}
+
+      <h2>Ticket di questo push</h2>
+      ${!d.tickets.length && html`<p className="muted">Nessun ticket nel nome del branch o nei messaggi dei commit dell'ultima review.</p>`}
+      ${d.tickets.map((t) => html`<${TicketCard} key=${t.key} t=${t} reload=${reload} toast=${toast} />`)}
+
+      ${history.length > 0 && html`<details className="card acc"><summary><b>Registro</b> <span className="muted">${history.length} azioni passate</span></summary>
+        <ul style=${{ padding: 0, margin: 0 }}>${history.map((a) => html`<${ActionCard} key=${a.id} a=${a} busy=${busy} decide=${decide} edit=${edit} />`)}</ul></details>`}
+    </div>`;
+  }
+
   // ---------------------------------------------------------------- app
   function App() {
     const route = useRoute();
@@ -518,8 +637,8 @@
         <a href="#/" aria-current=${["review", "finding", "fix"].includes(page) ? "page" : undefined}><span aria-hidden="true">▤</span>Problemi</a>
         <a href="#/new" aria-current=${page === "new" ? "page" : undefined}><span aria-hidden="true">▶</span>Nuova</a>
         <a href="#/libs" aria-current=${page === "libs" ? "page" : undefined}><span aria-hidden="true">▦</span>Librerie</a>
-        <a href="#/spec" aria-current=${page === "spec" ? "page" : undefined}><span aria-hidden="true">✎</span>Regole</a>
-        <a href="#/settings" aria-current=${page === "settings" ? "page" : undefined}><span aria-hidden="true">⚙</span>Impostazioni</a></nav>
+        <a href="#/tickets" aria-current=${page === "tickets" ? "page" : undefined}><span aria-hidden="true">☑</span>Ticket</a>
+        <a href="#/settings" aria-current=${["settings", "spec"].includes(page) ? "page" : undefined}><span aria-hidden="true">⚙</span>Impostazioni</a></nav>
       <main>
         ${st.error && html`<p className="banner">${st.error}</p>`}
         ${state && (page === "review") && html`<${ReviewPage} id=${route.id} reviews=${state.reviews} toast=${toast} />`}
@@ -528,6 +647,7 @@
         ${page === "spec" && html`<${SpecPage} toast=${toast} />`}
         ${page === "new" && html`<${NewReviewPage} toast=${toast} />`}
         ${page === "libs" && html`<${LibsPage} toast=${toast} />`}
+        ${page === "tickets" && html`<${TicketsPage} toast=${toast} />`}
         ${page === "settings" && html`<${SettingsPage} toast=${toast} />`}
       </main>
       ${toastMsg && html`<div className=${"toast" + (toastMsg.err ? " err" : "")} role="status" aria-live="polite">${toastMsg.msg}</div>`}

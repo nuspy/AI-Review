@@ -1,0 +1,132 @@
+"""API della scheda «Ticket» della GUI.
+
+Leggere e correggere i criteri e' locale. Verso il sistema di ticket parte qualcosa solo da `/actions/run`, cioe' dal tasto
+«Esegui le approvate» premuto dall'utente, e solo per le azioni che lui ha prima approvato una per una (o tutte insieme con un tasto).
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from fastapi import Body, Depends, FastAPI
+
+from ..llm import LlmGateway
+from ..tickets import actions, criteria as crit, db, stage as tstage
+from ..tickets.base import Issue, TicketError
+from ..tickets.connections import load_all, provider_for_project, public
+
+
+def _latest_with_tickets(store, review_id: int | None) -> tuple[int | None, dict]:
+    q = "SELECT id, summary FROM review ORDER BY id DESC LIMIT 60"
+    for r in store.db.execute(q):
+        if review_id is not None and r["id"] != review_id:
+            continue
+        s = json.loads(r["summary"] or "{}").get("tickets") or {}
+        if s.get("keys") or review_id is not None:
+            return r["id"], s
+    return None, {}
+
+
+def register(app: FastAPI, repo: Path, ctx, fail) -> None:
+    def _issue(store, key: str) -> Issue:
+        c = db.cache_get(store, key)
+        if c is None:
+            fail(404, f"{key}: ticket non salvato; usa «Aggiorna da Jira»")
+        return Issue.from_dict(c["data"])
+
+    def _provider(cfg):
+        try:
+            return provider_for_project(cfg)
+        except TicketError as e:
+            fail(422, str(e))
+
+    def _criteria_view(store, key: str, judged: dict | None = None) -> dict:
+        """Criteri attuali; il giudizio della review si attacca solo se il testo e' ancora quello giudicato."""
+        saved = db.criteria_get(store, key) or {"items": [], "edited": False, "model": ""}
+        judged = judged or {}
+        by_id = {r["id"]: r for r in judged.get("results", [])}
+        was = {i["id"]: i["text"] for i in judged.get("items", [])}
+        return {"items": [{**i, "check": by_id.get(i["id"]) if was.get(i["id"]) == i["text"] else None} for i in saved["items"]],
+                "edited": bool(saved["edited"]), "origin": "corretti a mano" if saved["edited"] else (saved.get("model") or "")}
+
+    @app.get("/api/tickets")
+    def tickets(review: int | None = None, c=Depends(ctx)):
+        cfg, store = c
+        db.ensure(store)
+        t = cfg.get("tickets", {})
+        conns = load_all()
+        name = t.get("connection", "")
+        rid, s = _latest_with_tickets(store, review)
+        out = []
+        for key in s.get("keys", []):
+            info = s.get("issues", {}).get(key, {})
+            crit_s = s.get("criteria", {}).get(key, {})
+            out.append({"key": key, **{k: info.get(k, "") for k in ("summary", "status", "url", "source")},
+                        "criteria": _criteria_view(store, key, crit_s),
+                        "note": crit_s.get("note", ""), "out_of_scope": crit_s.get("out_of_scope", []),
+                        "judged": bool(crit_s.get("results"))})
+        return {"enabled": bool(t.get("enabled")), "connection": name, "connection_public": public(conns[name]) if name in conns else None,
+                "connections": sorted(conns), "review_id": rid, "tickets": out, "notes": s.get("notes", []),
+                "actions": actions.listing(store), "conformance": bool(t.get("conformance"))}
+
+    @app.post("/api/tickets/{key}/refresh")
+    def refresh(key: str, c=Depends(ctx)):
+        """Rilegge il ticket dal sistema (solo lettura)."""
+        cfg, store = c
+        issue, src, note = tstage.fetch(store, _provider(cfg), key)
+        if issue is None:
+            fail(422, note)
+        return {"key": key, "summary": issue.summary, "status": issue.status, "source": src, "note": note}
+
+    @app.put("/api/tickets/{key}/criteria")
+    def criteria_put(key: str, body: dict = Body(...), c=Depends(ctx)):
+        cfg, store = c
+        texts = body.get("texts")
+        if not isinstance(texts, list) or not all(isinstance(x, str) for x in texts) or len(texts) > 40:
+            fail(422, "«texts» deve essere una lista di frasi")
+        issue = _issue(store, key)
+        crit.set_criteria(store, issue, [t.lstrip("-* ").strip() for t in texts])
+        return _criteria_view(store, key)
+
+    @app.post("/api/tickets/{key}/criteria/refresh")
+    def criteria_refresh(key: str, c=Depends(ctx)):
+        """Rifa i criteri dal testo del ticket (butta quelli corretti a mano: lo chiede l'utente)."""
+        cfg, store = c
+        issue = _issue(store, key)
+        res = crit.get_criteria(store, LlmGateway(cfg, store), issue, refresh=True)
+        return {**_criteria_view(store, key), "note": res["note"]}
+
+    @app.post("/api/tickets/actions/decide")
+    def decide(body: dict = Body(...), c=Depends(ctx)):
+        cfg, store = c
+        ids = body.get("ids")
+        if not (isinstance(ids, list) and ids and all(isinstance(i, int) and not isinstance(i, bool) for i in ids)):
+            fail(422, "«ids» deve essere una lista di numeri: l'approvazione e' sempre per azioni indicate")
+        if not isinstance(body.get("approve"), bool):
+            fail(422, "«approve» deve essere vero o falso")
+        return {"changed": actions.decide(store, ids, body["approve"]), "actions": actions.listing(store)}
+
+    @app.put("/api/tickets/actions/{action_id}")
+    def action_edit(action_id: int, body: dict = Body(...), c=Depends(ctx)):
+        cfg, store = c
+        row = next((r for r in actions.listing(store) if r["id"] == action_id), None)
+        text = body.get("text")
+        if row is None or row["kind"] != "comment" or not isinstance(text, str) or not text.strip() or len(text) > 20000:
+            fail(422, "si modifica solo il testo (non vuoto) di un commento pianificato")
+        try:
+            actions.update_params(store, action_id, {**row["params"], "text": text.strip()})
+        except ValueError as e:
+            fail(409, str(e))
+        return {"actions": actions.listing(store)}
+
+    @app.post("/api/tickets/actions/run")
+    def run(body: dict = Body(default={}), c=Depends(ctx)):
+        """Esegue le azioni GIA' approvate dall'utente. Se non ce ne sono non fa nulla."""
+        cfg, store = c
+        if not actions.listing(store, actions.APPROVED):
+            return {"results": [], "actions": actions.listing(store)}
+        provider = _provider(cfg)
+        if provider is None:
+            fail(422, "nessun collegamento ai ticket: imposta tickets.connection in .aigit/config.yml")
+        results = actions.run_approved(store, provider, retry_failed=bool(body.get("retry")))
+        return {"results": results, "actions": actions.listing(store)}

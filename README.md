@@ -156,6 +156,7 @@ aigit ticket test work
 - **Criteria.** Extracted by the model from the criteria field, the description, sub-tasks and comments (the ticket text is treated as data, secrets are stripped); without a model, rules read the field or the "Acceptance criteria" section. You can correct them by hand (`aigit ticket criteria PROJ-1 --set file.txt`) and your version is kept until you ask to redo it.
 - **Conformance** (`tickets.conformance: true`). One model call compares the diff with each criterion: satisfied, partial, unsatisfied or *unverifiable*, with the file and line as evidence. Unmet criteria are findings (advisory; they block only with `tickets.block_unmet: true`), and changes that no criterion explains are listed as possible scope creep.
 - **After the review**, according to `tickets.on.push_passed` / `push_blocked`, aigit plans: one summary comment per ticket (updated on the next push, never a new one; no source code in it), a status transition (found by target status name in the project's real workflow), labels, and a new ticket for each deferred problem (once per problem, linked to the original). `aigit ticket actions` lists them, `edit` rewrites a comment, `approve` / `reject` decide, `run` executes the approved ones. A newer plan for the same ticket supersedes one you have not approved.
+- **GUI tab «Ticket».** Tickets of the last review with their criteria and the model's verdict (icon + words, never colour alone), hand-editing of criteria, «Aggiorna da Jira» (read-only), and the planned actions: edit a comment, **Approva / Rifiuta** one by one, then **Esegui le approvate** after a confirmation that lists what will be written. Nothing is written by opening the tab.
 - **The ticket system never blocks a push.** If it is down or the token expired, the review uses the saved copy of the ticket and says so.
 
 ```yaml
@@ -171,7 +172,7 @@ tickets:
   create_for_deferred: {project: PROJ}
 ```
 
-**Honestly:** the Jira adapter was written from Atlassian's documentation and tested against a small Jira stand-in served over real HTTP (it rejects what the real product rejects: ADF vs plain text, the removed `/search` on Cloud, paging, auth headers, rate limits), and against an in-memory fake. It has **not been run against a real Jira**: the first connection may need a detail fixed (a custom field, a workflow with required screens on a transition). Nothing for the GUI yet (the commands above are the interface), and no ticket pre-study.
+**Honestly:** the Jira adapter was written from Atlassian's documentation and tested against a small Jira stand-in served over real HTTP (it rejects what the real product rejects: ADF vs plain text, the removed `/search` on Cloud, paging, auth headers, rate limits), and against an in-memory fake. It has **not been run against a real Jira**: the first connection may need a detail fixed (a custom field, a workflow with required screens on a transition). The GUI tab was checked through its API and the real server over HTTP, but I could not look at it rendered in a browser (the browser tool was not responding), so its layout on phone and desktop is **not visually verified**. No ticket pre-study.
 
 ## Use it from an AI agent
 
@@ -188,7 +189,7 @@ pre-push gate, ticket reading with approved write-back (Jira Cloud and Data Cent
 
 **Not built yet:**
 - Charts in the GUI (a treemap by folder, the dependency graph, severity by category), the tests tab, editing a lens's text and adding a provider from the page. What exists is listed above.
-- A ticket tab in the GUI, and the pre-study of a ticket (what it asks, which code it touches, a proposed plan and implementation). Other ticket systems (GitHub Issues, GitLab, Linear) are not written; the provider interface is there for them.
+- The pre-study of a ticket (what it asks, which code it touches, a proposed plan and implementation). Other ticket systems (GitHub Issues, GitLab, Linear) are not written; the provider interface is there for them.
 - Generated tests.
 
 **Analyzers for other languages, honestly:** `go vet`, Clippy, `dotnet build` and ESLint were run for real on this machine and their parsers are tested on the recorded output. staticcheck, gosec, PMD and Semgrep are implemented from the formats their documentation describes and tested on sample output, but **not yet run with the real tools** (not installed here): expect to fix a detail the first time. SpotBugs and Checkstyle (which need a build) and Java rules beyond PMD's quickstart set are not covered.
