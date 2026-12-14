@@ -172,7 +172,7 @@ tickets:
   create_for_deferred: {project: PROJ}
 ```
 
-**Honestly:** the Jira adapter was written from Atlassian's documentation and tested against a small Jira stand-in served over real HTTP (it rejects what the real product rejects: ADF vs plain text, the removed `/search` on Cloud, paging, auth headers, rate limits), and against an in-memory fake. It has **not been run against a real Jira**: the first connection may need a detail fixed (a custom field, a workflow with required screens on a transition). The GUI tab was checked through its API and the real server over HTTP, but I could not look at it rendered in a browser (the browser tool was not responding), so its layout on phone and desktop is **not visually verified**. No ticket pre-study.
+**Honestly:** the Jira adapter was written from Atlassian's documentation and tested against a small Jira stand-in served over real HTTP (it rejects what the real product rejects: ADF vs plain text, the removed `/search` on Cloud, paging, auth headers, rate limits), and against an in-memory fake. It has **not been run against a real Jira**: the first connection may need a detail fixed (a custom field, a workflow with required screens on a transition). The GUI tab was run in a real browser against the stand-in (desktop width and a 390 px frame: no horizontal scroll, five-item bottom bar, approve → confirm → run wrote only the approved actions); it has not been tried against a real Jira. No ticket pre-study.
 
 ## Use it from an AI agent
 
