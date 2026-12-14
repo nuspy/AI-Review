@@ -569,7 +569,7 @@
     const [busy, setBusy] = useState(false);
     const refresh = () => { setBusy(true); api("POST", `/tickets/${t.key}/refresh`).then((x) => { toast(x.note || `${t.key} aggiornato`); return reload(); }).catch((e) => toast(e.message, true)).finally(() => setBusy(false)); };
     return html`<section className="card">
-      <div className="row"><h2 style=${{ margin: 0 }}>${t.url ? html`<a href=${t.url} target="_blank" rel="noopener noreferrer">${t.key}</a>` : t.key}</h2>
+      <div className="row"><h2 style=${{ margin: 0 }}>${t.url ? html`<a href=${t.url} target="_blank" rel="noopener noreferrer" style=${{ display: "inline-flex", alignItems: "center", minHeight: 48 }}>${t.key}</a>` : t.key}</h2>
         ${t.status && html`<span className="chip">${t.status}</span>`}
         <span className=${"chip " + (t.source === "rete" ? "ok" : "warn")}>${t.source === "rete" ? "letto ora" : t.source === "cache" ? "copia salvata" : "non disponibile"}</span></div>
       ${t.summary && html`<p style=${{ margin: "6px 0", overflowWrap: "anywhere" }}>${t.summary}</p>`}
