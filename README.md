@@ -138,7 +138,40 @@ git push                           # now gated
 | `aigit llm status\|add\|use\|test\|lenses` | providers, roles, lenses |
 | `aigit report` · `aigit export --format md\|md-img\|html\|pdf\|sarif\|json\|bundle` | the review document |
 | `aigit push` / `commit` | `git push` / `git commit` with the checks |
+| `aigit ticket connect\|connections\|test\|show\|search\|keys\|criteria\|check\|actions\|approve\|reject\|edit\|run` | tickets, see below |
 | `aigit skill install\|show\|path` | the agent skill (see below) |
+
+## Tickets (Jira Cloud and Data Center)
+
+aigit reads the ticket a push belongs to, turns it into a checklist of acceptance criteria, can ask the model whether the diff satisfies each one, and proposes what to write back to the ticket system. **Nothing is ever written to the ticket system without your approval**: every comment, status change, label or new ticket is created as a *planned action* and only runs after `aigit ticket approve`.
+
+```
+aigit ticket connect work --variant cloud --url https://acme.atlassian.net --user me@acme.com --token-env JIRA_TOKEN
+aigit ticket connect dc   --variant datacenter --url https://jira.acme.local --token-env JIRA_PAT --criteria-field customfield_10042
+aigit ticket test work
+```
+
+- **Two variants, both configurable.** Cloud uses REST v3 (documents in ADF, email + API token); Data Center/Server uses REST v2 (plain text, Personal Access Token as bearer, or basic). `--criteria-field` names the custom field that holds the acceptance criteria. Credentials live in `%LOCALAPPDATA%\aigit\tickets.json` (`~/.config/aigit/tickets.json` elsewhere), never in the repository; `--token-env` keeps the token out of every file.
+- **Which ticket.** Keys (default `PROJ-123`, configurable regex) are taken from the branch name and the commit messages of the push. A push with no key can be ignored, warned about or blocked (`tickets.missing_ticket`).
+- **Criteria.** Extracted by the model from the criteria field, the description, sub-tasks and comments (the ticket text is treated as data, secrets are stripped); without a model, rules read the field or the "Acceptance criteria" section. You can correct them by hand (`aigit ticket criteria PROJ-1 --set file.txt`) and your version is kept until you ask to redo it.
+- **Conformance** (`tickets.conformance: true`). One model call compares the diff with each criterion: satisfied, partial, unsatisfied or *unverifiable*, with the file and line as evidence. Unmet criteria are findings (advisory; they block only with `tickets.block_unmet: true`), and changes that no criterion explains are listed as possible scope creep.
+- **After the review**, according to `tickets.on.push_passed` / `push_blocked`, aigit plans: one summary comment per ticket (updated on the next push, never a new one; no source code in it), a status transition (found by target status name in the project's real workflow), labels, and a new ticket for each deferred problem (once per problem, linked to the original). `aigit ticket actions` lists them, `edit` rewrites a comment, `approve` / `reject` decide, `run` executes the approved ones. A newer plan for the same ticket supersedes one you have not approved.
+- **The ticket system never blocks a push.** If it is down or the token expired, the review uses the saved copy of the ticket and says so.
+
+```yaml
+# .aigit/config.yml
+tickets:
+  enabled: true
+  connection: work
+  missing_ticket: warn
+  conformance: true
+  on:
+    push_passed:  {comment: true, transition: "In Review"}
+    push_blocked: {comment: true, transition: "In Progress", labels: [aigit-blocked]}
+  create_for_deferred: {project: PROJ}
+```
+
+**Honestly:** the Jira adapter was written from Atlassian's documentation and tested against a small Jira stand-in served over real HTTP (it rejects what the real product rejects: ADF vs plain text, the removed `/search` on Cloud, paging, auth headers, rate limits), and against an in-memory fake. It has **not been run against a real Jira**: the first connection may need a detail fixed (a custom field, a workflow with required screens on a transition). Nothing for the GUI yet (the commands above are the interface), and no ticket pre-study.
 
 ## Use it from an AI agent
 
@@ -151,11 +184,11 @@ Every review writes a Markdown document: what was done, what was found, what cha
 ## What is and is not there
 
 **Working and tested** (120+ automated tests, and the GUI driven end to end in a real Chrome against a running server, 100+ checks: every button checked against the backend call it makes and the files it writes; hook, report and export also exercised end to end on a real repository with a bare remote):
-pre-push gate, Ruff/Bandit/Gitleaks analyzers, dependency audit with persisted state, baseline, false-positive handling, SARIF, review document and exports, LLM stage (triage, lenses, judge, cache, redaction, cloud consent), code graph and context expansion, verified multi-file fixes, `reviews.md` sessions, and the GUI (problems, new review, fixes, libraries, rules, settings, export, compare).
+pre-push gate, ticket reading with approved write-back (Jira Cloud and Data Center), Ruff/Bandit/Gitleaks analyzers, dependency audit with persisted state, baseline, false-positive handling, SARIF, review document and exports, LLM stage (triage, lenses, judge, cache, redaction, cloud consent), code graph and context expansion, verified multi-file fixes, `reviews.md` sessions, and the GUI (problems, new review, fixes, libraries, rules, settings, export, compare).
 
 **Not built yet:**
 - Charts in the GUI (a treemap by folder, the dependency graph, severity by category), the tests tab, editing a lens's text and adding a provider from the page. What exists is listed above.
-- Ticket integration (Jira Cloud and Data Center first, behind a provider interface): checking code against a ticket's acceptance criteria, post-push updates and a pre-study of a ticket. Every ticket action will require explicit human approval.
+- A ticket tab in the GUI, and the pre-study of a ticket (what it asks, which code it touches, a proposed plan and implementation). Other ticket systems (GitHub Issues, GitLab, Linear) are not written; the provider interface is there for them.
 - Generated tests.
 
 **Analyzers for other languages, honestly:** `go vet`, Clippy, `dotnet build` and ESLint were run for real on this machine and their parsers are tested on the recorded output. staticcheck, gosec, PMD and Semgrep are implemented from the formats their documentation describes and tested on sample output, but **not yet run with the real tools** (not installed here): expect to fix a detail the first time. SpotBugs and Checkstyle (which need a build) and Java rules beyond PMD's quickstart set are not covered.

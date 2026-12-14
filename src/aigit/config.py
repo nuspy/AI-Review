@@ -82,6 +82,20 @@ DEFAULTS: dict[str, Any] = {
         "copy_limit_mb": 300,          # oltre questo la copia temporanea non si fa e la correzione resta «non verificata»
         "context": {"mode": "auto", "depth": 1},
     },
+    "tickets": {                       # sistema di ticket (Jira Cloud / Data Center): ogni azione verso di esso richiede la tua approvazione
+        "enabled": False,
+        "connection": "",              # nome del collegamento in %LOCALAPPDATA%/aigit/tickets.json (`aigit ticket connect`)
+        "key_regex": r"\b[A-Z][A-Z0-9]+-\d+\b",
+        "missing_ticket": "ignore",    # ignore | warn | block: push senza chiave di ticket nel branch o nei commit
+        "conformance": False,          # il modello confronta il diff con i criteri di accettazione del ticket
+        "block_unmet": False,          # un criterio non soddisfatto blocca il push (altrimenti e' solo un avviso)
+        "max_diff_chars": 24000,
+        "on": {                        # cosa PROPORRE dopo la review (parte solo se approvato): comment, transition, labels
+            "push_passed": {"comment": False, "transition": "", "labels": []},
+            "push_blocked": {"comment": False, "transition": "", "labels": []},
+        },
+        "create_for_deferred": {"project": "", "issue_type": "Task"},   # propone un ticket per ogni problema rinviato
+    },
     "report": {"enabled": True, "auto_export": [], "browser": "", "dir": ".aigit/reports", "max_nodes": 30, "depth": 1, "snippet_lines": 3},
     "paths": {"exclude": [".git", ".venv", "venv", "node_modules", "target", "build", "dist", "__pycache__", ".aigit"]},
 }

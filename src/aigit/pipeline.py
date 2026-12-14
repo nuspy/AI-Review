@@ -31,6 +31,7 @@ class Outcome:
     report_path: Path | None = None
     report_error: str = ""
     llm: dict = field(default_factory=dict)
+    tickets: object = None            # TicketResult quando i ticket sono attivi
 
     @property
     def blocked(self) -> bool:
@@ -108,6 +109,19 @@ def run_review(store: Store, scope: Scope, cfg: dict, recheck_deps: bool = False
         except Exception as e:  # un difetto dello stadio LLM non deve fermare ne' cambiare il gate deterministico
             out.llm = {"enabled": False, "mode": llm_mode, "skipped": f"errore interno: {type(e).__name__}: {e}"}
 
+    out.tickets = None
+    if cfg.get("tickets", {}).get("enabled"):
+        note("ticket")
+        from .tickets import stage as ticketstage
+        tgw = None
+        if with_llm and llm_mode != "off":
+            try:
+                tgw = LlmGateway(cfg, store, transport=llm_transport)
+            except Exception:  # noqa: BLE001
+                tgw = None
+        out.tickets = ticketstage.run(store, cfg, scope, rid, tgw)
+        out.findings += out.tickets.findings
+
     note("stato dei finding e gate")
     cache: dict[str, list[str]] = {}
     for f in out.findings:
@@ -139,7 +153,12 @@ def run_review(store: Store, scope: Scope, cfg: dict, recheck_deps: bool = False
         "scope": {"kind": scope.kind, "label": scope.label, "spec": scope.spec, "files": scope.files},
         "languages": sorted(languages(scope.repo, scope.files)),
         "branch": gitutil.current_branch(scope.repo),
-        "head": gitutil.git(scope.repo, "rev-parse", "HEAD", check=False).strip()})
+        "head": gitutil.git(scope.repo, "rev-parse", "HEAD", check=False).strip(),
+        "tickets": out.tickets.summary() if out.tickets else {}})
+    if out.tickets and out.tickets.enabled:
+        from .tickets import stage as ticketstage
+        ticketstage.plan_actions(store, cfg, scope, rid, out.tickets, out.blocked, finding_rows(store, rid))
+        store.update_summary(rid, tickets=out.tickets.summary())
     if cfg.get("report", {}).get("enabled", True):
         note("documento")
         try:                                   # un errore del documento non deve mai cambiare l'esito del gate

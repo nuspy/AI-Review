@@ -216,6 +216,30 @@ def build(store, review_id: int, cfg: dict) -> str:
     if len(rows) > 100:
         w(f"\n(mostrati i primi 100 di {len(rows)}; l'elenco completo è nella GUI e con `aigit findings`)\n")
 
+    # --- ticket
+    tk = s.get("tickets") or {}
+    if tk.get("enabled") and (tk.get("keys") or tk.get("notes")):
+        w("## Ticket\n")
+        if tk.get("keys"):
+            w(_table(["Ticket", "Stato", "Titolo", "Letto da"],
+                     [[k, v.get("status", "-"), v.get("summary", "-"), v.get("source", "-")] for k, v in tk.get("issues", {}).items()]
+                     or [[k, "-", "-", "-"] for k in tk["keys"]]))
+        stat = {"satisfied": "soddisfatto", "partial": "in parte", "unsatisfied": "NON soddisfatto", "unverifiable": "non verificabile"}
+        for k, c in tk.get("criteria", {}).items():
+            results = {r["id"]: r for r in c.get("results", [])}
+            w(f"### Criteri di {k} ({c.get('origin', '-')})\n")
+            w(_table(["Criterio", "Testo", "Esito", "Dove"],
+                     [[i["id"], i["text"], stat.get(results.get(i["id"], {}).get("status", ""), "non giudicato"),
+                       ", ".join(f"{e['file']}:{e['line']}" for e in results.get(i["id"], {}).get("evidence", []))]
+                      for i in c.get("items", [])]))
+            if c.get("out_of_scope"):
+                w("Modifiche che nessun criterio spiega: " + "; ".join(f"`{o['file']}` ({o['why']})" for o in c["out_of_scope"]) + "\n")
+        for n in tk.get("notes", []):
+            w(f"- {n}")
+        if tk.get("planned_actions"):
+            w(f"\n{len(tk['planned_actions'])} azioni sui ticket aspettano la tua approvazione: `aigit ticket actions`, poi `aigit ticket approve <id>` "
+              f"e `aigit ticket run`. Finche' non approvi, aigit non scrive nulla sul sistema di ticket.\n")
+
     # --- cosa è stato cambiato
     w("## Cosa è stato cambiato\n")
     w("**Nel codice del push** (differenze analizzate):\n")

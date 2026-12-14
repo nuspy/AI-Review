@@ -65,6 +65,14 @@ def _summarize(outcome, store: Store, out=sys.stderr) -> None:
         print(f"  librerie: {d['total']} controllate, {d['vulnerable']} vulnerabili, "
               f"{d['unverified']} non verificabili, {d['from_cache']} dallo stato salvato", file=out)
     _print_findings(rows, out)
+    tk = getattr(outcome, "tickets", None)
+    if tk and tk.enabled:
+        for n in tk.notes:
+            print(f"  (ticket: {n})", file=out)
+        if tk.keys:
+            print(f"  ticket: {', '.join(tk.keys)}", file=out)
+        if tk.planned:
+            print(f"  {len(tk.planned)} azioni sui ticket aspettano la tua approvazione: `aigit ticket actions`", file=out)
     if outcome.report_path:
         print(f"  documento: {outcome.report_path}", file=out)
     elif outcome.report_error:
@@ -722,6 +730,8 @@ def build_parser() -> argparse.ArgumentParser:
     for a in fs.choices.values():
         a.add_argument("--json", action="store_true", help="risposta in JSON (per agenti)")
     s.set_defaults(fn=cmd_fix)
+    from .ticket_cli import add_parser as _add_ticket
+    _add_ticket(sub)
     s = sub.add_parser("skill", help="skill per agenti (Claude Code e simili): installa, mostra, percorso")
     ks = s.add_subparsers(dest="skill_cmd", required=True)
     a = ks.add_parser("install", help="copia SKILL.md in ~/.claude/skills/aigit-review (o nella cartella data)")
