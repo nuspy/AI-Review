@@ -1,9 +1,9 @@
 # Diario dei task — aigit-review
 
-Aggiornato il 13/12/2026.
+Aggiornato il 14/12/2026.
 
 ## In corso adesso
-- Niente di avviato: la GUI è completa tranne i grafici; i commit sono solo locali (si aspetta l'ok dell'utente per il push). Prossimo passo da decidere: lenti mancanti e prova con un modello vero, oppure i ticket (fase 5).
+- Niente di avviato. Le lenti, gli analizzatori e la skill per agenti sono fatti; i commit di analizzatori e lenti sono su GitHub, quello della skill è solo locale. Prossimo blocco da decidere: ticket Jira (servono i dati dell'utente) o generazione dei test.
 
 ## In coda (senza GPU)
 - Piccole rifiniture della fase 1: togliere i doppioni tra advisory dello stesso problema (GHSA e PYSEC), aggiungere Semgrep, copertura dei test e fonte Exploit-DB.
@@ -15,16 +15,16 @@ Aggiornato il 13/12/2026.
 - Fase 5: integrazione ticket (Jira per primo) con verifica dei criteri e azioni dopo il push.
 - Fase 6, parte rimasta: diagrammi di classi per gli altri linguaggi, prova di staticcheck/gosec/PMD con gli strumenti veri.
 - Fase 7: generazione dei test.
-- Fase 8: skill per agente e pacchettizzazione.
+- Fase 8, parte rimasta: pacchettizzazione (pipx/exe).
 
 ## In coda (con GPU)
 - Prova con un modello locale vero via llmswitch (LM Studio).
 
 ## Decisioni in attesa dell'utente
-- Quale licenza mettere sul repository pubblico AI-Review (ora non ce n'è nessuna).
 - Come mappare gli stati dei ticket (si scopre dal workflow del Jira collegato, quando si arriva alla fase ticket).
 
 ## Fatti
+- 14/12/2026: skill per agenti (fase 8). `skill/SKILL.md` dentro il pacchetto con tabella dei comandi, formato dei finding, ordine di lavoro (review, triage, proposta di correzione, diff mostrato, applicazione solo con l'ok dell'utente, nuova review) e regole per l'agente (niente commit, push o bypass da soli). Aggiunto `--json` a `gate`, `mark`, `unmark` e a tutti i sottocomandi di `fix` (anche gli errori rispondono in JSON). Nuovo comando `aigit skill install|show|path`. Un test legge ogni comando della tabella e lo fa accettare dal parser vero; un altro percorre review, gate, findings, mark e unmark su un repository vero. La skill NON è stata installata in ~/.claude/skills (lo decide l'utente con `aigit skill install`) e non è stata provata con un agente vero.
 - 13/12/2026: copertura dei test per Python (fase 6). Esegue pytest sotto coverage e controlla due soglie: totale e righe toccate dal push (min_total, min_changed; 0 = non controllare); elenca per file le righe nuove non coperte; un test che fallisce è un finding a sé (alta gravità); il file .coverage resta in una cartella temporanea. Spenta di default perché esegue i test. Provata per davvero con pytest e coverage su un progetto di prova.
 - 13/12/2026: lenti di revisione mancanti (fase 6). Aggiunte sette lenti predefinite: pattern (catalogo con «come si riconosce» e «come si trasforma» e diagrammi prima/dopo), deployment e operabilità, uso delle librerie, qualità dei test, prestazioni e concorrenza, correttezza e gestione errori, API e compatibilità. In tutto dieci lenti; accese di default restano le tre di prima (si accendono dalle Impostazioni); blocca solo la sicurezza. Un test ha trovato due lenti che non chiedevano il suggerimento di correzione (errors, architecture): corrette. Il testo delle lenti NON è tarato su un modello vero.
 - 13/12/2026: analizzatori per gli altri linguaggi (fase 6, prima parte). Go (go vet, staticcheck, gosec), Rust (cargo clippy), C# (dotnet build con gli analizzatori .NET), JS/TS (l'ESLint del progetto, senza scaricare nulla), Java (PMD), Semgrep (spento di default). Lavorano per progetto (go.mod, Cargo.toml, .csproj, package.json) e tengono solo i file del push; strumenti cercati nel PATH, nelle cartelle di Go e Cargo o in analyzers.NOME.path; se manca configurazione o strumento il motivo è detto e l'analizzatore si salta. Provati per davvero go vet, clippy, dotnet ed ESLint (parser su uscite vere registrate in tests/fixtures + esecuzione reale) e un git push vero su un repository con Python, Go, Rust, C# e JS: bloccato da eslint:no-eval. NON provati con lo strumento vero: staticcheck, gosec, PMD, Semgrep (formato da documentazione, provati su uscite d'esempio). Non coperti: SpotBugs, Checkstyle, strumenti che richiedono una build Maven/Gradle.

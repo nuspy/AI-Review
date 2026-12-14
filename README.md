@@ -138,6 +138,11 @@ git push                           # now gated
 | `aigit llm status\|add\|use\|test\|lenses` | providers, roles, lenses |
 | `aigit report` · `aigit export --format md\|md-img\|html\|pdf\|sarif\|json\|bundle` | the review document |
 | `aigit push` / `commit` | `git push` / `git commit` with the checks |
+| `aigit skill install\|show\|path` | the agent skill (see below) |
+
+## Use it from an AI agent
+
+`aigit skill install` copies a skill (`SKILL.md`) into `~/.claude/skills/aigit-review/`, where Claude Code and compatible agents pick it up (`--dir` installs it elsewhere, `--force` overwrites a modified copy). It tells the agent when to run `aigit`, which commands answer in JSON (`review`, `gate`, `findings`, `mark`, `unmark`, `fix propose|show|apply|discard|list`, `deps`), how to read a finding, and the working order: review, triage, propose a fix, show the diff, apply it only after you agree, review again. The agent does not commit, push or bypass the hook on its own, and applying a fix or marking a finding is left to you. A test parses every command in the skill's table with the real command-line parser, so the skill cannot drift from the tool.
 
 ## The review document
 
@@ -151,7 +156,7 @@ pre-push gate, Ruff/Bandit/Gitleaks analyzers, dependency audit with persisted s
 **Not built yet:**
 - Charts in the GUI (a treemap by folder, the dependency graph, severity by category), the tests tab, editing a lens's text and adding a provider from the page. What exists is listed above.
 - Ticket integration (Jira Cloud and Data Center first, behind a provider interface): checking code against a ticket's acceptance criteria, post-push updates and a pre-study of a ticket. Every ticket action will require explicit human approval.
-- Generated tests, and an agent skill.
+- Generated tests.
 
 **Analyzers for other languages, honestly:** `go vet`, Clippy, `dotnet build` and ESLint were run for real on this machine and their parsers are tested on the recorded output. staticcheck, gosec, PMD and Semgrep are implemented from the formats their documentation describes and tested on sample output, but **not yet run with the real tools** (not installed here): expect to fix a detail the first time. SpotBugs and Checkstyle (which need a build) and Java rules beyond PMD's quickstart set are not covered.
 

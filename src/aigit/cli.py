@@ -231,7 +231,12 @@ def cmd_gate(args) -> int:
         print("nessuna review", file=sys.stderr)
         return 2
     blocking = [r for r in store.findings(last["id"]) if r["blocking"]]
-    print(f"review #{last['id']}: {len(blocking)} bloccanti")
+    if args.json:
+        print(json.dumps({"review_id": last["id"], "blocked": bool(blocking), "blocking": [
+            {"fingerprint": r["fingerprint"], "file": r["file"], "line": r["line_start"], "severity": Severity(r["severity"]).label,
+             "rule": f"{r['source']}:{r['rule_id']}", "message": r["message"]} for r in blocking]}, indent=2))
+    else:
+        print(f"review #{last['id']}: {len(blocking)} bloccanti")
     store.close()
     return 1 if blocking else 0
 
@@ -266,14 +271,17 @@ def cmd_mark(args) -> int:
     fp = _resolve_fp(store, args.fingerprint)
     status = {"false-positive": STATUS_FALSE_POSITIVE, "accepted": STATUS_ACCEPTED, "deferred": STATUS_DEFERRED}[args.status]
     store.mark(fp, status, args.note or "")
-    print(f"{fp}: {status}")
+    print(json.dumps({"fingerprint": fp, "status": status, "note": args.note or ""}) if args.json else f"{fp}: {status}")
     store.close()
     return 0
 
 
 def cmd_unmark(args) -> int:
     store = Store(_repo(args))
-    store.clear_mark(_resolve_fp(store, args.fingerprint))
+    fp = _resolve_fp(store, args.fingerprint)
+    store.clear_mark(fp)
+    if args.json:
+        print(json.dumps({"fingerprint": fp, "status": "open"}))
     store.close()
     return 0
 
@@ -379,6 +387,16 @@ def _print_fix(row) -> None:
         print(f"  [{mark}] {ck['name']}: {ck['detail']}")
 
 
+def _fix_dict(row, with_diff: bool = True) -> dict:
+    d = {"id": row["id"], "fingerprint": row["fingerprint"], "file": row["file"], "line": row["line"], "status": row["status"],
+         "verification": row["verification"], "model": row["model"], "explanation": row["explanation"],
+         "files": json.loads(row["files"]), "applied_files": json.loads(row["applied_files"] or "[]"),
+         "checks": json.loads(row["checks"] or "[]")}
+    if with_diff:
+        d["diff"] = row["diff"]
+    return d
+
+
 def cmd_fix(args) -> int:
     from . import fixes
     from .llm import LlmGateway
@@ -386,17 +404,29 @@ def cmd_fix(args) -> int:
     repo = _repo(args)
     cfg = cfgmod.load(repo)
     store = Store(repo)
+    js = getattr(args, "json", False)
+
+    def fail(msg: str, code: int = 1) -> int:
+        print(json.dumps({"ok": False, "error": msg}) if js else msg)
+        return code
+
     try:
         if args.fix_cmd == "list":
-            for r in store.fixes(args.fingerprint and _resolve_fp(store, args.fingerprint)):
+            rows = store.fixes(args.fingerprint and _resolve_fp(store, args.fingerprint))
+            if js:
+                print(json.dumps([_fix_dict(r, with_diff=False) for r in rows], indent=2))
+                return 0
+            for r in rows:
                 print(f"  #{r['id']:<4} {r['status']:<9} {r['verification']:<10} {r['file']}:{r['line']} "
                       f"[{r['fingerprint'][:8]}] {', '.join(json.loads(r['files']))}")
             return 0
         if args.fix_cmd == "show":
             row = store.get_fix(args.id)
             if row is None:
-                print(f"correzione #{args.id} inesistente")
-                return 1
+                return fail(f"correzione #{args.id} inesistente")
+            if js:
+                print(json.dumps(_fix_dict(row), indent=2))
+                return 0
             _print_fix(row)
             print("\n" + row["diff"])
             return 0
@@ -404,32 +434,34 @@ def cmd_fix(args) -> int:
             try:
                 files = fixes.apply_fix(store, repo, args.id, cfg, force=args.force, files=args.file or None)
             except ValueError as e:
-                print(f"non applicata: {e}")
-                return 1
+                return fail(f"non applicata: {e}")
+            if js:
+                print(json.dumps({"ok": True, "id": args.id, "applied": files, "committed": False}))
+                return 0
             print(f"applicata nei file: {', '.join(files)}\n"
                   f"(nessun commit fatto: guarda `git diff`, poi rilancia `aigit review` per confermare)")
             return 0
         if args.fix_cmd == "discard":
             store.set_fix_status(args.id, "discarded")
-            print(f"correzione #{args.id} scartata")
+            print(json.dumps({"ok": True, "id": args.id, "status": "discarded"}) if js else f"correzione #{args.id} scartata")
             return 0
         # propose
         last = store.latest_review() if args.review is None else None
         rid = args.review or (last["id"] if last else None)
         if rid is None:
-            print("nessuna review: lancia prima `aigit review`")
-            return 1
+            return fail("nessuna review: lancia prima `aigit review`")
         rows = [r for r in finding_rows(store, rid) if r["fingerprint"].startswith(args.fingerprint)]
         if len(rows) != 1:
-            print(f"finding «{args.fingerprint}» nella review #{rid}: {'nessuno' if not rows else 'ambiguo'}")
-            return 1
+            return fail(f"finding «{args.fingerprint}» nella review #{rid}: {'nessuno' if not rows else 'ambiguo'}")
         gw = LlmGateway(cfg, store)
         try:
             p = fixes.propose_fix(store, gw, cfg, repo, rows[0], verify=False if args.no_verify else None,
                                   mode=args.mode, depth=args.depth, review_id=rid)
         except LlmUnavailable as e:
-            print(f"nessuna correzione: {e}")
-            return 1
+            return fail(f"nessuna correzione: {e}")
+        if js:
+            print(json.dumps(_fix_dict(store.get_fix(p.fix_id)), indent=2))
+            return 0
         _print_fix(store.get_fix(p.fix_id))
         print("\n" + p.diff)
         print(f"Per applicarla: aigit fix apply {p.fix_id}   |   per scartarla: aigit fix discard {p.fix_id}")
@@ -509,6 +541,34 @@ def cmd_commit(args) -> int:
     _summarize(out, store)
     store.close()
     return 1 if out.blocked else _run_git(args, "commit")
+
+
+def _skill_source() -> Path:
+    return Path(__file__).resolve().parent / "skill" / "SKILL.md"
+
+
+def default_skill_dir(agent: str = "claude") -> Path:
+    """Cartella delle skill dell'agente: Claude Code legge `~/.claude/skills/<nome>/SKILL.md`."""
+    return Path.home() / f".{agent}" / "skills" / "aigit-review"
+
+
+def cmd_skill(args) -> int:
+    src = _skill_source()
+    if args.skill_cmd == "show":
+        print(src.read_text(encoding="utf-8"))
+        return 0
+    if args.skill_cmd == "path":
+        print(src)
+        return 0
+    dest = Path(args.dir).expanduser() if args.dir else default_skill_dir()
+    target = dest / "SKILL.md"
+    if target.exists() and target.read_bytes() != src.read_bytes() and not args.force:
+        print(f"{target} esiste ed e' diverso: rilancia con --force per sovrascriverlo")
+        return 1
+    dest.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(src.read_bytes())
+    print(f"skill installata: {target}")
+    return 0
 
 
 def cmd_hook(args) -> int:
@@ -604,6 +664,7 @@ def build_parser() -> argparse.ArgumentParser:
     ls.add_parser("lenses", help="elenco delle lenti di revisione")
     s.set_defaults(fn=cmd_llm)
     s = sub.add_parser("gate", help="esito dell'ultima review (exit code 1 se bloccata)")
+    s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_gate)
     s = sub.add_parser("findings", help="finding dell'ultima review")
     s.add_argument("--status")
@@ -614,9 +675,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("fingerprint")
     s.add_argument("status", choices=["false-positive", "accepted", "deferred"])
     s.add_argument("--note")
+    s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_mark)
     s = sub.add_parser("unmark", help="toglie il segno da un finding")
     s.add_argument("fingerprint")
+    s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_unmark)
     s = sub.add_parser("gui", help="apre la GUI locale (solo 127.0.0.1)")
     s.add_argument("--open", metavar="PAGINA", help="pagina da aprire: spec | review/N | finding/N | fix/N")
@@ -656,7 +719,17 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("id", type=int)
     a = fs.add_parser("list", help="correzioni salvate")
     a.add_argument("fingerprint", nargs="?")
+    for a in fs.choices.values():
+        a.add_argument("--json", action="store_true", help="risposta in JSON (per agenti)")
     s.set_defaults(fn=cmd_fix)
+    s = sub.add_parser("skill", help="skill per agenti (Claude Code e simili): installa, mostra, percorso")
+    ks = s.add_subparsers(dest="skill_cmd", required=True)
+    a = ks.add_parser("install", help="copia SKILL.md in ~/.claude/skills/aigit-review (o nella cartella data)")
+    a.add_argument("--dir", help="cartella di destinazione (default ~/.claude/skills/aigit-review)")
+    a.add_argument("--force", action="store_true", help="sovrascrive un SKILL.md diverso")
+    ks.add_parser("show", help="stampa SKILL.md")
+    ks.add_parser("path", help="percorso del SKILL.md incluso nel pacchetto")
+    s.set_defaults(fn=cmd_skill)
     s = sub.add_parser("baseline", help="congela i problemi esistenti come debito")
     s.set_defaults(fn=cmd_baseline)
 
