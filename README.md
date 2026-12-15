@@ -101,6 +101,12 @@ A tree-sitter graph of symbols, imports and references (Python, Java, JavaScript
 - **aigit never loads a model into GPU memory on its own initiative.**
 - **Responses are cached** per model, role, lens and prompt, and every call is logged (tokens, time, cached or not). A per-review call budget caps the cost.
 
+## Acceptance run on the real program
+
+`python tools/acceptance.py` starts the real thing and checks it, one case after another: a repository with a real bare remote and the installed pre-push hook (a normal `git push` is blocked, then lets through once the finding is marked), the `aigit` commands as processes with their JSON read back, SARIF and the HTML document with drawn diagrams, tickets against a Jira stand-in (nothing written before approval), generated tests with a stand-in model, the built wheel imported on its own, and the GUI launched and opened in headless Chrome/Edge at 1280, 390 and 360 px (measured for horizontal scroll and the five-item bottom bar, plus screenshots). It ends by opening a review page with one note box per case: empty means passed, «Pubblica» saves a `.md` with only the cases you flagged.
+
+It found three real defects that unit tests had missed: parallel requests to the GUI failed with 500 half of the time (a SQLite connection shared across threads), `gate.block_from` did nothing for analyzers because each carried its own default, and the «New review» page scrolled sideways on a phone because of a long commit message in a drop-down.
+
 ## Install
 
 ```

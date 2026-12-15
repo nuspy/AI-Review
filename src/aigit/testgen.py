@@ -90,6 +90,8 @@ def pick_units(repo: Path, scope, cfg: dict, *, include_tested: bool = False) ->
     if other and not files:
         notes.append("per ora i test si generano solo per Python (pytest): nessun file Python nello scope")
     units, _ = build_units(repo, files, scope.lines, max_lines=120, max_units=60)
+    # solo funzioni e classi: il «livello modulo» (righe fuori da ogni definizione) e i pezzi di classi enormi non si testano da soli
+    units = [u for u in units if u.kind in ("function_definition", "class_definition") and not u.symbol.endswith("(parte)")]
     out: list[Unit] = []
     for u in units:
         name = u.symbol.split(".")[-1]

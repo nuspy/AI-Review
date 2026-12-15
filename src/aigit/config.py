@@ -9,19 +9,19 @@ import yaml
 
 DEFAULTS: dict[str, Any] = {
     "analyzers": {
-        # nome -> {enabled, blocking_from (gravita' minima che blocca), options...}
-        "ruff": {"enabled": True, "blocking_from": "high"},
-        "bandit": {"enabled": True, "blocking_from": "high"},
+        # nome -> {enabled, blocking_from (opzionale: gravita' minima che blocca per QUESTO analizzatore; se manca vale gate.block_from), options...}
+        "ruff": {"enabled": True},
+        "bandit": {"enabled": True},
         "gitleaks": {"enabled": True, "blocking_from": "medium"},
-        "govet": {"enabled": True, "blocking_from": "high"},          # Go: go vet (incluso in Go)
-        "staticcheck": {"enabled": True, "blocking_from": "high"},
-        "gosec": {"enabled": True, "blocking_from": "high"},
-        "clippy": {"enabled": True, "blocking_from": "high", "timeout_s": 900},       # Rust: compila, la prima volta e' lento
-        "dotnet": {"enabled": True, "blocking_from": "high", "timeout_s": 900},       # C#: dotnet build con gli analizzatori
-        "eslint": {"enabled": True, "blocking_from": "high"},                         # JS/TS: ESLint e configurazione del progetto
-        "pmd": {"enabled": True, "blocking_from": "high", "ruleset": "rulesets/java/quickstart.xml"},
-        "semgrep": {"enabled": False, "blocking_from": "high", "config": "p/default"},  # scarica le regole dal registro
-        "coverage": {"enabled": False, "blocking_from": "high", "min_total": 0, "min_changed": 0},
+        "govet": {"enabled": True},          # Go: go vet (incluso in Go)
+        "staticcheck": {"enabled": True},
+        "gosec": {"enabled": True},
+        "clippy": {"enabled": True, "timeout_s": 900},       # Rust: compila, la prima volta e' lento
+        "dotnet": {"enabled": True, "timeout_s": 900},       # C#: dotnet build con gli analizzatori
+        "eslint": {"enabled": True},                         # JS/TS: ESLint e configurazione del progetto
+        "pmd": {"enabled": True, "ruleset": "rulesets/java/quickstart.xml"},
+        "semgrep": {"enabled": False, "config": "p/default"},  # scarica le regole dal registro
+        "coverage": {"enabled": False, "min_total": 0, "min_changed": 0},
     },
     "gate": {
         "block_from": "high",          # gravita' minima che blocca, se l'analizzatore non dice altro

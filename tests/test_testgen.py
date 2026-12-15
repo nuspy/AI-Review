@@ -204,3 +204,12 @@ def test_cli_generate_list_show_accept(env, tmp_path):
     assert code == 1 and "gia' accettata" in json.loads(out)["error"]
     code, out, _ = aigit(w, "tests", "show", "999", "--json")
     assert code == 1
+
+
+def test_module_level_changes_are_not_a_unit_to_test(env):
+    w, cfg, store, scope = env
+    (w / "calc.py").write_text(CALC + "\n\nLIMITE = 10\n")
+    _sh(w, "commit", "-qam", "costante")
+    sc = scopemod.build(w, "range", "HEAD~1..HEAD", cfg["paths"]["exclude"])
+    units, _ = testgen.pick_units(w, sc, cfg, include_tested=True)
+    assert [u.symbol for u in units] == []                                              # solo «livello modulo»: niente da generare

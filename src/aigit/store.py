@@ -67,7 +67,9 @@ class Store:
         gi = d / ".gitignore"
         if not gi.exists():
             gi.write_text("aigit.db*\nreports/\ncache/\n", encoding="utf-8")
-        self.db = sqlite3.connect(d / "aigit.db")
+        # il server della GUI crea lo Store in un thread e lo usa/chiude in altri: ogni richiesta ha il SUO Store e lo usa una cosa alla volta,
+        # quindi la condivisione tra thread e' sicura; senza questo meta' delle richieste parallele del browser rispondevano 500
+        self.db = sqlite3.connect(d / "aigit.db", check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
         cols = {r["name"] for r in self.db.execute("PRAGMA table_info(fix)")}

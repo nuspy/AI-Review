@@ -3,27 +3,24 @@
 Aggiornato il 14/12/2026.
 
 ## In corso adesso
-- Niente di avviato. Le lenti, gli analizzatori e la skill per agenti sono fatti; i commit di analizzatori e lenti sono su GitHub, quello della skill è solo locale. Prossimo blocco da decidere: ticket Jira (servono i dati dell'utente) o generazione dei test.
+- Niente di avviato. Tutto il piano è fatto tranne ciò che sta sotto, che dipende da cose che non ho (un modello vero, un Jira vero, strumenti da installare).
 
 ## In coda (senza GPU)
-- Piccole rifiniture della fase 1: togliere i doppioni tra advisory dello stesso problema (GHSA e PYSEC), aggiungere Semgrep, copertura dei test e fonte Exploit-DB.
-- Diagrammi del documento: oggi solo per Python, JS/TS e Java (grafo dei file) e classi Python; tutti gli altri linguaggi con tree-sitter nella fase 3.
-- Resto della GUI: grafici (mappa per cartella, grafo delle dipendenze, gravità per categoria), scheda dei test generati, modifica del testo di una lente, aggiunta di un provider dalla pagina.
-- Fase 5b: pre-studio dei ticket (scarico, collegamento al codice, analisi preliminare, implementazione proposta, bozze di commento ed email con approvazione).
-- Giudizio dell'LLM sui criteri di lente da affinare dopo la prima prova con un modello vero (soglie di confidenza, lunghezza dei prompt).
-- Fase 4: GUI web in React.
-- Fase 5, parte rimasta: scheda ticket nella GUI e altri sistemi (GitHub Issues, GitLab).
-- Fase 6, parte rimasta: diagrammi di classi per gli altri linguaggi, prova di staticcheck/gosec/PMD con gli strumenti veri.
-- Fase 7: generazione dei test.
-- Fase 8, parte rimasta: pacchettizzazione (pipx/exe).
+- Provare staticcheck, gosec, PMD e Semgrep con gli strumenti veri (vanno installati: serve il tuo ok).
+- Diagrammi di classi per i linguaggi diversi da Python; fonte Exploit-DB; togliere i doppioni tra advisory dello stesso problema (GHSA e PYSEC).
+- Aggiungere un provider LLM dalla GUI (oggi `aigit llm add`).
+- Altri sistemi di ticket (GitLab, Linear), implementazione generata dal pre-studio e invio delle domande per email.
+- Test generati: solo Python/pytest, copertura guadagnata non misurata.
+- Pacchettizzazione: provare pipx e un .exe (il wheel è controllato).
 
 ## In coda (con GPU)
-- Prova con un modello locale vero via llmswitch (LM Studio).
+- Prova con un modello locale vero via llmswitch (LM Studio): tarare soglie di confidenza e lunghezza dei prompt di lenti, criteri, pre-studio e test generati.
 
 ## Decisioni in attesa dell'utente
-- Come mappare gli stati dei ticket (si scopre dal workflow del Jira collegato, quando si arriva alla fase ticket).
+- Installare gli strumenti mancanti per provare gli analizzatori veri? Collegare un Jira o un GitHub di prova per la prima connessione vera?
 
 ## Fatti
+- 15/12/2026: prova di accettazione sul programma reale (`python tools/acceptance.py`): 8 casi (hook e push veri con remoto, falso positivo, JSON e SARIF, HTML con diagrammi, ticket, test generati, wheel, GUI fotografata e misurata a 1280/390/360 px) e pagina di revisione con note e «Pubblica». Ha trovato tre difetti che i test non vedevano, tutti corretti con test: richieste parallele alla GUI davano 500 una volta su due (connessione SQLite tra thread), `gate.block_from` non valeva per gli analizzatori, la pagina «Nuova» scorreva di lato su telefono. Il generatore di test non propone più il «livello modulo».
 - 15/12/2026: testo delle lenti modificabile dalla GUI (Impostazioni → «Testo della lente»): si salva in `.aigit/lenses/`, si controlla prima (intestazione, id invariato, testo non vuoto), «Ripristina la predefinita» toglie la versione del progetto. Id vincolati alle lenti esistenti (nessun percorso). 4 test nuovi; provato in Chrome. Aggiornata anche la scheda del profilo nuspy. Restano fuori: aggiungere provider LLM dalla GUI (si fa con `aigit llm add`), diagrammi di classi per linguaggi diversi da Python, fonte Exploit-DB.
 - 15/12/2026: secondo sistema di ticket, GitHub Issues (`aigit ticket connect --type github --repo proprietario/nome`). Serviva a provare l'interfaccia dei provider: il nucleo non ha richiesto modifiche. Chiavi `GH-123`, stato solo aperto/chiuso, nessun campo criteri, pull request rifiutate. 9 test contro un GitHub finto su HTTP vero (compresi limite di richieste e azioni approvate con un solo commento aggiornato). NON provato su github.com.
 - 15/12/2026: grafici nella GUI (riquadro «Grafici» nei Problemi): gravità per categoria in barre impilate con numeri e testo, problemi per cartella che filtrano l'elenco. Provati in Chrome a 390 px: nessuno scorrimento orizzontale, bersagli ≥44 px, filtro 10→8 cliccando una cartella. Pacchetto: il wheel contiene GUI, lenti, skill e mermaid e si importa da solo; pipx e .exe non provati.

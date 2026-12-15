@@ -136,3 +136,7 @@ ul.bars li { margin: 8px 0; }
 @media (max-width: 520px) { .seg-name { display: none; } }
 button.bar-btn { display: block; width: 100%; min-height: 48px; text-align: left; padding: 6px 10px; }
 button.bar-btn .bar-label { margin-bottom: 4px; }
+/* mai scroll orizzontale: un menu con opzioni lunghe (messaggi di commit) non allarga la pagina */
+select, input, textarea { max-width: 100%; }
+select { text-overflow: ellipsis; }
+label.check { flex-wrap: wrap; max-width: 100%; }

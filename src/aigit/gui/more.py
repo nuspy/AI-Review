@@ -261,7 +261,7 @@ def register(app: FastAPI, repo: Path, ctx, fail) -> None:
                 "schema": {k: {kk: vv for kk, vv in v.items()} for k, v in SETTINGS.items()},
                 "lenses": [{"id": l.id, "name": l.name, "category": l.category, "blocking": l.blocking,
                             "source": l.source, "enabled": l.id in enabled} for l in catalog.values()],
-                "analyzers": {n: {"enabled": a.get("enabled", True), "blocking_from": a.get("blocking_from", "high")}
+                "analyzers": {n: {"enabled": a.get("enabled", True), "blocking_from": a.get("blocking_from", cfg["gate"]["block_from"])}
                               for n, a in cfg["analyzers"].items()},
                 "roles": roles, "providers": providers, "assigned": assigned, "hooks": hooks.status(repo)}
 
