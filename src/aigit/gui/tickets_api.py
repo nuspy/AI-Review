@@ -12,6 +12,7 @@ from fastapi import Body, Depends, FastAPI
 from fastapi.responses import HTMLResponse
 
 from ..llm import LlmGateway
+from ..llm.gateway import LlmUnavailable
 from ..tickets import actions, criteria as crit, db, stage as tstage, study
 from ..tickets.base import Issue, TicketError
 from ..tickets.connections import load_all, provider_for_project, public
@@ -118,6 +119,17 @@ def register(app: FastAPI, repo: Path, ctx, fail) -> None:
         cfg, store = c
         res = study.run(store, LlmGateway(cfg, store), cfg, repo, _issue(store, key))
         return {**_study_view(store, key), "actions": actions.listing(store), "questions_action": res["questions_action"]}
+
+    @app.post("/api/tickets/{key}/implement")
+    def implement_post(key: str, c=Depends(ctx)):
+        """Propone un'implementazione dal pre-studio: una correzione come le altre, che non tocca il progetto finche' non la applichi."""
+        from ..tickets import implement
+        cfg, store = c
+        try:
+            p = implement.propose(store, LlmGateway(cfg, store), cfg, repo, key)
+        except LlmUnavailable as e:
+            fail(422, str(e))
+        return {"fix_id": p.fix_id, "verification": p.verification, "files": p.files, "explanation": p.explanation}
 
     @app.get("/api/tickets/{key}/study/html", response_class=HTMLResponse)
     def study_html(key: str, c=Depends(ctx)):

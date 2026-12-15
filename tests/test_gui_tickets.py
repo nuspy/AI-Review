@@ -148,3 +148,15 @@ def test_study_from_the_gui_without_a_model_writes_locally_and_only_lists_what_i
     assert c.post("/api/tickets/NOPE-1/study", headers=H).status_code == 404
     j = issue_of(fake_path, "PROJ-12")
     assert j.comments == [] and j.labels == []                                     # il pre-studio non scrive sul ticket
+
+
+def test_implement_endpoint_refuses_without_a_plan_and_never_touches_files(gui):
+    c, repo, fake_path = gui
+    before = (repo / "app.py").read_text(encoding="utf-8")
+    r = c.post("/api/tickets/PROJ-12/implement", headers=H)
+    assert r.status_code == 422 and "pre-studio" in r.json()["detail"]
+    c.post("/api/tickets/PROJ-12/study", headers=H)                                    # senza modello: nessun piano
+    r = c.post("/api/tickets/PROJ-12/implement", headers=H)
+    assert r.status_code == 422 and "piano" in r.json()["detail"]
+    assert (repo / "app.py").read_text(encoding="utf-8") == before
+    assert c.post("/api/tickets/PROJ-12/implement").status_code == 401

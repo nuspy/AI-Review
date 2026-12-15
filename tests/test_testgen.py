@@ -213,3 +213,15 @@ def test_module_level_changes_are_not_a_unit_to_test(env):
     sc = scopemod.build(w, "range", "HEAD~1..HEAD", cfg["paths"]["exclude"])
     units, _ = testgen.pick_units(w, sc, cfg, include_tested=True)
     assert [u.symbol for u in units] == []                                              # solo «livello modulo»: niente da generare
+
+
+def test_verified_test_reports_the_coverage_it_gives_to_the_function(env):
+    pytest.importorskip("coverage")
+    res, _ = run(env, GOOD)
+    p = res["proposals"][0]
+    assert p["status"] == "verified" and "copre 4 righe su 4 della funzione" in p["notes"], p["notes"]
+    half = ("import pytest\nfrom calc import clamp\n\n\ndef test_solo_dentro():\n    assert clamp(5, 0, 10) == 5\n")
+    res2, _ = run(env, half, include_tested=True)
+    n = res2["proposals"][0]["notes"]
+    m = __import__("re").search(r"copre (\d+) righe su (\d+)", n)
+    assert m and int(m.group(1)) < int(m.group(2)) == 4, n                                  # il ramo che solleva ValueError non e' coperto

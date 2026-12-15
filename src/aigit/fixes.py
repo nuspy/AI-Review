@@ -153,8 +153,10 @@ def _finding_prompt(f: dict, extra: str) -> str:
 
 def propose_fix(store, gw: LlmGateway, cfg: dict, repo: Path, f: dict, *, verify: bool | None = None,
                 graph: CodeGraph | None = None, mode: str | None = None, depth: int | None = None,
-                review_id: int | None = None) -> FixProposal:
-    """Chiede al modello una correzione per il finding `f` (riga della tabella finding), la valida e la verifica."""
+                review_id: int | None = None, system: str | None = None, extra_files: list[str] | None = None) -> FixProposal:
+    """Chiede al modello una correzione per il finding `f` (riga della tabella finding), la valida e la verifica.
+    `system` sostituisce le istruzioni (l'implementazione di un ticket non e' la correzione di un problema); `extra_files` sono altri file
+    del progetto che il modello puo' modificare e di cui vede l'inizio."""
     fcfg = cfg.get("fixes", {})
     exclude = cfg["paths"]["exclude"]
     if not f.get("file") or not (repo / f["file"]).is_file():
@@ -174,13 +176,21 @@ def propose_fix(store, gw: LlmGateway, cfg: dict, repo: Path, f: dict, *, verify
         cx = {**cfg, "llm": {**cfg["llm"], "context": {**cfg["llm"].get("context", {}), **fcfg.get("context", {})}}}
         related = ctxmod.expand(graph, repo, u.file, u.start, u.end, cx, mode=mode, depth=depth)
     allowed = {u.file} | {r.file for r in related if not is_sensitive_file(r.file)}
+    extra_blocks = []
+    for ef in extra_files or []:
+        if ef not in allowed and (repo / ef).is_file() and not is_sensitive_file(ef) and not (set(Path(ef).parts) & set(exclude)):
+            allowed.add(ef)
+            head = "\n".join((repo / ef).read_text(encoding="utf-8", errors="replace").splitlines()[:150])
+            extra_blocks.append(f"File you may also edit: {ef}\n<related>\n{head}\n</related>")
     shown = ("Files you may edit: " + ", ".join(sorted(allowed)))
-    prompt = _finding_prompt(f, shown) + "\n\n"
+    prompt = (_finding_prompt(f, shown) if system is None else f"Task:\n{f['message'][:8000]}\n{shown}") + "\n\n"
     if u.header:
         prompt += "Top of the file (imports, for context):\n<header>\n" + "\n".join(u.header) + "\n</header>\n\n"
     prompt += f"File: {u.file} (unit {u.symbol}, lines {u.start}-{u.end})\n<code>\n{u.numbered()}\n</code>"
     if related:
         prompt += "\n\n" + ctxmod.render(related)
+    if extra_blocks:
+        prompt += "\n\n" + "\n\n".join(extra_blocks)
     prompt, _ = redact(prompt)
     max_files = int(fcfg.get("max_files", 6))
     box: dict = {}
@@ -193,7 +203,7 @@ def propose_fix(store, gw: LlmGateway, cfg: dict, repo: Path, f: dict, *, verify
         return obj
 
     gw.review_id = review_id
-    obj, r = gw.complete_json("fix", SYSTEM_FIX, prompt, validate, lens="fix", version="1")
+    obj, r = gw.complete_json("fix", system or SYSTEM_FIX, prompt, validate, lens="fix" if system is None else "ticket-implement", version="1")
     p = FixProposal(explanation=str(obj.get("explanation", ""))[:1200], edits=obj["edits"], files=sorted(box["new"]),
                     diff=make_diff(repo, box["new"]), base_hashes=box["hashes"], model=r.model)
     if verify is None:

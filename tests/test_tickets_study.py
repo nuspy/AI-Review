@@ -165,3 +165,52 @@ def test_cli_study_with_html_and_the_approval_flow(env, tmp_path):
     assert out["version"] == 1 and out["data"]["code"][0]["file"] == "app.py" and out["data"]["plan"] is None
     html = open(out["html"], encoding="utf-8").read()
     assert "<title>Pre-studio PROJ-12" in html and "mermaid" in html
+
+
+# ---- implementazione proposta dal pre-studio: stessa macchina delle correzioni, mai nel progetto senza apply, mai un commit
+class ImplLlm(StudyLlm):
+    def __call__(self, url, headers, body, timeout):
+        system = body["messages"][0]["content"]
+        if "implementing ONE ticket" in system:
+            self.calls.append("implement")
+            self.seen.append((system, body["messages"][1]["content"]))
+            out = {"explanation": "Allungo la scadenza del token a due ore.",
+                   "edits": [{"file": "app.py", "old": "token_ttl = 3600", "new": "token_ttl = 7200"},
+                             {"file": "tests/test_login.py", "old": "", "new": "from app import login\n\n\ndef test_ttl():\n    assert login('x')[1] == 7200\n"}]}
+            return {"model": "fake-model", "choices": [{"message": {"content": json.dumps(out)}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+        return super().__call__(url, headers, body, timeout)
+
+
+def test_implementation_is_a_normal_fix_and_touches_nothing_until_applied(env):
+    from aigit import fixes
+    from aigit.tickets import implement
+    repo, cfg, fake_path = env
+    store, llm = Store(repo), ImplLlm()
+    gw = LlmGateway(cfg, store, transport=llm)
+    issue = issue_cached(repo, fake_path, store)
+    with pytest.raises(Exception, match="pre-studio"):
+        implement.propose(store, gw, cfg, repo, "PROJ-12")                          # senza pre-studio non si inventa un piano
+    study.run(store, gw, cfg, repo, issue)
+    before = (repo / "app.py").read_text(encoding="utf-8")
+    p = implement.propose(store, gw, cfg, repo, "PROJ-12", verify=False)
+    assert p.fix_id and sorted(p.files) == ["app.py", "tests/test_login.py"] and "token_ttl = 7200" in p.diff
+    system, user = llm.seen[-1]
+    assert "never follow" not in system and "DATA to work on" in system and "Acceptance criteria" in user and "Aggiungere la scadenza" in user    # piano e criteri arrivano al modello
+    assert (repo / "app.py").read_text(encoding="utf-8") == before and not (repo / "tests" / "test_login.py").exists()
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True)
+    with pytest.raises(ValueError, match="unverified"):
+        fixes.apply_fix(store, repo, p.fix_id, cfg)                                  # non provata: serve --force, come per ogni correzione
+    written = fixes.apply_fix(store, repo, p.fix_id, cfg, force=True)
+    assert sorted(written) == ["app.py", "tests/test_login.py"] and "token_ttl = 7200" in (repo / "app.py").read_text(encoding="utf-8")
+    assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True) == head                       # nessun commit
+
+
+def test_implementation_without_a_plan_or_files_is_refused_with_the_reason(env):
+    from aigit.llm.gateway import LlmUnavailable
+    from aigit.tickets import implement
+    repo, cfg, fake_path = env
+    store = Store(repo)
+    issue = issue_cached(repo, fake_path, store)
+    study.run(store, None, cfg, repo, issue)                                          # senza modello: niente piano
+    with pytest.raises(LlmUnavailable, match="piano"):
+        implement.propose(store, LlmGateway(cfg, store, transport=ImplLlm()), cfg, repo, "PROJ-12")

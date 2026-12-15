@@ -251,8 +251,32 @@ def get(store, tid: int) -> dict | None:
 
 
 # --- verifica in copia --------------------------------------------------------------
-def verify(repo: Path, cfg: dict, rel: str, content: str, unit: tuple[str, str, int] | None) -> tuple[str, str, str]:
-    """(stato, uscita, nota). `unit` = (file, simbolo, riga) per la prova di mutazione."""
+def _coverage(tmp: Path, rel: str, src: str, first: int, last: int, timeout: int) -> str:
+    """« · copre N righe su M della funzione» misurato con `coverage` nella copia (per questo solo test); vuoto se coverage non c'e' o non riesce."""
+    from .runtime import frozen, python_exe
+    py = python_exe()
+    if frozen() or not py or not importlib.util.find_spec("coverage"):
+        return ""
+    try:
+        run = subprocess.run([py, "-m", "coverage", "run", "--include", src, "-m", "pytest", "-q", "-p", "no:cacheprovider", rel], cwd=tmp, env=_env(tmp),
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        if run.returncode != 0:
+            return ""
+        subprocess.run([py, "-m", "coverage", "json", "-o", "cov.json", "--include", src], cwd=tmp, env=_env(tmp), capture_output=True, timeout=timeout)
+        data = json.loads((tmp / "cov.json").read_text(encoding="utf-8"))
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return ""
+    entry = next((v for k, v in data.get("files", {}).items() if k.replace("\\", "/").endswith(src)), None)
+    if entry is None:
+        return ""
+    done = [n for n in entry.get("executed_lines", []) if first <= n <= last]
+    todo = [n for n in entry.get("missing_lines", []) if first <= n <= last]
+    total = len(done) + len(todo)
+    return f" · copre {len(done)} righe su {total} della funzione" if total else ""
+
+
+def verify(repo: Path, cfg: dict, rel: str, content: str, unit: tuple[str, str, int, int] | None) -> tuple[str, str, str]:
+    """(stato, uscita, nota). `unit` = (file, simbolo, prima riga, ultima riga) per la prova di mutazione e la copertura."""
     from .runtime import frozen
     if not frozen() and not importlib.util.find_spec("pytest"):
         return "unverified", "", "pytest non e' installato in questo ambiente"
@@ -271,17 +295,18 @@ def verify(repo: Path, cfg: dict, rel: str, content: str, unit: tuple[str, str, 
             return ("error" if _is_infra_error(out) else "failing"), out, ""
         if unit is None:
             return "passed", out, "passa; nessuna prova di mutazione (test funzionale)"
-        f, symbol, line = unit
+        f, symbol, line, last = unit
+        cov = _coverage(tmp, rel, f, line, last, timeout)
         stub = _stub_function((repo / f).read_text(encoding="utf-8", errors="replace"), symbol, line)
         if stub is None:
-            return "passed", out, "passa; la prova di mutazione si fa solo sulle funzioni"
+            return "passed", out, "passa; la prova di mutazione si fa solo sulle funzioni" + cov
         (tmp / f).write_text(stub, encoding="utf-8")
         ok2, out2 = _pytest(tmp, rel, timeout)
         if ok2 is False:
-            return "verified", out, "passa, e fallisce se il corpo della funzione viene svuotato"
+            return "verified", out, "passa, e fallisce se il corpo della funzione viene svuotato" + cov
         if ok2 is None:
-            return "passed", out, "passa; la prova di mutazione e' andata in timeout"
-        return "weak", out, "passa anche con la funzione svuotata: non prova nulla su di lei"
+            return "passed", out, "passa; la prova di mutazione e' andata in timeout" + cov
+        return "weak", out, "passa anche con la funzione svuotata: non prova nulla su di lei" + cov
     finally:
         fixes._rmtree(tmp)
 
@@ -330,7 +355,7 @@ def generate_for_scope(store, gw: LlmGateway, cfg: dict, repo: Path, scope, *, i
         user = (f"<unit>\nfile: {u.file}\nimport_as: from {module_of(u.file)} import {u.symbol.split('.')[0]}\n"
                 f"imports of the file:\n{redact(chr(10).join(u.header))[0]}\n\ncode:\n{redact(chr(10).join(u.lines))[0]}\n</unit>\n\n<sample>\n{sample}\n</sample>")
         made.append(_produce(store, gw, cfg, repo, kind="unit", system=SYSTEM_UNIT, user=user, stem=f"{Path(u.file).stem}_{u.symbol.split('.')[-1]}",
-                             meta={"file": u.file, "symbol": u.symbol}, unit_ref=(u.file, u.symbol, u.start), fresh=fresh))
+                             meta={"file": u.file, "symbol": u.symbol}, unit_ref=(u.file, u.symbol, u.start, u.end), fresh=fresh))
     return {"proposals": made, "notes": notes}
 
 

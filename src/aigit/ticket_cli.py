@@ -218,6 +218,18 @@ def _with_store(args, sub, repo, cfg, store) -> int:
             lines.append("  un commento con le domande aspetta la tua approvazione (aigit ticket actions)")
         _out(args, {k: v for k, v in res.items() if k != "document"}, chr(10).join(lines))
         return 0
+    if sub == "implement":
+        from .llm import LlmGateway
+        from .llm.gateway import LlmUnavailable
+        from .tickets import implement
+        try:
+            p = implement.propose(store, LlmGateway(cfg, store), cfg, repo, args.key, verify=not args.no_verify)
+        except LlmUnavailable as e:
+            raise TicketError(str(e)) from e
+        out = {"fix_id": p.fix_id, "verification": p.verification, "files": p.files, "explanation": p.explanation, "checks": p.checks, "committed": False}
+        _out(args, out, f"proposta #{p.fix_id} per {args.key}: verifica «{p.verification}», file: {', '.join(p.files)}\n  {p.explanation}\n"
+                       f"  guardala con `aigit fix show {p.fix_id}`, applicala con `aigit fix apply {p.fix_id}` (non fa commit)")
+        return 0
     if sub == "actions":
         rows = actions.listing(store, args.status)
         _out(args, rows, "\n".join(f"#{r['id']:<4} {r['status']:<9} {r['kind']:<12} {r['summary']}" + (f"  ERRORE: {r['error']}" if r["error"] else "")
@@ -305,6 +317,10 @@ def add_parser(sub) -> None:
     a.add_argument("key")
     a.add_argument("--refresh", action="store_true", help="rilegge prima il ticket dal sistema")
     a.add_argument("--html", action="store_true", help="scrive anche la pagina HTML con i diagrammi disegnati")
+    a.add_argument("--json", action="store_true")
+    a = ts.add_parser("implement", help="proponi un'implementazione del ticket dal suo pre-studio (si applica solo con `aigit fix apply`, mai un commit)")
+    a.add_argument("key")
+    a.add_argument("--no-verify", action="store_true", help="non provarla nella copia temporanea")
     a.add_argument("--json", action="store_true")
     a = ts.add_parser("actions", help="azioni pianificate verso il sistema di ticket e il loro stato")
     a.add_argument("--status", choices=["planned", "approved", "done", "failed", "rejected", "superseded"])

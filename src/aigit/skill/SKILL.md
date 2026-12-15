@@ -28,6 +28,7 @@ Always pass `--json` and read the JSON. Run every command from the repository ro
 | Tickets of this push | `aigit ticket keys --json`, `aigit ticket show KEY --json`, `aigit ticket criteria KEY --json` | keys, ticket, acceptance criteria |
 | Check the diff against a ticket | `aigit ticket check KEY --json` | per-criterion status |
 | Pre-study of a ticket (what it asks, code involved, plan, questions) | `aigit ticket study KEY --json` | document in `.aigit/studies/KEY.md`; writes nothing to the ticket system |
+| Propose an implementation from the study | `aigit ticket implement KEY --json` | `{fix_id, verification, files}`; a normal fix: show the diff, `aigit fix apply <id>` only on the user's yes, never commits |
 | Pending ticket actions | `aigit ticket actions --json` | planned comments, transitions, labels, new tickets |
 | Decide on them | `aigit ticket approve <id> --json`, `aigit ticket reject <id> --json`, `aigit ticket run --json` | nothing reaches the ticket system before `approve` + `run` |
 | Propose tests for changed functions / ticket criteria | `aigit tests generate --scope staged --json`, `aigit tests generate --ticket KEY --json` | proposals with `status`; nothing is written to the project |
