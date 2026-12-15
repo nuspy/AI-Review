@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import config as cfgmod
 from .store import Store
-from .tickets import actions, criteria as crit, db, keys as keymod, stage as tstage
+from .tickets import actions, criteria as crit, db, keys as keymod, stage as tstage, study
 from .tickets.base import Issue, TicketError
 from .tickets.connections import load_all, open_provider, public, remove, save
 
@@ -149,6 +149,27 @@ def _with_store(args, sub, repo, cfg, store) -> int:
              (chk["note"] + "\n" if chk["note"] else "") + "\n".join(
                  f"  {r['id']} {r['status']:<12} ({r['confidence']:.2f}) {r['note']}" for r in chk["results"]))
         return 0
+    if sub == "study":
+        from .llm import LlmGateway
+        c = db.cache_get(store, args.key)
+        issue = Issue.from_dict(c["data"]) if c and not args.refresh else tstage.fetch(store, _provider(args, cfg), args.key)[0]
+        if issue is None:
+            raise TicketError(f"{args.key}: ticket non disponibile")
+        res = study.run(store, LlmGateway(cfg, store), cfg, repo, issue)
+        if args.html:
+            hp = Path(res["path"]).with_suffix(".html")
+            hp.write_text(study.to_html(res["document"], f"Pre-studio {issue.key}", cfg), encoding="utf-8")
+            res["html"] = str(hp)
+        d = res["data"]
+        lines = [f"pre-studio di {args.key} (versione {res['version']}): {res['path']}"]
+        if args.html:
+            lines.append(f"  html: {res['html']}")
+        lines.append(f"  criteri: {len(d['criteria'])}  file candidati: {len(d['code'])}  domande: {len((d['understand'] or {}).get('questions', []))}")
+        lines += [f"  nota: {n}" for n in d["notes"]]
+        if res["questions_action"]:
+            lines.append("  un commento con le domande aspetta la tua approvazione (aigit ticket actions)")
+        _out(args, {k: v for k, v in res.items() if k != "document"}, chr(10).join(lines))
+        return 0
     if sub == "actions":
         rows = actions.listing(store, args.status)
         _out(args, rows, "\n".join(f"#{r['id']:<4} {r['status']:<9} {r['kind']:<12} {r['summary']}" + (f"  ERRORE: {r['error']}" if r["error"] else "")
@@ -162,7 +183,7 @@ def _with_store(args, sub, repo, cfg, store) -> int:
         return 0
     if sub == "edit":
         row = next((r for r in actions.listing(store) if r["id"] == args.id), None)
-        if row is None or row["kind"] != "comment":
+        if row is None or row["kind"] not in ("comment", "question"):
             raise TicketError("si modifica solo il testo di un commento pianificato")
         text = sys.stdin.read() if args.text_file == "-" else Path(args.text_file).read_text(encoding="utf-8")
         try:
@@ -228,6 +249,11 @@ def add_parser(sub) -> None:
     a.add_argument("--refresh", action="store_true")
     a.add_argument("--json", action="store_true")
 
+    a = ts.add_parser("study", help="pre-studio di un ticket: cosa chiede, quale codice tocca, piano e domande (con diagrammi Mermaid)")
+    a.add_argument("key")
+    a.add_argument("--refresh", action="store_true", help="rilegge prima il ticket dal sistema")
+    a.add_argument("--html", action="store_true", help="scrive anche la pagina HTML con i diagrammi disegnati")
+    a.add_argument("--json", action="store_true")
     a = ts.add_parser("actions", help="azioni pianificate verso il sistema di ticket e il loro stato")
     a.add_argument("--status", choices=["planned", "approved", "done", "failed", "rejected", "superseded"])
     a.add_argument("--json", action="store_true")

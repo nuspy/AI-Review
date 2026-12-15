@@ -9,9 +9,10 @@ import json
 from pathlib import Path
 
 from fastapi import Body, Depends, FastAPI
+from fastapi.responses import HTMLResponse
 
 from ..llm import LlmGateway
-from ..tickets import actions, criteria as crit, db, stage as tstage
+from ..tickets import actions, criteria as crit, db, stage as tstage, study
 from ..tickets.base import Issue, TicketError
 from ..tickets.connections import load_all, provider_for_project, public
 
@@ -67,7 +68,8 @@ def register(app: FastAPI, repo: Path, ctx, fail) -> None:
                         "judged": bool(crit_s.get("results"))})
         return {"enabled": bool(t.get("enabled")), "connection": name, "connection_public": public(conns[name]) if name in conns else None,
                 "connections": sorted(conns), "review_id": rid, "tickets": out, "notes": s.get("notes", []),
-                "actions": actions.listing(store), "conformance": bool(t.get("conformance"))}
+                "actions": actions.listing(store), "conformance": bool(t.get("conformance")),
+                "studies": study.list_saved(store)}
 
     @app.post("/api/tickets/{key}/refresh")
     def refresh(key: str, c=Depends(ctx)):
@@ -96,6 +98,35 @@ def register(app: FastAPI, repo: Path, ctx, fail) -> None:
         res = crit.get_criteria(store, LlmGateway(cfg, store), issue, refresh=True)
         return {**_criteria_view(store, key), "note": res["note"]}
 
+    # ------------------------------------------------------------------ pre-studio
+    def _study_view(store, key: str):
+        s = study.get_saved(store, key)
+        if s is None:
+            return {"exists": False, "key": key}
+        d = s["data"]
+        return {"exists": True, "key": key, "version": s["version"], "created": s["created"], "model": s["model"], "notes": d.get("notes", []),
+                "understand": d.get("understand"), "code": d.get("code", []), "plan": d.get("plan"), "criteria": d.get("criteria", []),
+                "path": s["doc_path"]}
+
+    @app.get("/api/tickets/{key}/study")
+    def study_get(key: str, c=Depends(ctx)):
+        return _study_view(c[1], key)
+
+    @app.post("/api/tickets/{key}/study")
+    def study_run(key: str, c=Depends(ctx)):
+        """Fa (o rifa) il pre-studio. Scrive solo in locale; le domande diventano un'azione DA APPROVARE."""
+        cfg, store = c
+        res = study.run(store, LlmGateway(cfg, store), cfg, repo, _issue(store, key))
+        return {**_study_view(store, key), "actions": actions.listing(store), "questions_action": res["questions_action"]}
+
+    @app.get("/api/tickets/{key}/study/html", response_class=HTMLResponse)
+    def study_html(key: str, c=Depends(ctx)):
+        cfg, store = c
+        s = study.get_saved(store, key)
+        if s is None or not Path(s["doc_path"]).is_file():
+            fail(404, "pre-studio non ancora fatto")
+        return study.to_html(Path(s["doc_path"]).read_text(encoding="utf-8"), f"Pre-studio {key}", cfg)
+
     @app.post("/api/tickets/actions/decide")
     def decide(body: dict = Body(...), c=Depends(ctx)):
         cfg, store = c
@@ -111,7 +142,7 @@ def register(app: FastAPI, repo: Path, ctx, fail) -> None:
         cfg, store = c
         row = next((r for r in actions.listing(store) if r["id"] == action_id), None)
         text = body.get("text")
-        if row is None or row["kind"] != "comment" or not isinstance(text, str) or not text.strip() or len(text) > 20000:
+        if row is None or row["kind"] not in ("comment", "question") or not isinstance(text, str) or not text.strip() or len(text) > 20000:
             fail(422, "si modifica solo il testo (non vuoto) di un commento pianificato")
         try:
             actions.update_params(store, action_id, {**row["params"], "text": text.strip()})

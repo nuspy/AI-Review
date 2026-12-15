@@ -21,6 +21,10 @@ CREATE TABLE IF NOT EXISTS ticket_check(
 CREATE TABLE IF NOT EXISTS ticket_state(
   key TEXT PRIMARY KEY, comment_id TEXT, updated REAL
 );
+-- Pre-studi dei ticket: una riga per versione; `data` e' tutto il risultato, il documento Markdown sta in `doc_path`.
+CREATE TABLE IF NOT EXISTS ticket_study(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT, version INTEGER, created REAL, model TEXT, doc_path TEXT, data TEXT
+);
 -- Azioni verso il sistema di ticket: nascono `planned` e partono solo dopo `approved` dall'utente.
 CREATE TABLE IF NOT EXISTS ticket_action(
   id INTEGER PRIMARY KEY AUTOINCREMENT, review_id INTEGER, key TEXT, kind TEXT, params TEXT, summary TEXT, head TEXT, event TEXT,

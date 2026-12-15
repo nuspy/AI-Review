@@ -130,3 +130,21 @@ def test_refresh_reads_the_ticket_and_says_when_it_cannot(gui, monkeypatch, tmp_
     r = c.post("/api/tickets/PROJ-12/refresh", headers=H)
     assert r.status_code == 200 and r.json()["source"] == "rete" and r.json()["status"] == "In Progress"
     assert c.post("/api/tickets/ZZ-9/refresh", headers=H).status_code == 422
+
+
+def test_study_from_the_gui_without_a_model_writes_locally_and_only_lists_what_it_found(gui):
+    c, repo, fake_path = gui
+    assert c.get("/api/tickets/PROJ-12/study", headers=H).json() == {"exists": False, "key": "PROJ-12"}
+    assert c.get("/api/tickets/PROJ-12/study/html", headers=H).status_code == 404
+    r = c.post("/api/tickets/PROJ-12/study", headers=H)
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["exists"] and d["version"] == 1 and d["understand"] is None and d["code"][0]["file"] == "app.py"
+    assert any("modello" in n for n in d["notes"])
+    assert (repo / ".aigit" / "studies" / "PROJ-12.md").is_file()
+    page = c.get("/api/tickets/PROJ-12/study/html", headers=H)
+    assert page.status_code == 200 and "Pre-studio PROJ-12" in page.text
+    assert [s["key"] for s in c.get("/api/tickets", headers=H).json()["studies"]] == ["PROJ-12"]
+    assert c.post("/api/tickets/NOPE-1/study", headers=H).status_code == 404
+    j = issue_of(fake_path, "PROJ-12")
+    assert j.comments == [] and j.labels == []                                     # il pre-studio non scrive sul ticket

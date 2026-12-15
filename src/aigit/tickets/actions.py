@@ -15,7 +15,7 @@ from . import db
 from .base import TicketError, TicketProvider
 
 PLANNED, APPROVED, DONE, FAILED, REJECTED, SUPERSEDED = "planned", "approved", "done", "failed", "rejected", "superseded"
-KINDS = ("comment", "transition", "labels", "create_issue")
+KINDS = ("comment", "question", "transition", "labels", "create_issue")
 
 
 def _idem(*parts) -> str:
@@ -181,6 +181,9 @@ def execute(store, provider: TicketProvider, action_id: int) -> dict:
                 cid = provider.add_comment(key, p["text"])
                 db.set_comment_id(store, key, cid)
                 msg = f"commento {cid} creato su {key}"
+        elif row["kind"] == "question":
+            cid = provider.add_comment(key, p["text"])               # un commento nuovo: non tocca quello di riepilogo della review
+            msg = f"domande pubblicate su {key} (commento {cid})"
         elif row["kind"] == "transition":
             msg = _transition(provider, key, p["to"])
         elif row["kind"] == "labels":

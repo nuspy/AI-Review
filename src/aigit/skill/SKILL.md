@@ -27,6 +27,7 @@ Always pass `--json` and read the JSON. Run every command from the repository ro
 | Libraries and known vulnerabilities | `aigit deps --json [--recheck all]` | array, one row per library version |
 | Tickets of this push | `aigit ticket keys --json`, `aigit ticket show KEY --json`, `aigit ticket criteria KEY --json` | keys, ticket, acceptance criteria |
 | Check the diff against a ticket | `aigit ticket check KEY --json` | per-criterion status |
+| Pre-study of a ticket (what it asks, code involved, plan, questions) | `aigit ticket study KEY --json` | document in `.aigit/studies/KEY.md`; writes nothing to the ticket system |
 | Pending ticket actions | `aigit ticket actions --json` | planned comments, transitions, labels, new tickets |
 | Decide on them | `aigit ticket approve <id> --json`, `aigit ticket reject <id> --json`, `aigit ticket run --json` | nothing reaches the ticket system before `approve` + `run` |
 | Report with diagrams | `aigit export --format html\|md\|pdf\|sarif --open` | file under `.aigit/exports/` |

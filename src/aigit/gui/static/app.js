@@ -506,12 +506,12 @@
 
   // ---------------------------------------------------------------- ticket
   const CRIT_ST = { satisfied: ["✔", "soddisfatto", "ok"], partial: ["◐", "in parte", "warn"], unsatisfied: ["✘", "non soddisfatto", "block"], unverifiable: ["?", "non verificabile", ""] };
-  const KIND_IT = { comment: "Commento", transition: "Cambio di stato", labels: "Etichette", create_issue: "Nuovo ticket" };
+  const KIND_IT = { comment: "Commento", question: "Domande al ticket", transition: "Cambio di stato", labels: "Etichette", create_issue: "Nuovo ticket" };
   const ACT_IT = { planned: "da approvare", approved: "approvata", done: "eseguita", failed: "fallita", rejected: "rifiutata", superseded: "sostituita da un piano più recente" };
 
   function ActionPreview({ a }) {
     const p = a.params || {};
-    if (a.kind === "comment") return html`<pre className="code" style=${{ whiteSpace: "pre-wrap", padding: 10 }}>${p.text}</pre>`;
+    if (a.kind === "comment" || a.kind === "question") return html`<pre className="code" style=${{ whiteSpace: "pre-wrap", padding: 10 }}>${p.text}</pre>`;
     if (a.kind === "transition") return html`<p style=${{ margin: "4px 0" }}>Porta ${a.key} nello stato <b>${p.to}</b></p>`;
     if (a.kind === "labels") return html`<p style=${{ margin: "4px 0" }}>Aggiunge a ${a.key}: ${(p.labels || []).map((l) => html`<span key=${l} className="chip">${l}</span> `)}</p>`;
     if (a.kind === "create_issue") return html`<div><p style=${{ margin: "4px 0" }}><b>${p.summary}</b> · progetto ${p.project} · ${p.issue_type || "Task"}${p.link_to ? " · collegato a " + p.link_to : ""}</p>
@@ -521,7 +521,7 @@
 
   function ActionCard({ a, busy, decide, edit }) {
     const [text, setText] = useState(null);
-    const editable = a.status === "planned" && a.kind === "comment";
+    const editable = a.status === "planned" && (a.kind === "comment" || a.kind === "question");
     return html`<li className="card" style=${{ listStyle: "none" }}>
       <div className="row"><b>${KIND_IT[a.kind] || a.kind}</b><span className="chip">${a.key}</span>
         <span className=${"chip " + (a.status === "done" ? "ok" : a.status === "failed" ? "block" : a.status === "approved" ? "warn" : "")}>${ACT_IT[a.status] || a.status}</span></div>
@@ -565,8 +565,39 @@
     </div>`;
   }
 
+  const LVL_IT = { low: "basso", medium: "medio", high: "alto" };
+  function StudyPanel({ k, reload, toast }) {
+    const [s, , setData] = useLoad(() => api("GET", `/tickets/${k}/study`), [k]);
+    const [busy, setBusy] = useState(false);
+    const run = () => { setBusy(true); api("POST", `/tickets/${k}/study`).then((x) => { setData(x); toast(x.questions_action ? "Pre-studio fatto: le domande aspettano la tua approvazione" : "Pre-studio fatto"); return reload(); }).catch((e) => toast(e.message, true)).finally(() => setBusy(false)); };
+    const openDoc = () => fetch(`/api/tickets/${k}/study/html`, { headers: { "X-Aigit-Token": TOKEN } }).then((r) => { if (!r.ok) throw new Error("documento non disponibile"); return r.text(); })
+      .then((h) => window.open(URL.createObjectURL(new Blob([h], { type: "text/html" })), "_blank", "noopener")).catch((e) => toast(e.message, true));
+    const d = s.data;
+    if (s.error) return html`<p className="banner">${s.error}</p>`;
+    if (!d) return html`<p className="muted"><span className="spin"></span> Carico…</p>`;
+    const u = d.understand, pl = d.plan;
+    return html`<div style=${{ marginTop: 8 }}>
+      <div className="row"><b>Pre-studio ${k}</b>${d.exists && html`<span className="chip">versione ${d.version}</span><span className="chip">${d.model || "senza modello"}</span>`}</div>
+      ${!d.exists && !busy && html`<p className="muted">Non ancora fatto. Legge il ticket, cerca nel progetto il codice che lo riguarda e prepara domande e piano. Non scrive nulla sul sistema di ticket.</p>`}
+      ${busy && html`<p className="muted"><span className="spin"></span> Analizzo il ticket e il codice…</p>`}
+      ${d.notes && d.notes.map((n, i) => html`<p key=${i} className="banner" style=${{ overflowWrap: "anywhere" }}>${n}</p>`)}
+      ${u && html`<div><p style=${{ overflowWrap: "anywhere" }}>${u.summary}</p>
+        ${["questions", "missing", "ambiguities", "risks"].filter((x) => u[x].length).map((x) => html`<div key=${x}><b>${{ questions: "Domande da fare", missing: "Informazioni che mancano", ambiguities: "Punti poco chiari", risks: "Rischi" }[x]}</b>
+          <ul style=${{ margin: "4px 0", paddingLeft: 20 }}>${u[x].map((q, i) => html`<li key=${i} style=${{ overflowWrap: "anywhere" }}>${q}</li>`)}</ul></div>`)}</div>`}
+      ${d.exists && html`<div><b>Codice coinvolto</b>${!d.code.length ? html`<p className="muted">Nessun file del progetto sembra legato al ticket.</p>` : html`<ul style=${{ margin: "4px 0", paddingLeft: 20 }}>
+        ${d.code.map((f) => html`<li key=${f.file} style=${{ overflowWrap: "anywhere" }}><code>${f.file}</code> ${f.why || (f.reasons || []).join("; ")} ${f.confidence !== undefined ? html`<span className="muted">(${Math.round(f.confidence * 100)}%)</span>` : html`<span className="muted">(trovato per ricerca)</span>`}</li>`)}</ul>`}</div>`}
+      ${pl && html`<div><b>Piano</b><ol style=${{ margin: "4px 0", paddingLeft: 22 }}>${pl.steps.map((st, i) => html`<li key=${i} style=${{ overflowWrap: "anywhere" }}><b>${st.title}</b> ${st.files.map((f) => html`<code key=${f}>${f}</code> `)}<div className="muted">${st.detail}</div></li>`)}</ol>
+        <p className="muted">Rischio ${LVL_IT[pl.risk.level]}: ${pl.risk.why} · Complessità ${LVL_IT[pl.complexity.level]}: ${pl.complexity.why}</p></div>`}
+      <div className="row" style=${{ marginTop: 6 }}>
+        <button className=${d.exists ? "" : "primary"} disabled=${busy} onClick=${run}>${busy ? html`<span className="spin"></span>` : "↻"} ${d.exists ? "Rifai il pre-studio" : "Fai il pre-studio"}</button>
+        ${d.exists && html`<button disabled=${busy} onClick=${openDoc}>Apri il documento con i diagrammi</button>`}</div>
+      ${d.exists && html`<p className="muted" style=${{ overflowWrap: "anywhere" }}>Documento: <code>${d.path}</code></p>`}
+    </div>`;
+  }
+
   function TicketCard({ t, reload, toast }) {
     const [busy, setBusy] = useState(false);
+    const [study, setStudy] = useState(false);
     const refresh = () => { setBusy(true); api("POST", `/tickets/${t.key}/refresh`).then((x) => { toast(x.note || `${t.key} aggiornato`); return reload(); }).catch((e) => toast(e.message, true)).finally(() => setBusy(false)); };
     return html`<section className="card">
       <div className="row"><h2 style=${{ margin: 0 }}>${t.url ? html`<a href=${t.url} target="_blank" rel="noopener noreferrer" style=${{ display: "inline-flex", alignItems: "center", minHeight: 48 }}>${t.key}</a>` : t.key}</h2>
@@ -577,8 +608,24 @@
       ${t.source !== "assente" ? html`<${CriteriaEditor} t=${t} reload=${reload} toast=${toast} />` : html`<p className="muted">Il ticket non è stato letto: nessuna copia salvata.</p>`}
       ${t.out_of_scope.length > 0 && html`<div style=${{ marginTop: 8 }}><b>Modifiche che nessun criterio spiega</b>
         <ul style=${{ margin: "4px 0", paddingLeft: 20 }}>${t.out_of_scope.map((o, n) => html`<li key=${n} style=${{ overflowWrap: "anywhere" }}><code>${o.file}</code> ${o.why}</li>`)}</ul></div>`}
-      <div className="row" style=${{ marginTop: 8 }}><button disabled=${busy} onClick=${refresh}>${busy ? html`<span className="spin"></span>` : "↻"} Aggiorna da Jira (solo lettura)</button></div>
+      <div className="row" style=${{ marginTop: 8 }}><button disabled=${busy} onClick=${refresh}>${busy ? html`<span className="spin"></span>` : "↻"} Aggiorna da Jira (solo lettura)</button>
+        <button disabled=${busy} onClick=${() => setStudy(!study)} aria-expanded=${study}>${study ? "Chiudi il pre-studio" : "Pre-studio"}</button></div>
+      ${study && html`<${StudyPanel} k=${t.key} reload=${reload} toast=${toast} />`}
     </section>`;
+  }
+
+  function StudyAnyTicket({ d, reload, toast }) {
+    const [key, setKey] = useState("");
+    const [open, setOpen] = useState("");
+    const [busy, setBusy] = useState(false);
+    const go = () => { const k = key.trim().toUpperCase(); if (!k) return; setBusy(true); api("POST", `/tickets/${k}/refresh`).then(() => setOpen(k)).catch((e) => toast(e.message, true)).finally(() => setBusy(false)); };
+    return html`<details className="card acc" open=${!!open}><summary><b>Pre-studio di un ticket</b> <span className="muted">anche prima di scrivere codice</span></summary>
+      <div className="row" style=${{ margin: "8px 0" }}><label htmlFor="sk" className="muted">Chiave</label>
+        <input id="sk" type="text" style=${{ width: 160 }} value=${key} placeholder="PROJ-123" onChange=${(e) => setKey(e.target.value)} onKeyDown=${(e) => { if (e.key === "Enter") go(); }} />
+        <button className="primary" disabled=${busy || !key.trim()} onClick=${go}>${busy ? html`<span className="spin"></span>` : "↓"} Scarica e apri</button></div>
+      ${d.studies.length > 0 && html`<div className="row">${d.studies.map((s) => html`<button key=${s.key} onClick=${() => setOpen(s.key)}>${s.key} · v${s.version}</button>`)}</div>`}
+      ${open && html`<${StudyPanel} key=${open} k=${open} reload=${reload} toast=${toast} />`}
+    </details>`;
   }
 
   function TicketsPage({ toast }) {
@@ -612,6 +659,8 @@
         ${!confirmRun ? html`<button className="primary" disabled=${busy} onClick=${() => setConfirmRun(true)}>Esegui le approvate…</button>`
           : html`<div className="banner" role="alert">Verranno scritte su ${d.connection || "il sistema di ticket"}: ${approved.map((a) => (KIND_IT[a.kind] || a.kind).toLowerCase() + " su " + a.key).join(", ")}.
             <div className="row" style=${{ marginTop: 6 }}><button className="primary" onClick=${runAll}>Sì, esegui ora</button><button onClick=${() => setConfirmRun(false)}>Annulla</button></div></div>`}`}
+
+      <${StudyAnyTicket} d=${d} reload=${reload} toast=${toast} />
 
       <h2>Ticket di questo push</h2>
       ${!d.tickets.length && html`<p className="muted">Nessun ticket nel nome del branch o nei messaggi dei commit dell'ultima review.</p>`}
