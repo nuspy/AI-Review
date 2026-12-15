@@ -269,7 +269,10 @@ def _test_command(tmp: Path, fcfg: dict) -> tuple[list[str] | str | None, dict, 
         if importlib.util.find_spec("pytest"):
             # il progetto installato in modo editabile punta al VECCHIO codice: la copia ha la precedenza
             env["PYTHONPATH"] = os.pathsep.join(p for p in (str(tmp / "src"), str(tmp), env.get("PYTHONPATH", "")) if p)
-            return [sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider"], env, ""
+            from .runtime import python_exe
+            py = python_exe()
+            if py:
+                return [py, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider"], env, ""
     if (tmp / "go.mod").is_file() and shutil.which("go"):
         return ["go", "test", "./..."], env, ""
     if (tmp / "Cargo.toml").is_file() and shutil.which("cargo"):

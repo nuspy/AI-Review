@@ -146,7 +146,11 @@ def _env(tmp: Path) -> dict:
 
 
 def _pytest(tmp: Path, rel: str, timeout: int) -> tuple[bool | None, str]:
-    cmd = [sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", rel]
+    from .runtime import python_exe
+    py = python_exe()
+    if not py:
+        return None, "nessun interprete Python nel PATH per lanciare pytest"
+    cmd = [py, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", rel]
     try:
         r = subprocess.run(cmd, cwd=tmp, env=_env(tmp), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -249,7 +253,8 @@ def get(store, tid: int) -> dict | None:
 # --- verifica in copia --------------------------------------------------------------
 def verify(repo: Path, cfg: dict, rel: str, content: str, unit: tuple[str, str, int] | None) -> tuple[str, str, str]:
     """(stato, uscita, nota). `unit` = (file, simbolo, riga) per la prova di mutazione."""
-    if not importlib.util.find_spec("pytest"):
+    from .runtime import frozen
+    if not frozen() and not importlib.util.find_spec("pytest"):
         return "unverified", "", "pytest non e' installato in questo ambiente"
     tcfg = cfg.get("testgen", {})
     timeout = int(tcfg.get("timeout", 120))

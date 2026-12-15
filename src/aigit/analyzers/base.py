@@ -31,6 +31,15 @@ def find_tool(name: str, repo: Path | None = None) -> list[str] | None:
         hit = shutil.which(name, path=str(d))
         if hit:
             return [hit]
+    from ..runtime import frozen, python_exe
+    if frozen():                       # eseguibile congelato: gli strumenti si trovano solo nel PATH (o con analyzers.<nome>.path)
+        py = python_exe()
+        mod = {"ruff": "ruff", "bandit": "bandit", "coverage": "coverage", "semgrep": "semgrep"}.get(name)
+        if py and mod:
+            import subprocess
+            if subprocess.run([py, "-c", f"import importlib.util,sys; sys.exit(0 if importlib.util.find_spec('{mod}') else 1)"], capture_output=True).returncode == 0:
+                return [py, "-m", mod]
+        return None
     scripts = Path(sys.executable).parent / (name + (".exe" if sys.platform == "win32" else ""))
     if scripts.exists():
         return [str(scripts)]

@@ -39,3 +39,16 @@ def test_every_third_party_import_is_declared():
 
 def test_tomli_is_declared_for_python_310():
     assert re.search(r'"tomli[^"]*python_version\s*<\s*\'3\.11\'', PYPROJECT)
+
+
+def test_frozen_build_calls_itself_and_finds_python_on_the_path(monkeypatch):
+    from aigit import hooks, runtime
+    assert runtime.self_command()[-2:] == ["-m", "aigit"] and runtime.python_exe() == sys.executable
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", r"C:\Programmi\aigit\aigit.exe")
+    assert runtime.self_command() == [r"C:\Programmi\aigit\aigit.exe"]
+    assert 'aigit.exe" hook pre-push' in hooks._script("pre-push") and "-m aigit" not in hooks._script("pre-push")
+    monkeypatch.setattr("shutil.which", lambda n: "/usr/bin/python3" if n == "python3" else None)
+    assert runtime.python_exe() == "/usr/bin/python3"
+    monkeypatch.setattr("shutil.which", lambda n: None)
+    assert runtime.python_exe() is None

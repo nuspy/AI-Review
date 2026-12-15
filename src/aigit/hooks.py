@@ -13,12 +13,13 @@ ORIG = ".aigit-orig"
 
 
 def _script(name: str) -> str:
-    py = Path(sys.executable).as_posix()
+    from .runtime import self_posix
+    me = self_posix()
     # lo stdin del pre-push va letto una volta sola e girato sia ad aigit sia all'eventuale hook preesistente
     return f"""#!/bin/sh
 {MARK}
 INPUT=$(cat)
-printf '%s\\n' "$INPUT" | "{py}" -m aigit hook {name} "$@" || exit $?
+printf '%s\\n' "$INPUT" | {me} hook {name} "$@" || exit $?
 HERE=$(dirname "$0")
 if [ -f "$HERE/{name}{ORIG}" ]; then
   printf '%s\\n' "$INPUT" | sh "$HERE/{name}{ORIG}" "$@" || exit $?
