@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Gate di qualita' pre-push: analisi deterministica + LLM, GUI di triage, integrazione ticket."
 requires-python = ">=3.10"
 license = { file = "LICENSE" }
-dependencies = ["pyyaml>=6", "markdown>=3.5", "requests>=2.28", "tree-sitter>=0.25",
+dependencies = ["pyyaml>=6", "markdown>=3.5", "requests>=2.28", "tree-sitter>=0.25", "tomli>=2; python_version < '3.11'",
   "tree-sitter-python", "tree-sitter-java", "tree-sitter-javascript", "tree-sitter-typescript",
   "tree-sitter-rust", "tree-sitter-c-sharp", "tree-sitter-go"]
 

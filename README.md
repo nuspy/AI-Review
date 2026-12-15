@@ -118,7 +118,7 @@ pip install -e ".[llm,gui,analyzers,test]"
 
 The LLM stage connects through [llmswitch](https://github.com/nuspy/llmswitch) (`pip install -e path/to/llmswitch`), which handles local servers (LM Studio, vLLM, llama.cpp), pay-per-use APIs and CLI agents behind one registry.
 
-**As a command available everywhere (pipx).** From the clone: `pipx install ".[gui]"`, then `pipx inject aigit-review path/to/llmswitch`. `pip wheel . --no-deps` builds a wheel that I checked contains the GUI, the lenses, the skill and the Mermaid renderer and that imports and finds them with nothing else on the path; the pipx route itself and a standalone .exe have **not** been tried. `llmswitch` is not on PyPI, so the `[llm]` extra only resolves where it is installed.
+**As a command available everywhere (pipx).** From the clone: `pipx install ".[gui,analyzers]"` (the `analyzers` extra brings Ruff, Bandit and coverage into the same environment), then `pipx inject aigit-review path/to/llmswitch`. I ran this in clean temporary folders: the command installs, `aigit install` writes a hook that points at the pipx environment, and a review finds the planted `eval()`. That run found a missing dependency (`tomli` on Python 3.10), now declared and guarded by a test that compares every import with `pyproject.toml`. A standalone `.exe` has **not** been built. `llmswitch` is not on PyPI, so the `[llm]` extra only resolves where it is installed.
 
 In the project you want to protect:
 
