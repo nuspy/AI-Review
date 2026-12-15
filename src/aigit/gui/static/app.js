@@ -660,6 +660,8 @@
     const [busy, setBusy] = useState(false);
     const run = () => { setBusy(true); api("POST", `/tickets/${k}/study`).then((x) => { setData(x); toast(x.questions_action ? "Pre-studio fatto: le domande aspettano la tua approvazione" : "Pre-studio fatto"); return reload(); }).catch((e) => toast(e.message, true)).finally(() => setBusy(false)); };
     const implement = () => { setBusy(true); api("POST", `/tickets/${k}/implement`).then((x) => { toast(`Proposta pronta (verifica: ${VERD_IT[x.verification] || x.verification}). Non è stato toccato nessun file.`); location.hash = "#/fix/" + x.fix_id; }).catch((e) => toast(e.message, true)).finally(() => setBusy(false)); };
+    const mail = () => { const qs = (d.understand && d.understand.questions) || []; const body = `Ciao,\n\nstudiando il ticket ${k} mi sono venute queste domande:\n\n` + qs.map((q, i) => `${i + 1}. ${q}`).join("\n") + "\n\nGrazie";
+      window.location.href = "mailto:?subject=" + encodeURIComponent(`Domande sul ticket ${k}`) + "&body=" + encodeURIComponent(body.slice(0, 1500)); };
     const openDoc = () => fetch(`/api/tickets/${k}/study/html`, { headers: { "X-Aigit-Token": TOKEN } }).then((r) => { if (!r.ok) throw new Error("documento non disponibile"); return r.text(); })
       .then((h) => window.open(URL.createObjectURL(new Blob([h], { type: "text/html" })), "_blank", "noopener")).catch((e) => toast(e.message, true));
     const d = s.data;
@@ -681,7 +683,8 @@
       <div className="row" style=${{ marginTop: 6 }}>
         <button className=${d.exists ? "" : "primary"} disabled=${busy} onClick=${run}>${busy ? html`<span className="spin"></span>` : "↻"} ${d.exists ? "Rifai il pre-studio" : "Fai il pre-studio"}</button>
         ${d.exists && html`<button disabled=${busy} onClick=${openDoc}>Apri il documento con i diagrammi</button>`}
-        ${pl && html`<button disabled=${busy} onClick=${implement}>Proponi un'implementazione</button>`}</div>
+        ${pl && html`<button disabled=${busy} onClick=${implement}>Proponi un'implementazione</button>`}
+        ${u && u.questions.length > 0 && html`<button disabled=${busy} onClick=${mail}>Bozza di email con le domande</button>`}</div>
       ${pl && html`<p className="muted">L'implementazione è una proposta come le correzioni: la vedi come diff, la modifichi e la applichi tu; non c'è mai un commit.</p>`}
       ${d.exists && html`<p className="muted" style=${{ overflowWrap: "anywhere" }}>Documento: <code>${d.path}</code></p>`}
     </div>`;

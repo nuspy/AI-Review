@@ -6,7 +6,7 @@ Aggiornato il 14/12/2026.
 - Niente di avviato. Tutto il piano è fatto tranne ciò che sta sotto, che dipende da cose che non ho (un modello vero, un Jira vero, strumenti da installare).
 
 ## In coda (senza GPU)
-- Invio delle domande del pre-studio per email (non fatto: Jira Cloud spesso nasconde gli indirizzi; oggi vanno come commento approvato).
+- Invio di email da aigit (non fatto: Jira Cloud spesso nasconde gli indirizzi; oggi le domande vanno come commento approvato o come bozza `mailto:` che apre il tuo programma di posta).
 - Azure DevOps e YouTrack come sistemi di ticket (l'interfaccia dei provider è pronta).
 - Test generati: solo Python/pytest.
 

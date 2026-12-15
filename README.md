@@ -186,7 +186,7 @@ tickets:
   create_for_deferred: {project: PROJ}
 ```
 
-**Honestly:** the Jira adapter was written from Atlassian's documentation and tested against a small Jira stand-in served over real HTTP (it rejects what the real product rejects: ADF vs plain text, the removed `/search` on Cloud, paging, auth headers, rate limits), and against an in-memory fake. It has **not been run against a real Jira**: the first connection may need a detail fixed (a custom field, a workflow with required screens on a transition). The pre-study prompts were exercised with a scripted model, not with a real one, so the quality of its summaries and plans is untested; there is no email channel (Jira Cloud often hides addresses: questions go out as a ticket comment you approve). The GUI tab was run in a real browser against the stand-in (desktop width and a 390 px frame: no horizontal scroll, five-item bottom bar, approve → confirm → run wrote only the approved actions); it has not been tried against a real Jira. No ticket pre-study.
+**Honestly:** the Jira adapter was written from Atlassian's documentation and tested against a small Jira stand-in served over real HTTP (it rejects what the real product rejects: ADF vs plain text, the removed `/search` on Cloud, paging, auth headers, rate limits), and against an in-memory fake. It has **not been run against a real Jira**: the first connection may need a detail fixed (a custom field, a workflow with required screens on a transition). The pre-study prompts were exercised with a scripted model, not with a real one, so the quality of its summaries and plans is untested; there is no email sending (Jira Cloud often hides addresses): questions go out as a ticket comment you approve, or as a draft that opens your own mail program («Bozza di email», `mailto:`) for you to address and send. The GUI tab was run in a real browser against the stand-in (desktop width and a 390 px frame: no horizontal scroll, five-item bottom bar, approve → confirm → run wrote only the approved actions); it has not been tried against a real Jira. No ticket pre-study.
 
 ## Generated tests (pytest)
 
@@ -220,7 +220,7 @@ pre-push gate, ticket reading with approved write-back (Jira Cloud and Data Cent
 
 **Not built yet:**
 - Charts in the GUI (a treemap by folder, the dependency graph, severity by category), the tests tab, editing a lens's text and adding a provider from the page. What exists is listed above.
-- Sending questions by email (not built; Jira Cloud often hides addresses). More systems (Azure DevOps, YouTrack) are not written; the provider interface is there for them.
+- Sending email from aigit itself (only a `mailto:` draft exists). More systems (Azure DevOps, YouTrack) are not written; the provider interface is there for them.
 - Generated tests and the proposed implementation have not been tried with a real model (only scripted ones); generated tests are Python/pytest only.
 
 **Analyzers for other languages, honestly:** `go vet`, Clippy, `dotnet build`, ESLint, **staticcheck, gosec, PMD 7.30 and Semgrep 1.189** were all run for real on this machine, on small projects with known defects, and the findings match what each tool prints (3 and 3 for the Go tools, 7 and 7 for PMD, 2 for Semgrep with a local rules file); the recorded real outputs are test fixtures. That says the parsers and the commands are right, not how well each tool's default rules suit your project. SpotBugs and Checkstyle (which need a build) and Java rules beyond PMD's quickstart set are not covered.
