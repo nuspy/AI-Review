@@ -262,6 +262,7 @@
         <select id="fmt" value=${fmt} onChange=${(e) => setFmt(e.target.value)}><option value="html">HTML</option><option value="md">Markdown</option><option value="pdf">PDF</option><option value="sarif">SARIF</option><option value="json">JSON</option><option value="bundle">Tutto (zip)</option></select>
         <button disabled=${exporting} onClick=${() => { setExporting(true); download(`/reviews/${rv.id}/export?format=${fmt}`, `review-${rv.id}.${fmt}`).then((n) => toast("Scaricato " + n)).catch((e) => toast(e.message, true)).finally(() => setExporting(false)); }}>${exporting ? html`<span className="spin"></span>` : "⭳"} Scarica</button>
       </div>
+      <${Charts} findings=${rv.findings} onPick=${setQ} />
       <${Compare} current=${rv.id} reviews=${reviews} toast=${toast} />
       <ul className="findings">${list.map((f) => html`<li key=${f.id} className=${`finding s${SEV_N[f.severity_label]}` + (f.status !== "open" ? " grey" : "")}>
         <a className="item" href=${"#/finding/" + f.id}>
@@ -273,6 +274,40 @@
           <div className="where">${f.file}${f.line ? ":" + f.line : ""} · ${f.source}:${f.rule_id}</div>
           <p className="msg">${f.message}</p></a></li>`)}</ul>
     </div>`;
+  }
+
+  // ---------------------------------------------------------------- grafici (barre in HTML: leggibili, scalabili, senza scroll orizzontale)
+  const SEV_ORDER = ["critical", "high", "medium", "low", "info"];
+  function Charts({ findings, onPick }) {
+    const open = findings.filter((f) => f.status === "open");
+    if (!open.length) return null;
+    const cats = {}, dirs = {};
+    open.forEach((f) => {
+      (cats[f.category || "altro"] = cats[f.category || "altro"] || { total: 0 })[f.severity_label] = ((cats[f.category || "altro"][f.severity_label]) || 0) + 1;
+      cats[f.category || "altro"].total += 1;
+      const d = f.file && f.file.includes("/") ? f.file.split("/")[0] : f.file ? "(radice)" : "(senza file)";
+      const o = dirs[d] = dirs[d] || { total: 0, worst: 0 };
+      o.total += 1; o.worst = Math.max(o.worst, SEV_N[f.severity_label]);
+    });
+    const catRows = Object.entries(cats).sort((a, b) => b[1].total - a[1].total).slice(0, 10);
+    const maxCat = Math.max(...catRows.map(([, v]) => v.total));
+    const dirRows = Object.entries(dirs).sort((a, b) => b[1].worst - a[1].worst || b[1].total - a[1].total).slice(0, 8);
+    const maxDir = Math.max(...dirRows.map(([, v]) => v.total));
+    const worstName = (n) => SEV_ORDER.find((k) => SEV_N[k] === n);
+    return html`<details className="card acc"><summary><b>Grafici</b> <span className="muted">gravità per categoria · problemi per cartella</span></summary>
+      <h3 style=${{ margin: "10px 0 4px" }}>Gravità per categoria</h3>
+      <div className="row muted" aria-hidden="true">${SEV_ORDER.map((k) => html`<span key=${k}><span className=${"sev s" + SEV_N[k]}>${SEV_IT[k]}</span></span>`)}</div>
+      <ul className="bars" aria-label="Problemi aperti per categoria e gravità">${catRows.map(([name, v]) => html`<li key=${name}>
+        <div className="bar-label"><span>${name}</span> <b>${v.total}</b></div>
+        <div className="bar" style=${{ width: Math.max(8, Math.round(v.total / maxCat * 100)) + "%" }}>${SEV_ORDER.filter((k) => v[k]).map((k) => html`<span key=${k} className=${"seg s" + SEV_N[k]} style=${{ flexGrow: v[k] }} title=${SEV_IT[k] + ": " + v[k]}>${v[k]}<span className="seg-name"> ${SEV_IT[k]}</span></span>`)}</div>
+        <div className="muted" style=${{ fontSize: 13 }}>${SEV_ORDER.filter((k) => v[k]).map((k) => SEV_IT[k] + " " + v[k]).join(" · ")}</div></li>`)}</ul>
+      <h3 style=${{ margin: "14px 0 4px" }}>Problemi per cartella</h3>
+      <p className="muted" style=${{ margin: "0 0 4px" }}>Tocca una riga per filtrare l'elenco.</p>
+      <ul className="bars" aria-label="Problemi aperti per cartella">${dirRows.map(([name, v]) => html`<li key=${name}>
+        <button className="bar-btn" onClick=${() => onPick(name === "(radice)" || name === "(senza file)" ? "" : name + "/")}>
+          <span className="bar-label"><span>${name}</span> <span>${v.total} · peggiore: ${SEV_IT[worstName(v.worst)]}</span></span>
+          <span className=${"bar seg s" + v.worst} style=${{ display: "block", width: Math.max(8, Math.round(v.total / maxDir * 100)) + "%", minHeight: 14 }}></span></button></li>`)}</ul>
+    </details>`;
   }
 
   // ---------------------------------------------------------------- reviews.md e sessioni

@@ -122,3 +122,17 @@ details.acc > summary { cursor: pointer; min-height: 48px; display: flex; align-
 .btn.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
 
 label.check input { flex: none; }
+
+/* grafici a barre */
+ul.bars { list-style: none; padding: 0; margin: 6px 0; }
+ul.bars li { margin: 8px 0; }
+.bar-label { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; overflow-wrap: anywhere; }
+.bar { display: flex; min-height: 28px; border-radius: 6px; overflow: hidden; border: 1px solid var(--line); }
+.bar .seg { display: flex; align-items: center; justify-content: center; gap: 2px; min-width: 24px; padding: 0 4px; font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; }
+.seg.s4 { background: var(--sev4-bg); color: var(--sev4-fg); } .seg.s3 { background: var(--sev3-bg); color: var(--sev3-fg); }
+.seg.s2 { background: var(--sev2-bg); color: var(--sev2-fg); } .seg.s1 { background: var(--sev1-bg); color: var(--sev1-fg); }
+.seg.s0 { background: var(--sev0-bg); color: var(--sev0-fg); }
+.seg-name { font-weight: 400; }
+@media (max-width: 520px) { .seg-name { display: none; } }
+button.bar-btn { display: block; width: 100%; min-height: 48px; text-align: left; padding: 6px 10px; }
+button.bar-btn .bar-label { margin-bottom: 4px; }
