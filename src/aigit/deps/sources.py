@@ -15,6 +15,7 @@ OSV_BATCH = "https://api.osv.dev/v1/querybatch"
 OSV_VULN = "https://api.osv.dev/v1/vulns/{id}"
 KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 EPSS_URL = "https://api.first.org/data/v1/epss?cve={cves}"
+EXPLOITDB_URL = "https://gitlab.com/exploit-database/exploitdb/-/raw/main/files_exploits.csv"
 UA = {"User-Agent": "aigit-review/0.1", "Content-Type": "application/json"}
 
 
@@ -127,6 +128,43 @@ def kev_set(cache_dir: Path, offline: bool = False, max_age_s: float = 86400) ->
         except (json.JSONDecodeError, KeyError):
             return set()
     return set()
+
+
+# --- Exploit-DB (in cache una settimana) ---------------------------------------
+def parse_exploitdb(csv_text: str) -> dict[str, list[int]]:
+    """`files_exploits.csv` di Exploit-DB -> {CVE: [id degli exploit pubblici]}. La colonna `codes` elenca gli identificatori separati da «;»."""
+    import csv
+    import io
+    out: dict[str, list[int]] = {}
+    for row in csv.DictReader(io.StringIO(csv_text)):
+        try:
+            eid = int(row.get("id", ""))
+        except ValueError:
+            continue
+        for code in str(row.get("codes", "")).split(";"):
+            code = code.strip().upper()
+            if code.startswith("CVE-") and eid not in out.setdefault(code, []):
+                out[code].append(eid)
+    return out
+
+
+def exploitdb_map(cache_dir: Path, offline: bool = False, max_age_s: float = 7 * 86400) -> dict[str, list[int]]:
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    p = cache_dir / "exploitdb.json"
+    fresh = p.exists() and time.time() - p.stat().st_mtime < max_age_s
+    if not fresh and not offline:
+        try:
+            req = urllib.request.Request(EXPLOITDB_URL, headers={"User-Agent": UA["User-Agent"]})
+            with urllib.request.urlopen(req, timeout=90) as r:
+                p.write_text(json.dumps(parse_exploitdb(r.read().decode("utf-8", errors="replace"))), encoding="utf-8")
+        except (urllib.error.URLError, TimeoutError):
+            pass
+    if p.exists():
+        try:
+            return {k: list(v) for k, v in json.loads(p.read_text(encoding="utf-8")).items()}
+        except (json.JSONDecodeError, AttributeError):
+            return {}
+    return {}
 
 
 # --- EPSS ---------------------------------------------------------------------

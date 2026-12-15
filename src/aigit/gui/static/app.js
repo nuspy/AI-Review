@@ -527,6 +527,7 @@
             <span className=${"chip " + (i.status === "vulnerable" ? "block" : i.status === "clean" ? "ok" : "warn")}>${LIB_IT[i.status] || i.status}</span>
             ${i.status === "vulnerable" && html`<${Sev} label=${SEVN[Math.min(4, i.max_severity)]} />`}
             ${i.kev && html`<span className="chip block">sfruttata attivamente (KEV)</span>`}
+            ${i.vulns.some((v) => v.exploit && v.exploit.length) && html`<span className="chip warn">exploit pubblico (Exploit-DB)</span>`}
             ${i.versions > 1 && html`<span className="chip warn">stessa libreria in ${i.versions} versioni</span>`}</div>
           <div className="muted">${i.file} · verificata ${ago(i.checked_at)}${i.from_cache ? " (stato salvato)" : ""}</div>
           ${i.vulns.map((v) => html`<div key=${v.id} style=${{ overflowWrap: "anywhere" }}><code>${v.id}</code> ${v.summary}${v.fixed && v.fixed.length ? html` → <b>aggiorna a ${v.fixed.join(", ")}</b>` : ""}</div>`)}

@@ -344,7 +344,7 @@ def register(app: FastAPI, repo: Path, ctx, fail) -> None:
                  "direct": getattr(r.dep, "direct", None), "status": r.status, "from_cache": r.from_cache,
                  "checked_at": r.checked_at, "kev": r.kev, "max_severity": r.max_severity, "note": r.note,
                  "versions": len(versions[(r.dep.ecosystem, r.dep.name)]),
-                 "vulns": [{"id": v["id"], "severity": v.get("effective", v["severity"]), "kev": v.get("kev", False),
+                 "vulns": [{"id": v["id"], "severity": v.get("effective", v["severity"]), "kev": v.get("kev", False), "exploit": v.get("exploit", []),
                             "fixed": v.get("fixed", []), "summary": str(v.get("summary", ""))[:160]} for v in r.vulns]}
                 for r in res]
         order = {"vulnerable": 0, "error": 1, "unverified": 2, "clean": 3}

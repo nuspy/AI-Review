@@ -126,3 +126,51 @@ def test_inventory_parsers(tmp_path):
     assert ("crates.io", "serde", "1.0.0") in inv and not any(k[1] == "me" for k in inv)
     assert ("Maven", "com.fasterxml.jackson.core:jackson-databind", "2.15.0") in inv
     assert inv[("Maven", "org.springframework.boot:spring-boot-starter-web", "")].pinned is False
+
+
+# ---- Exploit-DB: un exploit pubblico alza la gravita' di un livello; la fonte e' spenta di default
+EDB_CSV = ("id,file,description,date_published,author,type,platform,port,date_added,date_updated,verified,codes,tags\n"
+           "44449,exploits/x/44449.py,Requests creds leak,2018-08-01,a,remote,python,,2018-08-01,2018-08-01,1,CVE-2018-18074;OSVDB-1,\n"
+           "50001,exploits/y/50001.txt,Altro,2020-01-01,b,local,linux,,2020-01-01,2020-01-01,0,CVE-2020-0001,\n"
+           "xx,exploits/z/bad.txt,riga rotta,,,,,,,,,CVE-2021-1,\n"
+           "50002,exploits/y/50002.txt,Senza CVE,2020-01-01,b,local,linux,,2020-01-01,2020-01-01,0,OSVDB-9,\n")
+
+
+def test_exploitdb_csv_is_parsed_into_a_cve_map():
+    m = sources.parse_exploitdb(EDB_CSV)
+    assert m == {"CVE-2018-18074": [44449], "CVE-2020-0001": [50001]}
+
+
+def test_exploitdb_is_off_by_default_and_raises_severity_when_on(store, osv, monkeypatch):
+    monkeypatch.setattr(sources, "exploitdb_map", lambda *a, **k: {"CVE-2018-18074": [44449]})
+    dep = [Dependency("PyPI", "requests", "2.19.0", "r.txt")]
+    off = checker.check_dependencies(store, dep, _cfg())
+    assert off[0].vulns[0]["exploit"] == [] and "exploitdb" not in cfgmod.load(__import__("pathlib").Path("."))["deps"]["sources"]
+    base = int(off[0].vulns[0]["effective"])
+    on = checker.check_dependencies(store, dep, _cfg(sources=["osv", "kev", "epss", "exploitdb"]))
+    f = checker.to_findings(on)[0]
+    assert on[0].vulns[0]["exploit"] == [44449] and int(on[0].vulns[0]["effective"]) == min(base + 1, 4)
+    assert f.extra["exploit"] == [44449] and "Exploit-DB 44449" in f.message
+
+
+def test_exploitdb_download_is_cached_and_offline_uses_only_the_cache(tmp_path, monkeypatch):
+    import io
+    calls = []
+
+    class R(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_open(req, timeout=0):
+        calls.append(req.full_url)
+        return R(EDB_CSV.encode())
+
+    monkeypatch.setattr(sources.urllib.request, "urlopen", fake_open)
+    assert sources.exploitdb_map(tmp_path / "c", offline=True) == {} and calls == []                  # offline: nessuna rete
+    assert sources.exploitdb_map(tmp_path / "c")["CVE-2018-18074"] == [44449] and len(calls) == 1
+    sources.exploitdb_map(tmp_path / "c")
+    assert len(calls) == 1                                                                           # in cache per una settimana
+    assert sources.exploitdb_map(tmp_path / "c", offline=True)["CVE-2020-0001"] == [50001]

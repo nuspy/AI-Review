@@ -33,11 +33,11 @@ class DepResult:
         return max((v["severity"] for v in self.vulns), default=0)
 
 
-def _adjust(sev: int, kev: bool, epss: float | None) -> int:
-    """Gravita' effettiva: sfruttata attivamente (KEV) = critica; EPSS alto alza di un livello."""
+def _adjust(sev: int, kev: bool, epss: float | None, exploit: bool = False) -> int:
+    """Gravita' effettiva: sfruttata attivamente (KEV) = critica; EPSS alto o un exploit pubblico (Exploit-DB) alzano di un livello."""
     if kev:
         return 4
-    if epss is not None and epss >= 0.5:
+    if (epss is not None and epss >= 0.5) or exploit:
         return min(sev + 1, 4)
     return sev
 
@@ -119,6 +119,7 @@ def check_dependencies(store, deps: list[Dependency], cfg: dict, recheck: bool =
                 "SELECT * FROM dep_check WHERE ecosystem=? AND name=? AND version=? AND source=?", (*k, SRC)).fetchone()
         store.db.commit()
     kev = sources.kev_set(cache_dir, offline=offline) if "kev" in use else set()
+    edb = sources.exploitdb_map(cache_dir, offline=offline) if "exploitdb" in use else {}
 
     out: list[DepResult] = []
     for d in deps:
@@ -133,7 +134,8 @@ def check_dependencies(store, deps: list[Dependency], cfg: dict, recheck: bool =
         vulns = _merge_aliases(json.loads(row["result"] or "[]"))
         for v in vulns:
             v["kev"] = any(a in kev for a in v["aliases"])
-            v["effective"] = _adjust(v["severity"], v["kev"], v.get("epss"))
+            v["exploit"] = sorted({e for a in v["aliases"] for e in edb.get(a.upper(), [])})
+            v["effective"] = _adjust(v["severity"], v["kev"], v.get("epss"), bool(v["exploit"]))
         fresh_now = d.key in stale and d.key not in errors
         out.append(DepResult(d, row["status"], row["checked_at"], from_cache=not fresh_now, vulns=vulns,
                              note=errors.get(d.key, "")))
@@ -148,13 +150,15 @@ def to_findings(results: list[DepResult], changed_files: set[str] | None = None)
         for v in r.vulns:
             fix = f" Risolta in: {', '.join(v['fixed'])}." if v["fixed"] else ""
             extra = f" [sfruttata attivamente: KEV]" if v.get("kev") else ""
+            if v.get("exploit"):
+                extra += f" [exploit pubblico: Exploit-DB {', '.join(str(e) for e in v['exploit'][:3])}]"
             f = Finding("deps", v["id"], "dependency", Severity(v.get("effective", v["severity"])),
                         f"{r.dep.name}@{r.dep.version} ({r.dep.ecosystem}): {v['summary']}.{fix}{extra}",
                         r.dep.file, 0, 0, evidence=json.dumps({"aliases": v["aliases"], "epss": v.get("epss"),
                                                               "cvss": v.get("cvss")}),
                         on_changed_line=changed_files is None or r.dep.file in changed_files,
                         extra={"ecosystem": r.dep.ecosystem, "name": r.dep.name, "version": r.dep.version,
-                               "fixed": v["fixed"], "kev": bool(v.get("kev")), "checked_at": r.checked_at})
+                               "fixed": v["fixed"], "kev": bool(v.get("kev")), "exploit": v.get("exploit", []), "checked_at": r.checked_at})
             f.fingerprint = hashlib.sha1(
                 f"deps|{r.dep.ecosystem}|{r.dep.name}|{r.dep.version}|{v['id']}".encode()).hexdigest()[:20]
             out.append(f)
