@@ -314,6 +314,84 @@ def register(app: FastAPI, repo: Path, ctx, fail) -> None:
             hooks.uninstall(repo, name)
         return hooks.status(repo)
 
+    # ------------------------------------------------------------------ provider LLM dalla pagina (il segreto entra, non esce mai)
+    _PID = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
+
+    def _registry(cfg, store):
+        try:
+            return LlmGateway(cfg, store).registry
+        except Exception as e:  # noqa: BLE001
+            fail(422, f"{type(e).__name__}: {e}")
+
+    @app.get("/api/llm/types")
+    def llm_types(c=Depends(ctx)):
+        from llmswitch.providers import TYPES
+        from ..llm.gateway import _is_local
+        return {"types": [{"type": k, "label": v.get("label", k), "local": _is_local({"type": k}, v), "auth": v.get("auth", ""),
+                           "base_url": v.get("base_url", ""), "key_env": v.get("key_env", ""), "note": str(v.get("note", ""))[:200]}
+                          for k, v in TYPES.items()]}
+
+    @app.post("/api/llm/providers")
+    def llm_add(body: dict = Body(...), c=Depends(ctx)):
+        """Aggiunge un provider al registro locale di aigit (fuori dal repository). La chiave si salva ma non si rimanda mai indietro."""
+        from llmswitch.providers import TYPES
+        cfg, store = c
+        typ = body.get("type")
+        if typ not in TYPES:
+            fail(422, "tipo di provider sconosciuto")
+        prov = {"type": typ, "model": str(body.get("model") or "")[:120]}
+        url = str(body.get("base_url") or "").strip()
+        if url:
+            if not re.match(r"^https?://[^\s]+$", url) or len(url) > 300:
+                fail(422, "l'indirizzo deve iniziare con http:// o https://")
+            prov["base_url"] = url
+        elif typ in ("openai_compat", "anthropic_compat") and not TYPES[typ].get("base_url"):
+            fail(422, "per questo tipo l'indirizzo e' obbligatorio")
+        key = body.get("api_key")
+        if key:
+            if not isinstance(key, str) or len(key) > 500 or any(ch.isspace() for ch in key):
+                fail(422, "chiave non valida")
+            prov["api_key"] = key
+        if body.get("id"):
+            if not isinstance(body["id"], str) or not _PID.match(body["id"]):
+                fail(422, "id non valido (lettere, numeri, . _ -)")
+            prov["id"] = body["id"]
+        roles = body.get("roles") or []
+        if not isinstance(roles, list) or any(r not in ROLES for r in roles):
+            fail(422, "ruoli sconosciuti")
+        reg = _registry(cfg, store)
+        try:
+            added = reg.add(prov)
+            for r in roles:
+                reg.assign(r, added["id"])
+        except Exception as e:  # noqa: BLE001
+            fail(422, f"{type(e).__name__}: {e}")
+        from ..llm.gateway import _is_local
+        return {"id": added.get("id"), "cloud": not _is_local(prov, TYPES[typ]),
+                "consent": bool(cfg["llm"].get("cloud_consent"))}
+
+    @app.delete("/api/llm/providers/{pid}")
+    def llm_remove(pid: str, c=Depends(ctx)):
+        cfg, store = c
+        reg = _registry(cfg, store)
+        if pid not in [p["id"] for p in reg.public()["providers"]]:
+            fail(404, "provider sconosciuto")
+        reg.remove(pid)
+        return {"removed": pid}
+
+    @app.post("/api/llm/test")
+    def llm_test(body: dict = Body(...), c=Depends(ctx)):
+        """Una chiamata minima («rispondi ok»): niente codice del progetto. Vale anche per i provider cloud solo se hai dato il consenso."""
+        cfg, store = c
+        role = body.get("role")
+        if role not in ROLES:
+            fail(422, "ruolo sconosciuto")
+        try:
+            r = LlmGateway(cfg, store).complete(role, "You answer with a single word.", "Reply with the single word: ok", use_cache=False, max_tokens=64)
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"[:400]}
+        return {"ok": True, "model": r.model, "provider": r.provider, "seconds": round(r.seconds, 1), "answer": str(r.text)[:80]}
+
     @app.post("/api/llm/assign")
     def llm_assign(body: dict = Body(...), c=Depends(ctx)):
         cfg, store = c

@@ -134,7 +134,7 @@ def setup_project(ctx: Ctx) -> None:
 
 
 
-def start_proxy(gui_port: int) -> tuple[HTTPServer, int]:
+def start_proxy(gui_port: int, pages: dict[str, str] | None = None) -> tuple[HTTPServer, int]:
     """Serve la pagina-cornice `/__frame` e inoltra tutto il resto alla GUI: cornice e GUI hanno la stessa origine, quindi si puo' misurare."""
     from urllib.parse import parse_qs, urlparse
 
@@ -144,6 +144,14 @@ def start_proxy(gui_port: int) -> tuple[HTTPServer, int]:
 
         def _do(self):
             u = urlparse(self.path)
+            if pages and u.path in pages:
+                data = pages[u.path].encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if u.path == "/__frame":
                 q = {k: v[0] for k, v in parse_qs(u.query).items()}
                 data = (WRAP % {"url": "/" + q.get("route", ""), "w": int(q["w"]), "h": int(q["h"])}).encode()

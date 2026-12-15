@@ -458,6 +458,35 @@
     </details>`;
   }
 
+  function AddProvider({ toast, reload }) {
+    const [open, setOpen] = useState(false);
+    const [types, setTypes] = useState(null);
+    const [f, setF] = useState({ type: "", model: "", base_url: "", api_key: "", id: "", roles: true });
+    const [busy, setBusy] = useState(false);
+    useEffect(() => { if (open && !types) api("GET", "/llm/types").then((d) => { setTypes(d.types); setF((o) => ({ ...o, type: o.type || "lmstudio" })); }).catch((e) => toast(e.message, true)); }, [open]);
+    const t = types && types.find((x) => x.type === f.type);
+    const loopback = (u) => /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/i.test(u || "");
+    const isLocal = !!t && (t.local || loopback(f.base_url || t.base_url));
+    const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+    const save = () => { setBusy(true); api("POST", "/llm/providers", { type: f.type, model: f.model, base_url: f.base_url, api_key: f.api_key, id: f.id, roles: f.roles ? ["triage", "review", "judge", "fix", "study"] : [] })
+      .then((r) => { toast(r.cloud && !r.consent ? "Aggiunto. È un provider nel cloud: non verrà usato finché non dai il consenso in «Controllo con il modello»." : "Provider aggiunto"); setF({ type: f.type, model: "", base_url: "", api_key: "", id: "", roles: true }); setOpen(false); reload(); })
+      .catch((e) => toast(e.message, true)).finally(() => setBusy(false)); };
+    return html`<details onToggle=${(e) => setOpen(e.target.open)} style=${{ marginTop: 8 }}><summary><b>Aggiungi un provider</b></summary>
+      ${open && !types && html`<p className="muted"><span className="spin"></span> Carico…</p>`}
+      ${open && types && html`<div>
+        <div className="row"><label htmlFor="pt" className="muted">Tipo</label><select id="pt" value=${f.type} onChange=${set("type")}>${types.map((x) => html`<option key=${x.type} value=${x.type}>${x.label}${x.local ? "" : " (cloud)"}</option>`)}</select></div>
+        ${t && t.note && html`<p className="muted" style=${{ margin: "4px 0" }}>${t.note}</p>`}
+        <div className="row"><label htmlFor="pm" className="muted">Modello</label><input id="pm" type="text" value=${f.model} onChange=${set("model")} placeholder="nome del modello" /></div>
+        <div className="row"><label htmlFor="pu" className="muted">Indirizzo</label><input id="pu" type="text" style=${{ minWidth: 0, flex: "1 1 220px" }} value=${f.base_url} onChange=${set("base_url")} placeholder=${t && t.base_url || "https://…/v1"} /></div>
+        ${t && t.auth !== "none" && t.auth !== "cli" && t.auth !== "oauth" && html`<div className="row"><label htmlFor="pk" className="muted">Chiave API</label><input id="pk" type="password" autoComplete="off" value=${f.api_key} onChange=${set("api_key")} placeholder=${t.key_env ? "oppure variabile " + t.key_env : ""} />
+          <span className="muted">Resta su questo PC, nel registro di aigit, fuori dal repository. Non viene mai mostrata di nuovo.</span></div>`}
+        <div className="row"><label htmlFor="pi" className="muted">Nome (facoltativo)</label><input id="pi" type="text" value=${f.id} onChange=${set("id")} /></div>
+        <label className="check"><input type="checkbox" checked=${f.roles} onChange=${(e) => setF({ ...f, roles: e.target.checked })} /> Usalo per tutti i ruoli</label>
+        ${t && !isLocal && t.auth !== "cli" && html`<p className="banner">Questo provider è nel cloud: il codice (senza segreti) uscirebbe dal PC. Resta inutilizzato finché non dai il consenso qui sopra.</p>`}
+        <div className="row"><button className="primary" disabled=${busy || !f.type} onClick=${save}>${busy ? html`<span className="spin"></span>` : "+"} Aggiungi</button></div></div>`}
+    </details>`;
+  }
+
   function SettingsPage({ toast }) {
     const [s, reload, setData] = useLoad(() => api("GET", "/settings"), []);
     const [busy, setBusy] = useState(false);
@@ -494,7 +523,11 @@
           <select aria-label=${"Provider per " + r.role} value=${d.assigned[r.role] || ""} disabled=${busy || !d.providers.length} onChange=${(e) => run(() => api("POST", "/llm/assign", { role: r.role, provider: e.target.value }), "Assegnato")}>
             <option value="">—</option>${d.providers.map((p) => html`<option key=${p.id} value=${p.id}>${p.id} · ${p.model || p.type}${p.local ? "" : " (cloud)"}</option>`)}</select>
           ${!r.ok && html`<span className="muted" style=${{ flexBasis: "100%", overflowWrap: "anywhere" }}>${r.detail}</span>`}</div>`)}
-        ${!d.providers.length && html`<p className="muted">Nessun provider nel registro: <code>aigit llm add …</code> da terminale.</p>`}</section>
+        ${!d.providers.length && html`<p className="muted">Nessun provider nel registro: aggiungine uno qui sotto.</p>`}
+        ${d.providers.map((p) => html`<div key=${p.id} className="row"><span className="grow"><code>${p.id}</code> ${p.model || p.type}${p.local ? "" : " (cloud)"}</span>
+          <button disabled=${busy} onClick=${() => run(() => api("POST", "/llm/test", { role: d.roles.find((r) => d.assigned[r.role] === p.id) ? d.roles.find((r) => d.assigned[r.role] === p.id).role : "review" }).then((x) => { if (!x.ok) throw new Error(x.error); return null; }), "Risponde")}>Prova</button>
+          <button className="danger" disabled=${busy} onClick=${() => run(() => api("DELETE", `/llm/providers/${encodeURIComponent(p.id)}`).then(() => null), "Provider tolto")}>Togli</button></div>`)}
+        <${AddProvider} toast=${toast} reload=${reload} /></section>
 
       <section className="card"><h2 style=${{ margin: "0 0 6px" }}>Hook git</h2>
         ${[["pre-push", "Blocca i push (consigliato)"], ["pre-commit", "Controllo veloce a ogni commit (facoltativo)"]].map(([n, label]) => html`<div key=${n} className="row">
