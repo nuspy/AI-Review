@@ -208,7 +208,7 @@ aigit tests list | show N | accept N | discard N
 
 ## The review document
 
-Every review writes a Markdown document: what was done, what was found, what changed, what was **not** changed and why (blocking, passable, pre-existing, false positive, accepted risk, deferred). It includes Mermaid diagrams: code dependencies with the severity written in each node (not colour alone), classes, libraries with KEV/EPSS flags, the flow of the review, and the neighbourhood of every blocking problem. `aigit export` renders the diagrams locally (bundled Mermaid and a headless Chrome/Edge) into Markdown with SVG images, a single-file HTML, a PDF, SARIF 2.1.0 (for IDEs and GitHub code scanning), JSON, or a zip of everything.
+Every review writes a Markdown document: what was done, what was found, what changed, what was **not** changed and why (blocking, passable, pre-existing, false positive, accepted risk, deferred). It includes Mermaid diagrams: code dependencies with the severity written in each node (not colour alone), classes and their inheritance (Python, Java, TypeScript/JavaScript, C#, Rust and Go; the import graph itself covers Python, JS/TS and Java), libraries with KEV/EPSS flags, the flow of the review, and the neighbourhood of every blocking problem. `aigit export` renders the diagrams locally (bundled Mermaid and a headless Chrome/Edge) into Markdown with SVG images, a single-file HTML, a PDF, SARIF 2.1.0 (for IDEs and GitHub code scanning), JSON, or a zip of everything.
 
 ## What is and is not there
 

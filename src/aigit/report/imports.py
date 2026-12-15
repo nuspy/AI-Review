@@ -264,3 +264,115 @@ def py_classes(repo: Path, rel: str) -> list[dict]:
             out.append({"name": node.name, "bases": bases, "methods": methods, "file": rel, "line": node.lineno,
                         "abstract": any("ABC" in b or "Protocol" in b for b in bases)})
     return out
+
+
+# --- classi di Java, TypeScript/JavaScript, C#, Rust e Go (tree-sitter) ----------------------
+def _names(node, src: bytes) -> list[str]:
+    """Nomi di tipo dentro una clausola extends/implements (senza gli argomenti generici)."""
+    out: list[str] = []
+
+    def walk(n) -> None:
+        if n.type in ("type_arguments", "type_parameters"):
+            return
+        if n.type in ("type_identifier", "identifier") and n.child_count == 0:
+            out.append(src[n.start_byte:n.end_byte].decode("utf-8", "replace"))
+            return
+        for c in n.children:
+            walk(c)
+    walk(node)
+    return out
+
+
+def _txt(node, src: bytes) -> str:
+    return src[node.start_byte:node.end_byte].decode("utf-8", "replace") if node is not None else ""
+
+
+def ts_classes(repo: Path, rel: str) -> list[dict]:
+    """[{name, bases, methods, file, line, abstract}] per Java, TS/JS, C#, Rust e Go. Vuoto se manca la grammatica."""
+    from ..llm.units import _parser
+    ext = Path(rel).suffix.lower()
+    if ext == ".py":
+        return []
+    parser = _parser(ext)
+    if parser is None:
+        return []
+    src = _read(repo, rel).encode("utf-8")
+    root = parser.parse(src).root_node
+    out: list[dict] = []
+
+    def add(name_node, bases, methods, node, abstract=False):
+        name = _txt(name_node, src).strip()
+        if name:
+            out.append({"name": re.sub(r"[^A-Za-z0-9_]", "_", name), "bases": [b for b in dict.fromkeys(bases) if b != name], "methods": methods,
+                        "file": rel, "line": node.start_point[0] + 1, "abstract": abstract})
+
+    def members(body, kinds):
+        names = []
+        for c in (body.children if body is not None else []):
+            if c.type in kinds:
+                n = c.child_by_field_name("name")
+                if n is not None:
+                    names.append(_txt(n, src))
+        return names
+
+    if ext in (".java", ".js", ".jsx", ".mjs", ".ts", ".tsx", ".cs"):
+        decls = {"class_declaration", "interface_declaration", "enum_declaration", "record_declaration", "abstract_class_declaration", "struct_declaration"}
+        heritage = {"superclass", "super_interfaces", "extends_interfaces", "class_heritage", "extends_type_clause", "base_list"}
+        stack = [root]
+        while stack:
+            n = stack.pop()
+            stack.extend(reversed(n.children))
+            if n.type not in decls:
+                continue
+            bases = [x for c in n.children if c.type in heritage for x in _names(c, src)]
+            body = next((c for c in n.children if c.type in ("class_body", "interface_body", "enum_body", "declaration_list")), None)
+            mods = " ".join(_txt(c, src) for c in n.children if c.type in ("modifiers", "modifier"))
+            add(n.child_by_field_name("name"), bases, members(body, {"method_declaration", "method_definition", "method_signature"}), n,
+                abstract=n.type in ("interface_declaration", "abstract_class_declaration") or "abstract" in mods)
+    elif ext == ".rs":
+        items: dict[str, dict] = {}
+        for n in root.children:
+            if n.type in ("struct_item", "enum_item", "trait_item"):
+                nm = _txt(n.child_by_field_name("name"), src)
+                body = next((c for c in n.children if c.type == "declaration_list"), None)
+                items[nm] = {"node": n, "bases": [], "methods": members(body, {"function_item", "function_signature_item"}), "abstract": n.type == "trait_item"}
+        for n in root.children:
+            if n.type == "impl_item":
+                ty, tr = n.child_by_field_name("type"), n.child_by_field_name("trait")
+                tname = _txt(ty, src).split("<")[0]
+                if tname in items:
+                    body = next((c for c in n.children if c.type == "declaration_list"), None)
+                    items[tname]["methods"] += [m for m in members(body, {"function_item"}) if m not in items[tname]["methods"]]
+                    if tr is not None:
+                        items[tname]["bases"].append(_txt(tr, src).split("<")[0].split("::")[-1])
+        for nm, v in items.items():
+            add(v["node"].child_by_field_name("name"), v["bases"], v["methods"], v["node"], v["abstract"])
+    elif ext == ".go":
+        methods_of: dict[str, list[str]] = {}
+        for n in root.children:
+            if n.type == "method_declaration":
+                recv = n.child_by_field_name("receiver")
+                tn = next(iter(_names(recv, src)[-1:]), "") if recv is not None else ""
+                nm = n.child_by_field_name("name")
+                if tn and nm is not None:
+                    methods_of.setdefault(tn, []).append(_txt(nm, src))
+        for n in root.children:
+            if n.type != "type_declaration":
+                continue
+            for spec in n.children:
+                if spec.type != "type_spec":
+                    continue
+                nm = spec.child_by_field_name("name")
+                ty = spec.child_by_field_name("type")
+                name = _txt(nm, src)
+                if ty is None:
+                    continue
+                if ty.type == "struct_type":
+                    fl = next((c for c in ty.children if c.type == "field_declaration_list"), None)
+                    emb = [x for f in (fl.children if fl else []) if f.type == "field_declaration" and not any(c.type == "field_identifier" for c in f.children)
+                           for x in _names(f, src)]
+                    add(nm, emb, methods_of.get(name, []), spec)
+                elif ty.type == "interface_type":
+                    add(nm, [], [_txt(c.child_by_field_name("name") or next((k for k in c.children if k.type == "field_identifier"), None), src)
+                                 for c in ty.children if c.type in ("method_elem", "method_spec")], spec, abstract=True)
+    return out

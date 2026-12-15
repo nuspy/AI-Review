@@ -298,7 +298,7 @@ def build(store, review_id: int, cfg: dict) -> str:
           f"la gravità: il colore da solo non basta.\n")
         w(_fence(code) or "_Nessun diagramma: " + note + "._\n")
         near = mermaid.neighborhood(changed, graph, rev, int(rcfg.get("depth", 1)))
-        classes = [c for f in sorted(near) if f.endswith(".py") for c in imports.py_classes(repo, f)]
+        classes = [c for f in sorted(near) for c in (imports.py_classes(repo, f) if f.endswith(".py") else imports.ts_classes(repo, f))]
         cd = mermaid.class_diagram(classes)
         if cd:
             w("### Classi e relazioni (file cambiati e loro vicini)\n")
