@@ -196,11 +196,16 @@ def create_app(repo: Path, token: str | None = None, host: str = "127.0.0.1", po
         files = body.get("files") or None
         if files is not None and not (isinstance(files, list) and all(isinstance(x, str) for x in files)):
             fail(422, "«files» deve essere una lista di percorsi")
+        want_branch = body.get("branch")
+        if want_branch is not None and not isinstance(want_branch, str):
+            fail(422, "«branch» deve essere un nome (o «auto»)")
+        bname = None
         try:
-            written = fixes.apply_fix(store, repo, fix_id, cfg, force=bool(body.get("force", False)), files=files)
+            bname = fixes.branch_name(store, fix_id, want_branch) if want_branch is not None else None
+            written = fixes.apply_fix(store, repo, fix_id, cfg, force=bool(body.get("force", False)), files=files, branch=bname)
         except ValueError as e:
             fail(409, str(e))
-        return {**_view(store, cfg, fix_id), "written": written}
+        return {**_view(store, cfg, fix_id), "written": written, "branch": bname}
 
     @app.post("/api/fixes/{fix_id}/discard")
     def fix_discard(fix_id: int, c=Depends(ctx)):

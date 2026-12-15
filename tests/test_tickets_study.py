@@ -214,3 +214,45 @@ def test_implementation_without_a_plan_or_files_is_refused_with_the_reason(env):
     study.run(store, None, cfg, repo, issue)                                          # senza modello: niente piano
     with pytest.raises(LlmUnavailable, match="piano"):
         implement.propose(store, LlmGateway(cfg, store, transport=ImplLlm()), cfg, repo, "PROJ-12")
+
+
+def test_implementation_can_be_applied_on_a_new_branch_named_after_the_ticket(env):
+    from aigit import fixes
+    from aigit.tickets import implement
+    repo, cfg, fake_path = env
+    store = Store(repo)
+    gw = LlmGateway(cfg, store, transport=ImplLlm())
+    issue = issue_cached(repo, fake_path, store)
+    study.run(store, gw, cfg, repo, issue)
+    p = implement.propose(store, gw, cfg, repo, "PROJ-12", verify=False)
+    before = subprocess.check_output(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=repo, text=True).strip()
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True)
+    name = fixes.branch_name(store, p.fix_id, "auto")
+    assert name == "PROJ-12-login-con-scadenza"
+    with pytest.raises(ValueError, match="non e' un nome di ramo valido"):
+        fixes.apply_fix(store, repo, p.fix_id, cfg, force=True, branch="no spazi~")
+    assert subprocess.check_output(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=repo, text=True).strip() == before and "token_ttl = 3600" in (repo / "app.py").read_text(encoding="utf-8")
+    fixes.apply_fix(store, repo, p.fix_id, cfg, force=True, branch=name)
+    assert subprocess.check_output(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=repo, text=True).strip() == name
+    assert "token_ttl = 7200" in (repo / "app.py").read_text(encoding="utf-8")
+    assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True) == head                       # nessun commit, ne' sul ramo nuovo
+    assert subprocess.run(["git", "show", f"{before}:app.py"], cwd=repo, capture_output=True, text=True).stdout.count("7200") == 0   # il ramo di prima e' intatto
+
+
+def test_branch_that_exists_is_refused_before_anything_is_written_and_plain_fixes_need_a_name(env):
+    from aigit import fixes
+    from aigit.tickets import implement
+    repo, cfg, fake_path = env
+    store = Store(repo)
+    gw = LlmGateway(cfg, store, transport=ImplLlm())
+    study.run(store, gw, cfg, repo, issue_cached(repo, fake_path, store))
+    p = implement.propose(store, gw, cfg, repo, "PROJ-12", verify=False)
+    subprocess.run(["git", "branch", "gia-esistente"], cwd=repo, check=True)
+    with pytest.raises(ValueError, match="esiste gia'"):
+        fixes.apply_fix(store, repo, p.fix_id, cfg, force=True, branch="gia-esistente")
+    assert "token_ttl = 3600" in (repo / "app.py").read_text(encoding="utf-8") and not (repo / "tests" / "test_login.py").exists()
+    store.db.execute("UPDATE fix SET fingerprint='abc' WHERE id=?", (p.fix_id,))
+    store.db.commit()
+    with pytest.raises(ValueError, match="indica il nome del ramo"):
+        fixes.branch_name(store, p.fix_id, "auto")
+    assert fixes.branch_name(store, p.fix_id, "mio-ramo") == "mio-ramo"

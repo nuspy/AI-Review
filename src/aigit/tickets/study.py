@@ -343,6 +343,17 @@ def run(store, gw: LlmGateway | None, cfg: dict, repo: Path, issue: Issue) -> di
     if crits["note"]:
         notes.append(crits["note"])
     cands = candidates(repo, issue, cfg.get("paths", {}).get("exclude"))
+    mine = [l for l in db.links_get(store, issue.key) if (repo / l["file"]).is_file()]
+    for l in reversed(mine):                      # i collegamenti fatti a mano vengono per primi e restano anche se il modello li scarta
+        where = f"{l['file']}" + (f" ({l['symbol']})" if l["symbol"] else "")
+        reason = f"collegato a mano{': ' + l['reason'] if l['reason'] else ''}"
+        old = next((c for c in cands if c["file"] == l["file"]), None)
+        if old:
+            old["reasons"] = [reason] + old["reasons"]
+            cands.remove(old)
+            cands.insert(0, old)
+        else:
+            cands.insert(0, {"file": l["file"], "score": 100.0, "reasons": [reason]})
     data: dict = {"created": time.time(), "model": "", "criteria": crits["items"], "understand": None, "plan": None,
                   "code": [{**c} for c in cands], "notes": notes, "terms": terms(issue)}
     if gw is not None:
@@ -361,6 +372,9 @@ def run(store, gw: LlmGateway | None, cfg: dict, repo: Path, issue: Issue) -> di
                 data["code"] = [{**by[p["file"]], **p} for p in picked]
             except LlmUnavailable as e:
                 notes.append(f"codice coinvolto non commentato dal modello ({e}): restano i candidati della ricerca")
+        for l in mine:
+            if not any(c["file"] == l["file"] for c in data["code"]):
+                data["code"].insert(0, {"file": l["file"], "score": 100.0, "reasons": ["collegato a mano"], "why": l["reason"] or "collegato a mano", "confidence": 1.0})
         if data["understand"] is not None:
             known = {c["file"] for c in data["code"]}
             summary = json.dumps({"criteria": crits["items"], "files": [{"file": c["file"], "why": c.get("why", "")} for c in data["code"]]}, ensure_ascii=False)

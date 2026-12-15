@@ -41,6 +41,10 @@ sys.path.insert(0, str(SRC))
 
 PY = sys.executable
 ENV_BASE = {**os.environ, "PYTHONPATH": str(SRC), "PYTHONIOENCODING": "utf-8"}
+GO_TEST = ('package calc\n\nimport "testing"\n\nfunc TestClamp(t *testing.T) {\n\tif got, err := Clamp(5, 0, 10); err != nil || got != 5 {\n\t\tt.Errorf("got %d, %v", got, err)\n\t}\n'
+           '\tif got, _ := Clamp(99, 0, 10); got != 10 {\n\t\tt.Errorf("got %d", got)\n\t}\n}\n')
+JS_TEST = ("const test = require('node:test');\nconst assert = require('node:assert/strict');\nconst { clamp } = require('../calc.js');\n\n"
+           "test('limiti', () => {\n  assert.equal(clamp(5, 0, 10), 5);\n  assert.equal(clamp(99, 0, 10), 10);\n});\n")
 GOOD_TEST = "from calc import clamp\n\n\ndef test_clamp():\n    assert clamp(5, 0, 10) == 5\n    assert clamp(-1, 0, 10) == 0\n    assert clamp(99, 0, 10) == 10\n"
 
 
@@ -92,6 +96,22 @@ def fake_llm(ctx: Ctx) -> None:
             system = body["messages"][0]["content"]
             if "ONE pytest test module for one Python unit" in system:
                 out = {"content": GOOD_TEST, "covers": ["limiti"]}
+            elif "Go test file for one Go function" in system:
+                out = {"content": GO_TEST, "covers": ["limiti"]}
+            elif "JavaScript test module for one exported" in system:
+                out = {"content": JS_TEST, "covers": ["limiti"]}
+            elif "checklist of ACCEPTANCE CRITERIA" in system:
+                out = {"criteria": [{"text": "clamp limita il valore", "source": "criteria_field"}]}
+            elif "BEFORE any code is written" in system:
+                out = {"summary": "Serve limitare i valori.", "ambiguities": [], "missing": ["l'intervallo esatto"], "assumptions": [], "risks": [],
+                       "questions": ["Quali sono i limiti minimo e massimo?", "Cosa succede se il minimo supera il massimo?"]}
+            elif "locate where in a codebase" in system:
+                out = {"files": [{"file": "calc.py", "why": "contiene clamp()", "confidence": 0.9}]}
+            elif "implementing ONE ticket" in system:
+                out = {"explanation": "Chiarisco la docstring di clamp.", "edits": [{"file": "calc.py", "old": "Limita x nell'intervallo lo..hi.", "new": "Limita x nell'intervallo chiuso lo..hi."}]}
+            elif "implementation plan" in system:
+                out = {"steps": [{"title": "Documentare clamp", "files": ["calc.py"], "detail": "aggiornare la docstring"}], "patterns": [], "impacts": [],
+                       "tests": [], "behavior": [], "risk": {"level": "low", "why": "una riga"}, "complexity": {"level": "low", "why": "una riga"}}
             else:
                 out = {"findings": []}
             data = json.dumps({"model": "fake-model", "choices": [{"message": {"content": json.dumps(out)}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1}}).encode()
@@ -310,6 +330,247 @@ def t_tests(ctx):
     st = git(ctx.proj, "status", "--short").stdout
     ok = a.returncode == 0 and ctx.local_head() == head and ver[0]["path"].split("/")[-1].replace("_aigit", "") and (ctx.proj / json.loads(a.stdout)["path"]).is_file() and "?? tests/" in st
     return ok, f"{[(p.get('symbol'), p['status']) for p in res['proposals']]}\naccept: {a.stdout.strip()}\ngit status: {st.strip()}"
+
+
+@case("Dopo il push: il finalizzatore aspetta il remoto e pianifica (non esegue)",
+      "Regola `tickets.on.merge_to.main` (transizione «Done»), commit «PROJ-1: ...», `git push` vero con l'hook: l'hook avvia `aigit finalize` staccato; poi `aigit ticket pushes` e `aigit ticket actions`.",
+      "Il push passa subito; entro pochi secondi il push risulta «reached» e c'e' un'azione pianificata «Done» (evento merge_to:main) che NON e' stata eseguita: il ticket resta com'era.")
+def t_finalize(ctx):
+    import yaml
+    cfgp = ctx.proj / ".aigit" / "config.yml"
+    cfg = yaml.safe_load(cfgp.read_text(encoding="utf-8"))
+    cfg["tickets"]["on"]["merge_to"] = {"main": {"transition": "Done", "only_if_criteria_satisfied": False}}
+    cfg["tickets"]["finalize"] = {"timeout_s": 60, "interval_s": 1}
+    cfgp.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    fake = ctx.out / "jira-finto.json"
+    before = json.loads(fake.read_text(encoding="utf-8"))["issues"][0]["status"]
+    (ctx.proj / "extra.txt").write_text("altro\n")
+    git(ctx.proj, "add", "-A")
+    git(ctx.proj, "commit", "-qm", "PROJ-1: un altro piccolo cambio")
+    t0 = time.time()
+    p = git(ctx.proj, "push", "origin", "main")
+    took = time.time() - t0
+    if p.returncode != 0:
+        return False, (p.stdout + p.stderr)[-1500:]
+    watch = []
+    for _ in range(40):
+        watch = json.loads(ctx.aigit("ticket", "pushes", "--json").stdout or "[]")
+        if watch and watch[0]["status"] != "waiting":
+            break
+        time.sleep(1)
+    merge = [a for a in json.loads(ctx.aigit("ticket", "actions", "--status", "planned", "--json").stdout or "[]") if a["event"] == "merge_to:main"]
+    after = json.loads(fake.read_text(encoding="utf-8"))["issues"][0]["status"]
+    log = (ctx.proj / ".aigit" / "finalize.log")
+    ok = (bool(watch) and watch[0]["status"] == "reached" and watch[0]["sha"] == ctx.local_head() and len(merge) == 1 and merge[0]["params"] == {"to": "Done"}
+          and after == before and ctx.remote_head() == ctx.local_head())
+    return ok, (f"push durato {took:.1f}s (l'hook non aspetta il finalizzatore)\npush seguiti: {[(w['sha'][:7], w['status']) for w in watch]}\n"
+                f"azioni merge_to:main pianificate: {[(a['kind'], a['params'], a['status']) for a in merge]}\nstato del ticket prima/dopo: {before} / {after}\n"
+                f"finalize.log: {log.read_text(encoding='utf-8')[-300:] if log.exists() else '(assente)'}")
+
+
+@case("Pre-studio con domande, bozze, posta e registro degli invii (SMTP finto)",
+      "`aigit ticket mail-connect` (server SMTP finto su socket), `ticket study PROJ-1`, `ticket ask --to`, `ticket send` senza e con `--approve`, `ticket drafts`.",
+      "Prima di approvare non arriva nessuna email; `send` senza `--approve` esce con errore; con `--approve` arriva UNA email con le domande, e la bozza passa a «sent». "
+      "Un secondo `send` non reinvia.")
+def t_comms(ctx):
+    sys.path.insert(0, str(ROOT / "tests"))
+    from fakesmtp import FakeSmtp
+    srv = FakeSmtp()
+    try:
+        ctx.env["ACC_SMTP_PW"] = "pw"
+        r = ctx.aigit("ticket", "mail-connect", "--host", "127.0.0.1", "--port", str(srv.port), "--security", "none", "--user", "bot", "--password-env", "ACC_SMTP_PW",
+                      "--from", "aigit@acc.test")
+        if r.returncode:
+            return False, r.stdout + r.stderr
+        mt = ctx.aigit("ticket", "mail-test")
+        no_msg = not srv.messages
+        st = ctx.aigit("ticket", "study", "PROJ-1", "--json")
+        if st.returncode:
+            return False, st.stdout + st.stderr
+        ask = ctx.aigit("ticket", "ask", "PROJ-1", "--to", "ada@acc.test", "--json")
+        drafts = json.loads(ctx.aigit("ticket", "drafts", "--json").stdout or "[]")
+        d = next((x for x in drafts if x["channel"] == "email"), None)
+        if ask.returncode or d is None:
+            return False, ask.stdout + ask.stderr + str(drafts)
+        nothing_yet = not srv.messages
+        refused = ctx.aigit("ticket", "send", str(d["id"]))
+        sent = ctx.aigit("ticket", "send", str(d["id"]), "--approve")
+        again = ctx.aigit("ticket", "send", str(d["id"]), "--approve")
+        final = next(x for x in json.loads(ctx.aigit("ticket", "drafts", "--json").stdout) if x["id"] == d["id"])
+        m = srv.messages[0] if srv.messages else {}
+        ok = (mt.returncode == 0 and no_msg and nothing_yet and refused.returncode == 1 and sent.returncode == 0 and len(srv.messages) == 1 and again.returncode == 1
+              and m.get("to") == ["ada@acc.test"] and "Quali sono i limiti" in m.get("body", "") and final["status"] == "sent")
+        return ok, (f"mail-test: {mt.stdout.strip()} (nessun messaggio: {no_msg})\nbozza #{d['id']} creata, posta ancora vuota: {nothing_yet}\n"
+                    f"send senza --approve: exit {refused.returncode} {refused.stdout.strip()[:120]}\nsend --approve: exit {sent.returncode} {sent.stdout.strip()}\n"
+                    f"secondo send: exit {again.returncode} {again.stdout.strip()[:120]}\nmessaggi ricevuti dal server: {len(srv.messages)}; a {m.get('to')}\n"
+                    f"{m.get('headers', '')[:300]}\n---\n{m.get('body', '')[:300]}\nstato finale: {final['status']}")
+    finally:
+        srv.close()
+
+
+@case("Collegamento ticket -> codice fatto a mano",
+      "`aigit ticket link PROJ-1 --file extra.txt --reason ...`, poi `aigit ticket study PROJ-1 --json`; poi un file fuori dal progetto.",
+      "Il file collegato compare per primo nel codice coinvolto del pre-studio con la dicitura «collegato a mano»; un file fuori dal progetto e' rifiutato.")
+def t_link(ctx):
+    r = ctx.aigit("ticket", "link", "PROJ-1", "--file", "extra.txt", "--reason", "lo so io che c'entra")
+    outside = ctx.aigit("ticket", "link", "PROJ-1", "--file", "../fuori.txt")
+    st = ctx.aigit("ticket", "study", "PROJ-1", "--json")
+    try:
+        data = json.loads(st.stdout)["data"]
+    except (ValueError, KeyError):
+        return False, st.stdout[-800:] + st.stderr[-800:]
+    first = data["code"][0] if data["code"] else {}
+    links = ctx.aigit("ticket", "links", "PROJ-1").stdout
+    ok = r.returncode == 0 and outside.returncode == 1 and first.get("file") == "extra.txt" and "collegato a mano" in " ".join(first.get("reasons", [])) and "extra.txt" in links
+    return ok, f"link: {r.stdout.strip()}\nfuori progetto: exit {outside.returncode} {outside.stdout.strip()}\nprimo file del pre-studio: {first}\n{links}"
+
+
+@case("Novita' sui ticket: sync e ricevitore dei webhook (solo lettura)",
+      "Un commento nuovo scritto sul Jira finto; `aigit ticket sync`; poi `aigit ticket webhook` come processo e tre POST: senza segreto, con segreto sbagliato, con segreto giusto.",
+      "`sync` e il webhook con segreto giusto registrano la novita' (`ticket events`); senza segreto o con segreto sbagliato: 401 e nessuna novita'; il ticket non viene modificato da aigit.")
+def t_events(ctx):
+    fake = ctx.out / "jira-finto.json"
+    data = json.loads(fake.read_text(encoding="utf-8"))
+    data["issues"][0]["comments"].append({"id": "900", "author": "ada", "created": "2026-12-15T10:00:00Z", "body": "Il minimo e' 0, il massimo 100."})
+    fake.write_text(json.dumps(data), encoding="utf-8")
+    ctx.aigit("ticket", "show", "PROJ-1", "--refresh")                      # la copia salvata e' aggiornata: la novita' si vede col prossimo comment
+    data["issues"][0]["comments"].append({"id": "901", "author": "bob", "created": "2026-12-15T11:00:00Z", "body": "Ok anche per i decimali."})
+    fake.write_text(json.dumps(data), encoding="utf-8")
+    sync = ctx.aigit("ticket", "sync", "--json")
+    news = json.loads(sync.stdout).get("news", {}) if sync.returncode == 0 else {}
+    sec = ctx.aigit("ticket", "webhook-secret", "acc")
+    secret = next((l.strip() for l in sec.stdout.splitlines() if l.startswith("  ")), "")
+    port = 8791
+    proc = subprocess.Popen([PY, "-m", "aigit.cli", "--repo", str(ctx.proj), "ticket", "webhook", "--port", str(port)], env={**ENV_BASE, **ctx.env},
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(40):
+            try:
+                urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/", method="GET"), timeout=1)
+            except urllib.error.HTTPError:
+                break
+            except OSError:
+                time.sleep(0.5)
+        data["issues"][0]["comments"].append({"id": "902", "author": "carl", "created": "2026-12-15T12:00:00Z", "body": "Arrivato dal webhook."})
+        fake.write_text(json.dumps(data), encoding="utf-8")
+        n_before = len(data["issues"][0]["comments"])
+
+        def post(headers):
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/hook/acc", data=json.dumps({"key": "PROJ-1"}).encode(), headers=headers, method="POST")
+            try:
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    return r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read() or b"{}")
+        c1, _ = post({})
+        c2, _ = post({"X-Aigit-Secret": "sbagliato"})
+        mid = json.loads(ctx.aigit("ticket", "events", "--all", "--json").stdout or "[]")
+        c3, body3 = post({"X-Aigit-Secret": secret})
+        ev = json.loads(ctx.aigit("ticket", "events", "--all", "--json").stdout or "[]")
+    finally:
+        proc.terminate()
+    after = json.loads(fake.read_text(encoding="utf-8"))["issues"][0]
+    ok = (sync.returncode == 0 and len(news.get("PROJ-1", [])) == 1 and (c1, c2) == (401, 401) and not any("webhook" in e["source"] for e in mid)
+          and c3 == 200 and any("Arrivato dal webhook" in e["detail"] for e in ev) and len(after["comments"]) == n_before and bool(secret))
+    return ok, f"sync: {news}\nPOST senza segreto: {c1}; con segreto sbagliato: {c2}; novita' arrivate dal webhook prima del segreto giusto: {[e['source'] for e in mid if 'webhook' in e['source']]}\n" \
+               f"POST con segreto giusto: {c3} {body3}\nnovita' registrate: {[(e['source'], e['detail'][:40]) for e in ev]}\ncommenti sul ticket (invariati da aigit): {len(after['comments'])}"
+
+
+@case("Azure DevOps e YouTrack: collegamento, prova, lettura (server finti su HTTP)",
+      "`aigit ticket connect --type azure|youtrack` contro server finti, `ticket test` e `ticket show`; il token passa da variabile d'ambiente.",
+      "Il token non compare in nessun file; la prova di connessione riconosce l'utente; il ticket e' letto con titolo, stato e criteri.")
+def t_providers(ctx):
+    sys.path.insert(0, str(ROOT / "tests"))
+    from fakeazure import FakeAzure
+    from fakeyoutrack import FakeYoutrack
+    az, yt = FakeAzure(), FakeYoutrack()
+    az.add(5, "Login con scadenza", "<div>Il login deve scadere.</div>", ac="<div>Il token scade dopo un'ora</div>")
+    yt.add("SHOP-2", "Bug carrello", "Totale sbagliato")
+    try:
+        ctx.env.update(ACC_AZ_PAT="pat-tok", ACC_YT_TOK="perm:tok")
+        a = ctx.aigit("ticket", "connect", "az", "--type", "azure", "--project", "Shop", "--url", az.url, "--token-env", "ACC_AZ_PAT")
+        y = ctx.aigit("ticket", "connect", "yt", "--type", "youtrack", "--url", yt.url, "--project", "SHOP", "--token-env", "ACC_YT_TOK")
+        ta, ty = ctx.aigit("ticket", "test", "az"), ctx.aigit("ticket", "test", "yt")
+        sa = ctx.aigit("ticket", "--connection", "az", "show", "AZ-5", "--json")
+        sy = ctx.aigit("ticket", "--connection", "yt", "show", "SHOP-2", "--json")
+        raw = Path(ctx.env["AIGIT_TICKETS_FILE"]).read_text(encoding="utf-8")
+        ia = json.loads(sa.stdout) if sa.returncode == 0 else {}
+        iy = json.loads(sy.stdout) if sy.returncode == 0 else {}
+        ok = (a.returncode == y.returncode == ta.returncode == ty.returncode == 0 and "pat-tok" not in raw and "perm:tok" not in raw and "aigit-bot" in ta.stdout
+              and ia.get("summary") == "Login con scadenza" and ia.get("criteria_text") == "Il token scade dopo un'ora" and iy.get("status") == "Open")
+        return ok, f"azure: {ta.stdout.strip()} -> {ia.get('key')} [{ia.get('status')}] criteri: {ia.get('criteria_text')}\nyoutrack: {ty.stdout.strip()} -> {iy.get('key')} [{iy.get('status')}]\ntoken nei file: {'SI' if 'pat-tok' in raw or 'perm:tok' in raw else 'no'}\n{sa.stdout[-200:] if sa.returncode else ''}{sy.stdout[-200:] if sy.returncode else ''}"
+    finally:
+        az.close()
+        yt.close()
+
+
+@case("Implementazione proposta su un ramo nuovo (senza commit)",
+      "`aigit ticket implement PROJ-1 --no-verify`, poi `aigit fix apply N --force --branch` (nome automatico CHIAVE-titolo).",
+      "Il ramo nuovo esiste ed e' quello corrente, il file e' cambiato, HEAD e' lo stesso commit di prima (nessun commit) e `main` non contiene la modifica.")
+def t_branch(ctx):
+    head = ctx.local_head()
+    im = ctx.aigit("ticket", "implement", "PROJ-1", "--no-verify", "--json")
+    try:
+        fid = json.loads(im.stdout)["fix_id"]
+    except (ValueError, KeyError):
+        return False, im.stdout[-1000:] + im.stderr[-600:]
+    ap = ctx.aigit("fix", "apply", str(fid), "--force", "--branch", "--json")
+    try:
+        res = json.loads(ap.stdout)
+    except ValueError:
+        return False, ap.stdout[-800:] + ap.stderr[-800:]
+    cur = git(ctx.proj, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    on_main = git(ctx.proj, "show", "main:calc.py").stdout
+    changed = "intervallo chiuso" in (ctx.proj / "calc.py").read_text(encoding="utf-8")
+    ok = (ap.returncode == 0 and res["branch"] == cur and cur.startswith("PROJ-1-") and changed and ctx.local_head() == head and "intervallo chiuso" not in on_main
+          and res["committed"] is False)
+    out = f"ramo corrente: {cur} (atteso PROJ-1-...)\nHEAD invariato: {ctx.local_head() == head}\nmodifica nel file: {changed}; su main: {'intervallo chiuso' in on_main}\n{ap.stdout.strip()}"
+    git(ctx.proj, "checkout", "-q", "--", ".")                        # ripulisce: il resto della prova riparte da main
+    git(ctx.proj, "switch", "-q", "main")
+    return ok, out
+
+
+@case("Test generati per Go e JavaScript: provati con mutazione",
+      "Due piccoli progetti (Go con go.mod, JavaScript CommonJS), `aigit tests generate --scope commit:HEAD --all-units --json` con il modello finto; `go test` e `node --test` veri.",
+      "Per entrambi lo stato e' «verified»: il test passa e fallisce quando il corpo della funzione e' svuotato; niente nel progetto finche' non si accetta.")
+def t_langs(ctx):
+    import yaml
+    if not (shutil.which("go") and shutil.which("node")):
+        return None, "servono go e node nel PATH: caso saltato"
+    out_lines, ok = [], True
+    base = yaml.safe_load((ctx.proj / ".aigit" / "config.yml").read_text(encoding="utf-8"))
+    for name, files_old, files_new, expect_ext in (
+            ("go", {"go.mod": "module example.com/calc\n\ngo 1.21\n", "calc/calc.go": "package calc\n\nfunc Clamp(x, lo, hi int) (int, error) {\n\treturn x, nil\n}\n"},
+             {"calc/calc.go": "package calc\n\nimport \"errors\"\n\nfunc Clamp(x, lo, hi int) (int, error) {\n\tif lo > hi {\n\t\treturn 0, errors.New(\"lo > hi\")\n\t}\n"
+              "\tif x < lo {\n\t\treturn lo, nil\n\t}\n\tif x > hi {\n\t\treturn hi, nil\n\t}\n\treturn x, nil\n}\n"}, "_test.go"),
+            ("js", {"package.json": '{"name":"c","version":"1.0.0"}', "calc.js": "function clamp(x, lo, hi) {\n  return x;\n}\nmodule.exports = { clamp };\n"},
+             {"calc.js": "function clamp(x, lo, hi) {\n  if (lo > hi) throw new RangeError('lo > hi');\n  return Math.max(lo, Math.min(x, hi));\n}\nmodule.exports = { clamp };\n"}, ".test.js")):
+        d = ctx.out / f"progetto-{name}"
+        d.mkdir()
+        git(d, "init", "-q", "-b", "main")
+        git(d, "config", "user.email", "acc@test")
+        git(d, "config", "user.name", "acceptance")
+        for n, txt in files_old.items():
+            (d / n).parent.mkdir(parents=True, exist_ok=True)
+            (d / n).write_text(txt)
+        git(d, "add", "-A")
+        git(d, "commit", "-qm", "base")
+        for n, txt in files_new.items():
+            (d / n).write_text(txt)
+        git(d, "commit", "-qam", "cambio")
+        (d / ".aigit").mkdir()
+        (d / ".aigit" / "config.yml").write_text(yaml.safe_dump({"deps": {"enabled": False}, "llm": base["llm"]}))
+        r = run([PY, "-m", "aigit.cli", "--repo", str(d), "tests", "generate", "--scope", "commit:HEAD", "--all-units", "--fresh", "--json"], env=ctx.env)
+        try:
+            res = json.loads(r.stdout)
+        except ValueError:
+            return False, r.stdout[-800:] + r.stderr[-800:]
+        p = res["proposals"][0] if res["proposals"] else {}
+        clean = not any(d.rglob("*_aigit*"))                       # nessun file di test scritto nel progetto
+        good = p.get("status") == "verified" and str(p.get("path", "")).endswith(expect_ext) and clean
+        ok = ok and good
+        out_lines.append(f"{name}: {p.get('status')} -> {p.get('path')} · {p.get('notes')} · progetto intatto: {clean}")
+    return ok, "\n".join(out_lines)
 
 
 @case("Pacchetto: wheel costruito e importato da solo",

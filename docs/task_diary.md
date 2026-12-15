@@ -1,23 +1,23 @@
 # Diario dei task — aigit-review
 
-Aggiornato il 14/12/2026.
+Aggiornato il 15/12/2026.
 
 ## In corso adesso
 - Niente di avviato. Tutto il piano è fatto tranne ciò che sta sotto, che dipende da cose che non ho (un modello vero, un Jira vero, strumenti da installare).
 
 ## In coda (senza GPU)
-- Invio di email da aigit (non fatto: Jira Cloud spesso nasconde gli indirizzi; oggi le domande vanno come commento approvato o come bozza `mailto:` che apre il tuo programma di posta).
-- Azure DevOps e YouTrack come sistemi di ticket (l'interfaccia dei provider è pronta).
-- Test generati: solo Python/pytest.
+- Test generati per TypeScript, Java, Rust e C# (servono i loro strumenti di build).
+- Sincronizzazione inversa: ticket chiuso -> problemi collegati segnati come corretti.
 
 ## In coda (con GPU o con servizi veri)
 - Prova con un modello locale vero via llmswitch (LM Studio): tarare soglie di confidenza e lunghezza dei prompt di lenti, criteri, pre-studio, implementazione proposta e test generati.
-- Prima connessione a un Jira vero (Cloud e Data Center), a un GitHub, a un GitLab e a un Linear veri: dettagli dei campi e dei flussi da confermare (Linear è il più incerto).
+- Prima connessione a un Jira vero (Cloud e Data Center), a un GitHub, a un GitLab, a un Linear, a un Azure DevOps e a un YouTrack veri, a un provider di posta vero e a una consegna di webhook vera: dettagli dei campi e dei flussi da confermare (Linear è il più incerto).
 
 ## Decisioni in attesa dell'utente
 - Un progetto Jira di prova e un modello acceso per chiudere le due voci qui sopra.
 
 ## Fatti
+- 15/12/2026: giro «fai le cose che mancano». Bozze di email e di commento dal pre-studio con registro degli invii (`aigit ticket ask|drafts|draft-edit|send`, GUI), posta tramite il tuo server SMTP (provato su un server SMTP vero in locale: nulla parte senza approvazione, una bozza modificata torna da approvare, mai due invii). Collegamento a mano ticket -> codice (`ticket link`, GUI). Novita' sui ticket (`ticket sync`, `events`) e ricevitore dei webhook separato dalla GUI con firma (`ticket webhook`, `webhook-secret`). Finalizzatore dopo il push: l'hook avvia `aigit finalize` staccato, che aspetta lo SHA sul remote e pianifica le azioni `merge_to` (mai eseguite da sole); un push che non arriva mette da parte il commento «passato». Applicare una correzione su un ramo nuovo (`fix apply --branch`, nome automatico CHIAVE-titolo; mai un commit). Azure DevOps e YouTrack come sistemi di ticket (server finti). Test generati anche per Go (`go test`) e JavaScript (`node --test`) con prova di mutazione. Provato dallo script di accettazione sul programma vero.
 - 15/12/2026: giro «fai quello che manca». Analizzatori provati con gli strumenti veri (staticcheck, gosec, PMD 7.30, Semgrep 1.189: stessi risultati, uscite registrate come fixture; corretto il segnaposto «requires login» di Semgrep). pipx provato in cartelle pulite: trovata e corretta la dipendenza `tomli` mancante su Python 3.10, con test che confronta import e pyproject. Eseguibile `aigit.exe` costruito (`tools/build_exe.py`) e provato: hook, push bloccato, GUI. Fonte Exploit-DB opzionale (provata sul CSV vero: 28.165 CVE). Provider LLM aggiunti/provati/tolti dalla GUI (chiave mai restituita). Diagrammi di classi per Java, TS/JS, C#, Rust e Go. GitLab e Linear come sistemi di ticket (stand-in; Linear solo sintassi GraphQL controllata). Implementazione proposta dal pre-studio (stessa macchina delle correzioni, mai commit). Copertura delle funzioni misurata nei test generati. Dedup advisory GHSA/PYSEC era già fatto.
 - 15/12/2026: prova di accettazione sul programma reale (`python tools/acceptance.py`): 8 casi (hook e push veri con remoto, falso positivo, JSON e SARIF, HTML con diagrammi, ticket, test generati, wheel, GUI fotografata e misurata a 1280/390/360 px) e pagina di revisione con note e «Pubblica». Ha trovato tre difetti che i test non vedevano, tutti corretti con test: richieste parallele alla GUI davano 500 una volta su due (connessione SQLite tra thread), `gate.block_from` non valeva per gli analizzatori, la pagina «Nuova» scorreva di lato su telefono. Il generatore di test non propone più il «livello modulo».
 - 15/12/2026: testo delle lenti modificabile dalla GUI (Impostazioni → «Testo della lente»): si salva in `.aigit/lenses/`, si controlla prima (intestazione, id invariato, testo non vuoto), «Ripristina la predefinita» toglie la versione del progetto. Id vincolati alle lenti esistenti (nessun percorso). 4 test nuovi; provato in Chrome. Aggiornata anche la scheda del profilo nuspy. Restano fuori: aggiungere provider LLM dalla GUI (si fa con `aigit llm add`), diagrammi di classi per linguaggi diversi da Python, fonte Exploit-DB.

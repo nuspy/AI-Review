@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse
 
 from ..llm import LlmGateway
 from ..llm.gateway import LlmUnavailable
-from ..tickets import actions, criteria as crit, db, stage as tstage, study
+from ..tickets import actions, criteria as crit, db, events, messages, stage as tstage, study
 from ..tickets.base import Issue, TicketError
 from ..tickets.connections import load_all, provider_for_project, public
 
@@ -138,6 +138,134 @@ def register(app: FastAPI, repo: Path, ctx, fail) -> None:
         if s is None or not Path(s["doc_path"]).is_file():
             fail(404, "pre-studio non ancora fatto")
         return study.to_html(Path(s["doc_path"]).read_text(encoding="utf-8"), f"Pre-studio {key}", cfg)
+
+    # ------------------------------------------------------------------ comunicazioni, collegamenti, novita'
+    def _comms_view(store, key: str) -> dict:
+        c = db.cache_get(store, key)
+        issue = Issue.from_dict(c["data"]) if c else Issue(key, "")
+        try:
+            mail = messages.mail_public(messages.mail_load())
+        except TicketError:
+            mail = {}
+        return {"key": key, "drafts": messages.listing(store, key=key), "log": messages.log(store, key), "links": db.links_get(store, key),
+                "events": events.pending(store, key), "stale": events.stale_study(store, key),
+                "mail": {"configured": bool(mail), "from": mail.get("from_addr", ""), "host": mail.get("host", "")},
+                "recipients": messages.known_recipients(issue)}
+
+    @app.get("/api/tickets/{key}/comms")
+    def comms_get(key: str, c=Depends(ctx)):
+        return _comms_view(c[1], key)
+
+    @app.post("/api/tickets/{key}/drafts")
+    def draft_create(key: str, body: dict = Body(...), c=Depends(ctx)):
+        """Crea una BOZZA (non invia nulla): dalle domande del pre-studio (`from_study`) o col testo dato."""
+        cfg, store = c
+        channel = body.get("channel")
+        try:
+            if body.get("from_study"):
+                saved = study.get_saved(store, key)
+                qs = ((saved or {}).get("data", {}).get("understand") or {}).get("questions", [])
+                if not qs:
+                    fail(422, f"{key}: il pre-studio non ha domande")
+                issue = _issue(store, key)
+                subject, text = messages.questions_text(issue, qs)
+                to = ", ".join(messages.known_recipients(issue)) if channel == "email" else ""
+                messages.create(store, key, channel, subject, text, to)
+            else:
+                if not all(isinstance(body.get(k, ""), str) for k in ("subject", "body", "to")):
+                    fail(422, "«subject», «body» e «to» devono essere testo")
+                messages.create(store, key, channel, body.get("subject", ""), body.get("body", ""), body.get("to", ""))
+        except ValueError as e:
+            fail(422, str(e))
+        return _comms_view(store, key)
+
+    @app.put("/api/tickets/drafts/{draft_id}")
+    def draft_edit(draft_id: int, body: dict = Body(...), c=Depends(ctx)):
+        cfg, store = c
+        row = next((d for d in messages.listing(store) if d["id"] == draft_id), None)
+        if row is None:
+            fail(404, "bozza inesistente")
+        if not all(body.get(k) is None or isinstance(body.get(k), str) for k in ("to", "subject", "body")):
+            fail(422, "«to», «subject» e «body» devono essere testo")
+        try:
+            messages.update(store, draft_id, to=body.get("to"), subject=body.get("subject"), body=body.get("body"))
+        except ValueError as e:
+            fail(409, str(e))
+        return _comms_view(store, row["key"])
+
+    @app.post("/api/tickets/drafts/{draft_id}/discard")
+    def draft_discard(draft_id: int, c=Depends(ctx)):
+        cfg, store = c
+        row = next((d for d in messages.listing(store) if d["id"] == draft_id), None)
+        if row is None:
+            fail(404, "bozza inesistente")
+        try:
+            messages.approve(store, draft_id, False)
+        except ValueError as e:
+            fail(409, str(e))
+        return _comms_view(store, row["key"])
+
+    @app.post("/api/tickets/drafts/{draft_id}/send")
+    def draft_send(draft_id: int, body: dict = Body(default={}), c=Depends(ctx)):
+        """Invia UNA bozza. `approve: true` e' il «Si', invia» dell'utente su QUESTA bozza, riletta com'e' ora; senza, parte solo se era gia' approvata."""
+        cfg, store = c
+        row = next((d for d in messages.listing(store) if d["id"] == draft_id), None)
+        if row is None:
+            fail(404, "bozza inesistente")
+        if body.get("approve") is True:
+            if body.get("expect_body") != row["body"] or body.get("expect_to", "") != row["to_addr"]:
+                fail(409, "la bozza e' cambiata dopo che l'hai letta: ricaricala e rileggila prima di inviare")
+            try:
+                messages.approve(store, draft_id, True)
+            except ValueError as e:
+                fail(422, str(e))
+        elif row["status"] not in (messages.APPROVED, messages.FAILED):
+            fail(409, "la bozza non e' approvata")
+        provider = _provider(cfg) if row["channel"] == "comment" else None
+        if row["channel"] == "comment" and provider is None:
+            fail(422, "nessun collegamento ai ticket: imposta tickets.connection in .aigit/config.yml")
+        res = messages.send(store, draft_id, provider)
+        return {**_comms_view(store, row["key"]), "result": res}
+
+    @app.post("/api/tickets/{key}/links")
+    def link_add(key: str, body: dict = Body(...), c=Depends(ctx)):
+        cfg, store = c
+        f, sym, why = body.get("file"), body.get("symbol", ""), body.get("reason", "")
+        if not (isinstance(f, str) and isinstance(sym, str) and isinstance(why, str)) or not f.strip():
+            fail(422, "«file» obbligatorio; «symbol» e «reason» sono testo")
+        rel = f.strip().replace("\\", "/")
+        while rel.startswith("./"):
+            rel = rel[2:]
+        full = (repo / rel).resolve()
+        if repo.resolve() not in full.parents or not full.is_file():
+            fail(422, f"{f}: non e' un file del progetto")
+        db.link_put(store, key, rel, sym.strip(), why.strip()[:300])
+        return _comms_view(store, key)
+
+    @app.delete("/api/tickets/{key}/links")
+    def link_del(key: str, file: str, symbol: str = "", c=Depends(ctx)):
+        cfg, store = c
+        if not db.link_del(store, key, file, symbol):
+            fail(404, "collegamento inesistente")
+        return _comms_view(store, key)
+
+    @app.post("/api/tickets/sync")
+    def sync(body: dict = Body(default={}), c=Depends(ctx)):
+        """Rilegge i ticket salvati (solo lettura) e registra le novita'."""
+        cfg, store = c
+        provider = _provider(cfg)
+        if provider is None:
+            fail(422, "nessun collegamento ai ticket: imposta tickets.connection in .aigit/config.yml")
+        keys = body.get("keys")
+        if keys is not None and not (isinstance(keys, list) and all(isinstance(k, str) for k in keys)):
+            fail(422, "«keys» deve essere una lista di chiavi")
+        return events.sync(store, provider, keys)
+
+    @app.post("/api/tickets/{key}/events/seen")
+    def events_seen(key: str, c=Depends(ctx)):
+        cfg, store = c
+        events.mark_seen(store, key)
+        return _comms_view(store, key)
 
     @app.post("/api/tickets/actions/decide")
     def decide(body: dict = Body(...), c=Depends(ctx)):

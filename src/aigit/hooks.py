@@ -57,5 +57,25 @@ def status(repo: Path) -> dict[str, bool]:
             for n in ("pre-push", "pre-commit")}
 
 
+def spawn_finalizer(repo: Path, remote: str, sha: str, ref: str, keys: list[str]) -> bool:
+    """Avvia `aigit finalize` staccato dal push: aspetta che il remote raggiunga lo SHA. Mai solleva: un difetto qui non tocca il push."""
+    import subprocess
+    from .runtime import self_command
+    try:
+        log = repo / ".aigit" / "finalize.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        cmd = [*self_command(), "--repo", str(repo), "finalize", "--remote", remote, "--sha", sha, "--ref", ref, "--keys", ",".join(keys)]
+        kw: dict = {"cwd": repo, "stdin": subprocess.DEVNULL, "close_fds": True}
+        if sys.platform == "win32":
+            kw["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000      # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+        else:
+            kw["start_new_session"] = True
+        with open(log, "ab") as out:
+            subprocess.Popen(cmd, stdout=out, stderr=out, **kw)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def skipped() -> bool:
     return os.environ.get("AIGIT_SKIP") == "1"

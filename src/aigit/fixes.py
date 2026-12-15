@@ -494,8 +494,45 @@ def reverify(store, gw, repo: Path, fix_id: int, cfg: dict) -> str:
 
 
 # ---------------------------------------------------------------------------- applicazione (approvazione umana)
-def apply_fix(store, repo: Path, fix_id: int, cfg: dict, *, force: bool = False, files: list[str] | None = None) -> list[str]:
+def branch_name(store, fix_id: int, requested: str = "") -> str:
+    """Il nome del ramo su cui applicare. `requested` vuoto o «auto»: per l'implementazione di un ticket e' `CHIAVE-titolo`; altrimenti serve un nome."""
+    import re
+    name = (requested or "").strip()
+    if name and name != "auto":
+        return name
+    row = store.get_fix(fix_id)
+    fp = (row["fingerprint"] if row else "") or ""
+    if not fp.startswith("ticket-implement:"):
+        raise ValueError("per questa correzione indica il nome del ramo (--branch NOME): il nome automatico c'e' solo per le implementazioni dei ticket")
+    key = fp.split(":", 1)[1]
+    from .tickets import db as tdb
+    cached = tdb.cache_get(store, key)
+    title = (cached or {}).get("data", {}).get("summary", "")
+    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40].strip("-")
+    return f"{key}-{slug}" if slug else key
+
+
+def switch_to_new_branch(repo: Path, name: str) -> str:
+    """Crea il ramo e ci passa (`git switch -c`), portando con se' le modifiche non committate. Non committa nulla.
+    ValueError se il nome non e' valido o il ramo esiste gia' (e non e' quello corrente)."""
+    from . import gitutil
+    r = subprocess.run(["git", "check-ref-format", "--branch", name], cwd=repo, capture_output=True, text=True)
+    if r.returncode != 0 or name.startswith("-"):
+        raise ValueError(f"«{name}» non e' un nome di ramo valido")
+    if gitutil.current_branch(repo) == name:
+        return name
+    exists = subprocess.run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{name}"], cwd=repo).returncode == 0
+    if exists:
+        raise ValueError(f"il ramo «{name}» esiste gia': scegli un altro nome oppure passaci tu prima (git switch {name})")
+    r = subprocess.run(["git", "switch", "-c", name], cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode != 0:
+        raise ValueError(f"non riesco a creare il ramo «{name}»: {(r.stderr or r.stdout).strip()[:300]}")
+    return name
+
+
+def apply_fix(store, repo: Path, fix_id: int, cfg: dict, *, force: bool = False, files: list[str] | None = None, branch: str | None = None) -> list[str]:
     """Scrive la correzione nel progetto (tutta, o solo i `files` indicati). Non fa git add ne' commit.
+    Con `branch` crea quel ramo e ci passa PRIMA di scrivere (dopo aver controllato che la correzione sia applicabile).
     ValueError se non e' applicabile: file cambiati dopo la proposta, o verifica fallita/mancante senza `force`."""
     row = store.get_fix(fix_id)
     if row is None:
@@ -520,6 +557,8 @@ def apply_fix(store, repo: Path, fix_id: int, cfg: dict, *, force: bool = False,
         if hashes[rel] is not None and (not exists or _read(repo, rel)[2] != hashes[rel]):
             raise ValueError(f"«{rel}» e' cambiato dopo la proposta: rigenera la correzione (aigit fix propose ...)")
     new, _, crlf = materialize(repo, row, cfg)
+    if branch:
+        switch_to_new_branch(repo, branch)
     for rel in wanted:
         _write(repo / rel, new[rel], crlf.get(rel, False))
     done |= set(wanted)

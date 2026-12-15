@@ -93,13 +93,16 @@ DEFAULTS: dict[str, Any] = {
         "on": {                        # cosa PROPORRE dopo la review (parte solo se approvato): comment, transition, labels
             "push_passed": {"comment": False, "transition": "", "labels": []},
             "push_blocked": {"comment": False, "transition": "", "labels": []},
+            "merge_to": {},            # per ramo, es. {"main": {"transition": "Done", "comment": True, "only_if_criteria_satisfied": True}}: pianificato quando il push ARRIVA su quel ramo
         },
+        "finalize": {"enabled": True, "timeout_s": 300, "interval_s": 5},   # dopo un push riuscito aspetta il remote e solo allora pianifica (processo staccato)
         "create_for_deferred": {"project": "", "issue_type": "Task"},   # propone un ticket per ogni problema rinviato
     },
     "testgen": {                       # test proposti dal modello (pytest): mai nel progetto senza il tuo accetta
         "max_units": 5,                # funzioni per volta
         "timeout": 120,                # secondi per l'esecuzione di un test generato
         "tests_dir": "tests",
+        "languages": ["python", "go", "javascript"],   # linguaggi in cui si generano test (servono go / node installati per provarli)
     },
     "report": {"enabled": True, "auto_export": [], "browser": "", "dir": ".aigit/reports", "max_nodes": 30, "depth": 1, "snippet_lines": 3},
     "paths": {"exclude": [".git", ".venv", "venv", "node_modules", "target", "build", "dist", "__pycache__", ".aigit"]},

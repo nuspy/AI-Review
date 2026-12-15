@@ -1,14 +1,14 @@
-"""Generazione di test (pytest) per le funzioni cambiate e per i criteri di un ticket. Fase 7.
+"""Generazione di test per le funzioni cambiate e per i criteri di un ticket. Fase 7.
 
+Linguaggi: Python (pytest), Go (`go test`) e JavaScript (`node --test`, senza librerie); per gli altri non genera nulla e lo dice.
 Un test generato e' una PROPOSTA: non entra nel progetto finche' l'utente non lo accetta (`aigit tests accept`), e aigit non fa mai
 commit. Prima di mostrarlo lo si prova in una copia temporanea del progetto:
   - controllo statico: sintassi, almeno un'asserzione, niente rete, processi, cancellazioni o eval (NON e' un sandbox: e' un filtro);
-  - esecuzione con pytest nella copia (timeout); un errore di import/sintassi si ripara una volta mostrando l'errore al modello;
+  - esecuzione nella copia (timeout); un errore di import/compilazione/sintassi si ripara una volta mostrando l'errore al modello;
   - prova di mutazione (solo funzioni): con il corpo della funzione svuotato il test DEVE fallire. Se passa lo stesso non prova nulla.
-Stati: verified (passa e fallisce sulla funzione svuotata) | passed (passa, funzionale: nessuna mutazione possibile) | weak (passa anche con la
+Stati: verified (passa e fallisce sulla funzione svuotata) | passed (passa, funzionale: nessuna mutazione possibile o non conclusiva) | weak (passa anche con la
 funzione svuotata) | failing (fallisce sul codice attuale: puo' essere un difetto vero o un test sbagliato, lo decide una persona) |
 error | unsafe (rifiutato, mai eseguito) | skipped (il modello dice che non e' testabile) | unverified (non si e' potuto eseguire).
-Solo Python/pytest per ora: per gli altri linguaggi non genera nulla e lo dice.
 """
 from __future__ import annotations
 
@@ -20,9 +20,12 @@ import re
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 from . import fixes, gitutil
+from . import testlangs as tl
 from .llm import LlmGateway
 from .llm.gateway import LlmUnavailable
 from .llm.redact import is_sensitive_file, redact
@@ -64,7 +67,9 @@ _BANNED_CALLS = {"eval", "exec", "compile", "__import__", "system", "popen", "re
 # --- scelta dei bersagli ------------------------------------------------------------
 def _is_test_file(rel: str) -> bool:
     p = Path(rel)
-    return bool({"tests", "test", "__tests__"} & set(p.parts)) or p.name.startswith("test_") or p.name.endswith("_test.py") or p.name == "conftest.py"
+    n = p.name
+    return (bool({"tests", "test", "__tests__"} & set(p.parts)) or n.startswith("test_") or n.endswith("_test.py") or n == "conftest.py"
+            or n.endswith("_test.go") or bool(re.search(r"\.(test|spec)\.(js|mjs|cjs|jsx|ts|tsx)$", n)))
 
 
 def module_of(rel: str) -> str:
@@ -81,25 +86,178 @@ def _referenced_by_tests(repo: Path, symbol: str) -> bool:
     return any(_is_test_file(f) for f in out.split())
 
 
+# --- i linguaggi --------------------------------------------------------------------
+@dataclass
+class Lang:
+    name: str
+    exts: tuple[str, ...]
+    kinds: tuple[str, ...]                 # tipi di nodo tree-sitter che sono «unita'» da provare
+    system_unit: str
+    system_scenario: str
+    unsafe: Callable[[str], list[str]]
+    run: Callable[[Path, str, int], tuple[bool | None, str]]
+    infra: Callable[[str], bool]
+    stub: Callable[[str, str, int], str | None]
+    coverage: Callable[[Path, str, str, int, int, int], str]
+    inconclusive: Callable[[str], bool]
+    dest: Callable[[Path, dict, str, str], str]            # (repo, cfg, nome, file sorgente) -> percorso del test
+    sample: Callable[[Path], str]
+    unit_block: Callable[[Path, Unit, str, str], str]      # (repo, unita', percorso del test, esempio di stile) -> blocco <unit>
+    modules_hint: Callable[[Path, str, str], str]          # (repo, percorso del test, file sorgente) -> come importarlo
+    available: Callable[[], str | None]                    # perche' non si puo' provare (None = si puo')
+    pickable: Callable[[Path, Unit], bool]                 # l'unita' si puo' testare da fuori?
+    ext_note: str = ""
+
+
+def _style_sample_for(repo: Path, test_ok: Callable[[str], bool]) -> str:
+    for f in gitutil.tracked_files(repo):
+        if _is_test_file(f) and test_ok(f) and not f.endswith("conftest.py") and (repo / f).is_file():
+            try:
+                return redact("\n".join((repo / f).read_text(encoding="utf-8", errors="replace").splitlines()[:40]))[0]
+            except OSError:
+                continue
+    return "(il progetto non ha ancora test)"
+
+
+def _free_name(repo: Path, make: Callable[[int], str]) -> str:
+    n = 1
+    rel = make(n)
+    while (repo / rel).exists():
+        n += 1
+        rel = make(n)
+    return rel
+
+
+def _safe(stem: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_]", "_", stem)
+
+
+def _py_available() -> str | None:
+    from .runtime import frozen
+    if not frozen() and not importlib.util.find_spec("pytest"):
+        return "pytest non e' installato in questo ambiente"
+    return None
+
+
+def _py_unit_block(repo: Path, u: Unit, rel: str, sample: str) -> str:
+    return (f"<unit>\nfile: {u.file}\nimport_as: from {module_of(u.file)} import {u.symbol.split('.')[0]}\n"
+            f"imports of the file:\n{redact(chr(10).join(u.header))[0]}\n\ncode:\n{redact(chr(10).join(u.lines))[0]}\n</unit>\n\n<sample>\n{sample}\n</sample>")
+
+
+def _go_dest(repo: Path, cfg: dict, stem: str, src: str) -> str:
+    d = Path(src).parent.as_posix()
+    pre = "" if d in ("", ".") else d + "/"
+    return _free_name(repo, lambda n: f"{pre}{_safe(stem)}_aigit{'' if n == 1 else n}_test.go")
+
+
+def _go_unit_block(repo: Path, u: Unit, rel: str, sample: str) -> str:
+    text = (repo / u.file).read_text(encoding="utf-8", errors="replace")
+    return (f"<unit>\nfile: {u.file}\npackage: {tl.go_package(text)}\nimports of the file:\n{redact(chr(10).join(u.header or text.splitlines()[:30]))[0]}\n\n"
+            f"code:\n{redact(chr(10).join(u.lines))[0]}\n</unit>\n\n<sample>\n{sample}\n</sample>")
+
+
+def _go_hint(repo: Path, rel: str, src: str) -> str:
+    return f"{src} (package {tl.go_package((repo / src).read_text(encoding='utf-8', errors='replace'))}, same package: call the functions directly)"
+
+
+def _js_dest(repo: Path, cfg: dict, stem: str, src: str) -> str:
+    d = cfg.get("testgen", {}).get("tests_dir", "tests")
+    ext = tl.js_test_ext(repo, tl.js_style(repo, src))
+    return _free_name(repo, lambda n: f"{d}/{_safe(stem)}_aigit{'' if n == 1 else n}.test{ext}")
+
+
+def _rel_import(rel_test: str, src: str) -> str:
+    return Path(os.path.relpath(src, Path(rel_test).parent.as_posix() or ".")).as_posix()
+
+
+def _js_unit_block(repo: Path, u: Unit, rel: str, sample: str) -> str:
+    style = tl.js_style(repo, u.file)
+    imp = tl.js_import_line(style, _rel_import(rel, u.file), u.symbol.split(".")[0])
+    return (f"<unit>\nfile: {u.file}\nmodule_style: {'ES modules (import/export)' if style == 'esm' else 'CommonJS (require/module.exports)'}\nimport_as: {imp}\n\n"
+            f"code:\n{redact(chr(10).join(u.lines))[0]}\n</unit>\n\n<sample>\n{sample}\n</sample>")
+
+
+def _js_hint(repo: Path, rel: str, src: str) -> str:
+    style = tl.js_style(repo, src)
+    return f"{tl.js_import_line(style, _rel_import(rel, src), None)}   // {'ES modules' if style == 'esm' else 'CommonJS'}"
+
+
+def _js_pickable(repo: Path, u: Unit) -> bool:
+    return u.kind == "function_declaration" and tl.js_exported((repo / u.file).read_text(encoding="utf-8", errors="replace"), u.symbol.split(".")[0])
+
+
+_LANGS: dict[str, Lang] | None = None
+
+
+def langs() -> dict[str, Lang]:
+    global _LANGS
+    if _LANGS is None:
+        _LANGS = {
+            "python": Lang("python", (".py",), ("function_definition", "class_definition"), SYSTEM_UNIT, SYSTEM_SCENARIO, unsafe_reasons, _pytest, _is_infra_error,
+                           _stub_function_any, _coverage, lambda out: False, lambda repo, cfg, stem, src: _dest(repo, cfg, stem),
+                           lambda repo: _style_sample_for(repo, lambda f: f.endswith(".py")), _py_unit_block, lambda repo, rel, src: module_of(src),
+                           _py_available, lambda repo, u: True),
+            "go": Lang("go", (".go",), ("function_declaration",), tl.GO_UNIT, tl.GO_SCENARIO, tl.go_unsafe, tl.go_run, tl.go_infra,
+                       lambda text, symbol, line: tl.go_stub(text, symbol, line), tl.go_coverage, tl.go_inconclusive, _go_dest,
+                       lambda repo: _style_sample_for(repo, lambda f: f.endswith("_test.go")), _go_unit_block, _go_hint,
+                       lambda: tl.tool_missing("go") and "go non e' nel PATH", lambda repo, u: u.kind == "function_declaration" and u.symbol != "main" and u.symbol != "init"),
+            "javascript": Lang("javascript", tl.JS_EXTS, ("function_declaration",), tl.JS_UNIT, tl.JS_SCENARIO, tl.js_unsafe, tl.js_run, tl.js_infra,
+                               lambda text, symbol, line: tl.js_stub(text, symbol, line), lambda *a: "", lambda out: False, _js_dest,
+                               lambda repo: _style_sample_for(repo, lambda f: bool(re.search(r"\.(test|spec)\.(js|mjs|cjs)$", f))), _js_unit_block, _js_hint,
+                               lambda: tl.tool_missing("node") and "node non e' nel PATH", _js_pickable),
+        }
+    return _LANGS
+
+
+def lang_of(rel: str) -> Lang | None:
+    ext = Path(rel).suffix.lower()
+    return next((L for L in langs().values() if ext in L.exts), None)
+
+
 def pick_units(repo: Path, scope, cfg: dict, *, include_tested: bool = False) -> tuple[list[Unit], list[str]]:
-    """(unita' da provare, note). Solo Python, solo file non di test, di default solo cio' che nessun test nomina."""
+    """(unita' da provare, note). Solo i linguaggi abilitati (testgen.languages) e provabili qui, solo file non di test,
+    di default solo cio' che nessun test nomina."""
     notes: list[str] = []
-    files = [f for f in scope.files if f.endswith(".py") and not _is_test_file(f) and not f.endswith("__init__.py")
-             and not is_sensitive_file(f) and (repo / f).is_file()]
-    other = [f for f in scope.files if Path(f).suffix in (".js", ".ts", ".java", ".rs", ".go", ".cs", ".kt", ".php", ".rb")]
-    if other and not files:
-        notes.append("per ora i test si generano solo per Python (pytest): nessun file Python nello scope")
-    units, _ = build_units(repo, files, scope.lines, max_lines=120, max_units=60)
-    # solo funzioni e classi: il «livello modulo» (righe fuori da ogni definizione) e i pezzi di classi enormi non si testano da soli
-    units = [u for u in units if u.kind in ("function_definition", "class_definition") and not u.symbol.endswith("(parte)")]
+    enabled = set(cfg.get("testgen", {}).get("languages") or ["python"])
+    by_lang: dict[str, list[str]] = {}
+    unsupported: set[str] = set()
+    for f in scope.files:
+        if _is_test_file(f) or f.endswith("__init__.py") or is_sensitive_file(f) or not (repo / f).is_file():
+            continue
+        L = lang_of(f)
+        if L is None:
+            if Path(f).suffix in (".ts", ".tsx", ".java", ".rs", ".cs", ".kt", ".php", ".rb"):
+                unsupported.add(Path(f).suffix)
+            continue
+        if L.name not in enabled:
+            notes.append(f"{L.name}: spento in testgen.languages")
+            continue
+        why = L.available()
+        if why:
+            notes.append(f"{L.name}: {why}, salto i file {L.exts[0]}")
+            continue
+        by_lang.setdefault(L.name, []).append(f)
+    if unsupported and not by_lang:
+        notes.append(f"i test si generano per Python, Go e JavaScript: nessun file di questi linguaggi nello scope ({', '.join(sorted(unsupported))} non supportati)")
     out: list[Unit] = []
-    for u in units:
-        name = u.symbol.split(".")[-1]
-        if name.startswith("_") and not name.startswith("__init__"):
-            continue
-        if not include_tested and _referenced_by_tests(repo, name):
-            continue
-        out.append(u)
+    for name, files in by_lang.items():
+        L = langs()[name]
+        units, _ = build_units(repo, files, scope.lines, max_lines=120, max_units=60)
+        # solo funzioni e classi: il «livello modulo» (righe fuori da ogni definizione) e i pezzi di classi enormi non si testano da soli
+        units = [u for u in units if u.kind in L.kinds and not u.symbol.endswith("(parte)")]
+        hidden = 0
+        for u in units:
+            sym = u.symbol.split(".")[-1]
+            if name == "python" and sym.startswith("_") and not sym.startswith("__init__"):
+                continue
+            if not L.pickable(repo, u):
+                hidden += 1
+                continue
+            if not include_tested and _referenced_by_tests(repo, sym):
+                continue
+            out.append(u)
+        if hidden and name == "javascript":
+            notes.append(f"javascript: {hidden} funzioni non esportate o non dichiarate con `function` non si possono provare da fuori")
     limit = int(cfg.get("testgen", {}).get("max_units", 5))
     if len(out) > limit:
         notes.append(f"{len(out) - limit} unita' in piu' non considerate (testgen.max_units: {limit})")
@@ -108,7 +266,7 @@ def pick_units(repo: Path, scope, cfg: dict, *, include_tested: bool = False) ->
 
 # --- controlli ----------------------------------------------------------------------
 def unsafe_reasons(content: str) -> list[str]:
-    """Perche' un test generato non va eseguito (lista vuota = si puo'). E' un filtro, non un sandbox."""
+    """Perche' un test generato non va eseguito (lista vuota = si puo'). E' un filtro, non un sandbox. (Python)"""
     try:
         tree = ast.parse(content)
     except SyntaxError as e:
@@ -181,26 +339,23 @@ def _stub_function(text: str, symbol: str, line: int) -> str | None:
     return None
 
 
+_stub_function_any = _stub_function
+
+
 def _validate(obj):
     if not isinstance(obj, dict):
         raise ValueError("serve un oggetto JSON")
     if obj.get("skip"):
         return {"skip": str(obj["skip"])[:300]}
     c = obj.get("content")
-    if not isinstance(c, str) or "def test" not in c:
-        raise ValueError("serve «content» con il modulo di test (funzioni test_*)")
+    if not isinstance(c, str) or not re.search(r"def test|func Test|\b(test|it)\s*\(", c):
+        raise ValueError("serve «content» con il modulo di test (funzioni test)")
     cov = [str(x)[:200] for x in (obj.get("covers") or []) if isinstance(x, (str, int, float))][:10]
     return {"content": c.replace("\r\n", "\n").strip() + "\n", "covers": cov}
 
 
 def _style_sample(repo: Path) -> str:
-    for f in gitutil.tracked_files(repo):
-        if _is_test_file(f) and f.endswith(".py") and not f.endswith("conftest.py") and (repo / f).is_file():
-            try:
-                return redact("\n".join((repo / f).read_text(encoding="utf-8", errors="replace").splitlines()[:40]))[0]
-            except OSError:
-                continue
-    return "(il progetto non ha ancora test)"
+    return _style_sample_for(repo, lambda f: f.endswith(".py"))
 
 
 def _dest(repo: Path, cfg: dict, stem: str) -> str:
@@ -275,11 +430,12 @@ def _coverage(tmp: Path, rel: str, src: str, first: int, last: int, timeout: int
     return f" · copre {len(done)} righe su {total} della funzione" if total else ""
 
 
-def verify(repo: Path, cfg: dict, rel: str, content: str, unit: tuple[str, str, int, int] | None) -> tuple[str, str, str]:
+def verify(repo: Path, cfg: dict, rel: str, content: str, unit: tuple[str, str, int, int] | None, lang: Lang | None = None) -> tuple[str, str, str]:
     """(stato, uscita, nota). `unit` = (file, simbolo, prima riga, ultima riga) per la prova di mutazione e la copertura."""
-    from .runtime import frozen
-    if not frozen() and not importlib.util.find_spec("pytest"):
-        return "unverified", "", "pytest non e' installato in questo ambiente"
+    L = lang or langs()["python"]
+    why = L.available()
+    if why:
+        return "unverified", "", why
     tcfg = cfg.get("testgen", {})
     timeout = int(tcfg.get("timeout", 120))
     tmp = fixes._copy_project(repo, cfg["paths"]["exclude"], int(cfg.get("fixes", {}).get("copy_limit_mb", 300)))
@@ -288,20 +444,22 @@ def verify(repo: Path, cfg: dict, rel: str, content: str, unit: tuple[str, str, 
     try:
         (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp / rel).write_text(content, encoding="utf-8")
-        ok, out = _pytest(tmp, rel, timeout)
+        ok, out = L.run(tmp, rel, timeout)
         if ok is None:
             return "unverified", out, "il test non e' terminato"
         if not ok:
-            return ("error" if _is_infra_error(out) else "failing"), out, ""
+            return ("error" if L.infra(out) else "failing"), out, ""
         if unit is None:
             return "passed", out, "passa; nessuna prova di mutazione (test funzionale)"
         f, symbol, line, last = unit
-        cov = _coverage(tmp, rel, f, line, last, timeout)
-        stub = _stub_function((repo / f).read_text(encoding="utf-8", errors="replace"), symbol, line)
+        cov = L.coverage(tmp, rel, f, line, last, timeout)
+        stub = L.stub((repo / f).read_text(encoding="utf-8", errors="replace"), symbol, line)
         if stub is None:
             return "passed", out, "passa; la prova di mutazione si fa solo sulle funzioni" + cov
         (tmp / f).write_text(stub, encoding="utf-8")
-        ok2, out2 = _pytest(tmp, rel, timeout)
+        ok2, out2 = L.run(tmp, rel, timeout)
+        if ok2 is False and L.inconclusive(out2):
+            return "passed", out, "passa; la prova di mutazione non e' conclusiva (la funzione svuotata non compila)" + cov
         if ok2 is False:
             return "verified", out, "passa, e fallisce se il corpo della funzione viene svuotato" + cov
         if ok2 is None:
@@ -316,8 +474,9 @@ def _ask(gw: LlmGateway, system: str, user: str, attempts_note: str = "", fresh:
     return gw.complete_json("fix", system, user + attempts_note, _validate, lens="testgen", use_cache=not (attempts_note or fresh))
 
 
-def _produce(store, gw, cfg, repo, *, kind, system, user, stem, meta, unit_ref=None, fresh: bool = False) -> dict:
+def _produce(store, gw, cfg, repo, *, kind, system, user, rel, meta, lang: Lang | None = None, unit_ref=None, fresh: bool = False) -> dict:
     """Chiede il test, lo controlla, lo prova (con una riparazione) e lo salva. Non solleva: ritorna la proposta o l'esito."""
+    L = lang or langs()["python"]
     try:
         obj, res = _ask(gw, system, user, fresh=fresh)
     except LlmUnavailable as e:
@@ -325,19 +484,18 @@ def _produce(store, gw, cfg, repo, *, kind, system, user, stem, meta, unit_ref=N
     if "skip" in obj:
         tid = _save(store, kind=kind, status="skipped", notes=obj["skip"], model=res.model, **meta)
         return {"id": tid, "status": "skipped", "notes": obj["skip"], **meta}
-    rel = _dest(repo, cfg, stem)
     content, covers = obj["content"], obj["covers"]
-    bad = unsafe_reasons(content)
+    bad = L.unsafe(content)
     if bad:
         tid = _save(store, kind=kind, status="unsafe", path=rel, content=content, covers=covers, notes="; ".join(bad), model=res.model, **meta)
         return {"id": tid, "status": "unsafe", "path": rel, "notes": "; ".join(bad), **meta}
-    status, out, note = verify(repo, cfg, rel, content, unit_ref)
-    if status == "error":                                   # un errore di import o di sintassi si ripara una volta
+    status, out, note = verify(repo, cfg, rel, content, unit_ref, L)
+    if status == "error":                                   # un errore di import, di compilazione o di sintassi si ripara una volta
         try:
             obj2, res = _ask(gw, system, user, f"\n\nThe previous test module failed to run:\n<error>\n{out[-1200:]}\n</error>\nFix the module (imports, names, fixtures). Same output format.")
-            if "content" in obj2 and not unsafe_reasons(obj2["content"]):
+            if "content" in obj2 and not L.unsafe(obj2["content"]):
                 content, covers = obj2["content"], obj2["covers"]
-                status, out, note = verify(repo, cfg, rel, content, unit_ref)
+                status, out, note = verify(repo, cfg, rel, content, unit_ref, L)
                 note = ("riparato dopo un errore; " + note).strip("; ")
         except LlmUnavailable:
             pass
@@ -349,14 +507,29 @@ def generate_for_scope(store, gw: LlmGateway, cfg: dict, repo: Path, scope, *, i
     units, notes = pick_units(repo, scope, cfg, include_tested=include_tested)
     if not units and not notes:
         notes.append("nessuna funzione cambiata da provare (o tutte hanno gia' un test che le nomina: usa --all-units)")
-    sample = _style_sample(repo)
+    samples: dict[str, str] = {}
     made = []
     for u in units:
-        user = (f"<unit>\nfile: {u.file}\nimport_as: from {module_of(u.file)} import {u.symbol.split('.')[0]}\n"
-                f"imports of the file:\n{redact(chr(10).join(u.header))[0]}\n\ncode:\n{redact(chr(10).join(u.lines))[0]}\n</unit>\n\n<sample>\n{sample}\n</sample>")
-        made.append(_produce(store, gw, cfg, repo, kind="unit", system=SYSTEM_UNIT, user=user, stem=f"{Path(u.file).stem}_{u.symbol.split('.')[-1]}",
+        L = lang_of(u.file)
+        if L.name not in samples:
+            samples[L.name] = L.sample(repo)
+        rel = L.dest(repo, cfg, f"{Path(u.file).stem}_{u.symbol.split('.')[-1]}", u.file)
+        user = L.unit_block(repo, u, rel, samples[L.name])
+        made.append(_produce(store, gw, cfg, repo, kind="unit", system=L.system_unit, user=user, rel=rel, lang=L,
                              meta={"file": u.file, "symbol": u.symbol}, unit_ref=(u.file, u.symbol, u.start, u.end), fresh=fresh))
     return {"proposals": made, "notes": notes}
+
+
+def _ticket_lang(code: list[str]) -> tuple[Lang | None, list[str]]:
+    """Il linguaggio del primo file di codice provabile e i file di quel linguaggio (per Go: solo la cartella del primo, e' un pacchetto)."""
+    for f in code:
+        L = lang_of(f)
+        if L is not None and not L.available():
+            same = [x for x in code if lang_of(x) is L and not _is_test_file(x)]
+            if L.name == "go":
+                same = [x for x in same if Path(x).parent == Path(f).parent]
+            return L, same[:4]
+    return None, []
 
 
 def generate_for_ticket(store, gw: LlmGateway, cfg: dict, repo: Path, key: str, *, max_criteria: int = 6, fresh: bool = False) -> dict:
@@ -368,21 +541,27 @@ def generate_for_ticket(store, gw: LlmGateway, cfg: dict, repo: Path, key: str, 
     notes: list[str] = []
     if c is None or not c["items"]:
         return {"proposals": [], "notes": [f"{key}: nessun criterio salvato (aigit ticket criteria {key})"]}
-    code = [f["file"] for f in (saved["data"]["code"] if saved else []) if f["file"].endswith(".py")][:4]
+    code = [f["file"] for f in (saved["data"]["code"] if saved else []) if lang_of(f["file"]) and not _is_test_file(f["file"])]
     if not code:
         cached = tdb.cache_get(store, key)
         if cached:
             from .tickets.base import Issue
-            code = [f["file"] for f in study.candidates(repo, Issue.from_dict(cached["data"]), cfg["paths"]["exclude"]) if f["file"].endswith(".py") and not _is_test_file(f["file"])][:4]
-    if not code:
-        return {"proposals": [], "notes": [f"{key}: nessun file Python collegato al ticket (aigit ticket study {key})"]}
-    sources = "\n\n".join(f"### {f}  (import as: {module_of(f)})\n{redact((repo / f).read_text(encoding='utf-8', errors='replace')[:6000])[0]}" for f in code)
+            code = [f["file"] for f in study.candidates(repo, Issue.from_dict(cached["data"]), cfg["paths"]["exclude"])
+                    if lang_of(f["file"]) and not _is_test_file(f["file"])]
+    L, code = _ticket_lang(code)
+    if L is None or not code:
+        return {"proposals": [], "notes": [f"{key}: nessun file Python, Go o JavaScript provabile collegato al ticket (aigit ticket study {key})"]}
+    if L.name not in set(cfg.get("testgen", {}).get("languages") or ["python"]):
+        return {"proposals": [], "notes": [f"{key}: {L.name} e' spento in testgen.languages"]}
     scen = {t["criterion"]: t["scenario"] for t in ((saved or {}).get("data", {}).get("plan") or {}).get("tests", [])}
     made = []
     for it in c["items"][:max_criteria]:
+        stem = f"{re.sub('[^A-Za-z0-9]', '_', key)}_{it['id']}"
+        rel = L.dest(repo, cfg, stem, code[0])
+        sources = "\n\n".join(f"### {f}  (import as: {L.modules_hint(repo, rel, f)})\n{redact((repo / f).read_text(encoding='utf-8', errors='replace')[:6000])[0]}" for f in code)
         user = (f"<ticket key=\"{key}\">\ncriterion {it['id']}: {it['text']}\nscenario: {scen.get(it['id'], '(none: derive it from the criterion)')}\n</ticket>\n\n"
                 f"<modules>\n{sources}\n</modules>")
-        made.append(_produce(store, gw, cfg, repo, kind="criterion", system=SYSTEM_SCENARIO, user=user, stem=f"{re.sub('[^A-Za-z0-9]', '_', key)}_{it['id']}",
+        made.append(_produce(store, gw, cfg, repo, kind="criterion", system=L.system_scenario, user=user, rel=rel, lang=L,
                              meta={"ticket": key, "criterion": it["id"], "file": ", ".join(code)}, fresh=fresh))
     if len(c["items"]) > max_criteria:
         notes.append(f"{len(c['items']) - max_criteria} criteri in piu' non considerati")
@@ -406,7 +585,9 @@ def accept(store, repo: Path, tid: int, *, allow_unverified: bool = False) -> st
     rel, n = t["path"], 1
     while (repo / rel).exists():                       # due proposte per la stessa funzione: mai sovrascrivere, si prende il nome libero
         n += 1
-        rel = re.sub(r"(_aigit)\d*\.py$", rf"\g<1>{n}.py", t["path"])
+        rel = re.sub(r"_aigit\d*(?=(\.test)?\.\w+$|_test\.go$)", f"_aigit{n}", t["path"])
+        if rel == t["path"] and n > 2:
+            raise ValueError(f"non trovo un nome libero per {t['path']}")
     dst = repo / rel
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(t["content"], encoding="utf-8")

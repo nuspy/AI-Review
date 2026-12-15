@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import config as cfgmod
 from .store import Store
-from .tickets import actions, criteria as crit, db, keys as keymod, stage as tstage, study
+from .tickets import actions, criteria as crit, db, events, keys as keymod, messages, stage as tstage, study
 from .tickets.base import Issue, TicketError
 from .tickets.connections import load_all, open_provider, public, remove, save
 
@@ -112,6 +112,42 @@ def cmd_ticket(args) -> int:
                 else:
                     raise TicketError("serve --token-env NOME_VARIABILE (consigliato) oppure --token")
                 open_provider(args.name, {args.name: conn})
+            elif args.type == "azure":
+                if not (args.project and (args.org or args.url)):
+                    raise TicketError("--org (organizzazione) e --project obbligatori; per Azure DevOps Server --url https://server/tfs/Collezione")
+                conn.update(project=args.project)
+                if args.org:
+                    conn["organization"] = args.org
+                if args.url:
+                    conn["base_url"] = args.url.rstrip("/")
+                if args.key_prefix:
+                    conn["key_prefix"] = args.key_prefix
+                if args.criteria_field:
+                    conn["criteria_field"] = args.criteria_field
+                if args.no_verify_tls:
+                    conn["verify_tls"] = False
+                if args.token_env:
+                    conn["token_env"] = args.token_env
+                elif args.token:
+                    conn["token"] = args.token
+                else:
+                    raise TicketError("serve --token-env NOME_VARIABILE (consigliato) oppure --token")
+                open_provider(args.name, {args.name: conn})
+            elif args.type == "youtrack":
+                if not args.url:
+                    raise TicketError("--url obbligatorio (es. https://azienda.youtrack.cloud)")
+                conn["base_url"] = args.url.rstrip("/")
+                if args.project:
+                    conn["project"] = args.project                    # sigla del progetto in cui creare i ticket
+                if args.no_verify_tls:
+                    conn["verify_tls"] = False
+                if args.token_env:
+                    conn["token_env"] = args.token_env
+                elif args.token:
+                    conn["token"] = args.token
+                else:
+                    raise TicketError("serve --token-env NOME_VARIABILE (consigliato) oppure --token")
+                open_provider(args.name, {args.name: conn})
             elif args.type == "fake":
                 conn["path"] = str(Path(args.path or f"{args.name}.json").resolve())
             save(args.name, conn)
@@ -128,6 +164,47 @@ def cmd_ticket(args) -> int:
         if sub == "test":
             who = open_provider(args.name).test_connection()
             print(f"ok: collegato come {who}")
+            return 0
+        if sub == "mail-connect":
+            conf = {"host": args.host, "security": args.security, "from_addr": args.sender}
+            if args.port:
+                conf["port"] = args.port
+            if args.user:
+                conf["user"] = args.user
+                if args.password_env:
+                    conf["password_env"] = args.password_env
+                elif args.password:
+                    conf["password"] = args.password
+                else:
+                    raise TicketError("con --user serve --password-env NOME_VARIABILE (consigliato) oppure --password")
+            messages.mail_save(conf)
+            print(f"posta salvata fuori dal repository ({messages.mail_path()}). Prova (non manda nulla): aigit ticket mail-test")
+            return 0
+        if sub == "mail-show":
+            c = messages.mail_load()
+            print(json.dumps(messages.mail_public(c), indent=2, ensure_ascii=False) if c else "posta non configurata")
+            return 0
+        if sub == "mail-test":
+            print(f"ok: collegato a {messages.mail_test()} (nessun messaggio inviato)")
+            return 0
+        if sub == "mail-disconnect":
+            print("rimossa" if messages.mail_remove() else "posta non configurata")
+            return 0
+        if sub == "webhook-secret":
+            import secrets as _secrets
+            conns = load_all()
+            if args.name not in conns:
+                raise TicketError(f"collegamento «{args.name}» sconosciuto")
+            sec = _secrets.token_urlsafe(24)
+            conns[args.name]["webhook_secret"] = sec
+            save(args.name, conns[args.name])
+            print(f"segreto del webhook per «{args.name}» (lo vedi solo ora, e' salvato fuori dal repository):\n  {sec}\n"
+                  f"Mettilo come segreto del webhook nel sistema di ticket e indirizza le notifiche a  http://<tuo-indirizzo>:<porta>/hook/{args.name}\n"
+                  "poi avvia il ricevitore con `aigit ticket webhook`. Aigit non apre nulla su Internet da solo.")
+            return 0
+        if sub == "webhook":
+            from .tickets import webhook
+            webhook.serve(_repo(args), args.bind, args.port)
             return 0
 
         repo = _repo(args)
@@ -230,6 +307,95 @@ def _with_store(args, sub, repo, cfg, store) -> int:
         _out(args, out, f"proposta #{p.fix_id} per {args.key}: verifica «{p.verification}», file: {', '.join(p.files)}\n  {p.explanation}\n"
                        f"  guardala con `aigit fix show {p.fix_id}`, applicala con `aigit fix apply {p.fix_id}` (non fa commit)")
         return 0
+    if sub in ("link", "unlink", "links"):
+        if sub == "links":
+            rows = db.links_get(store, args.key)
+            _out(args, rows, "\n".join(f"{r['key']:<12} {r['file']}" + (f" ({r['symbol']})" if r["symbol"] else "") + (f"  - {r['reason']}" if r["reason"] else "")
+                                       for r in rows) or "nessun collegamento")
+            return 0
+        rel = args.file.replace("\\", "/")
+        while rel.startswith("./"):
+            rel = rel[2:]
+        full = (repo / rel).resolve()
+        if repo.resolve() not in full.parents or not full.is_file():
+            raise TicketError(f"{args.file}: non e' un file del progetto")
+        if sub == "unlink":
+            print("collegamento tolto" if db.link_del(store, args.key, rel, args.symbol or "") else "collegamento inesistente")
+            return 0
+        db.link_put(store, args.key, rel, args.symbol or "", args.reason or "")
+        print(f"{args.key} collegato a {rel}" + (f" ({args.symbol})" if args.symbol else "") + ": comparira' nel pre-studio e nei report")
+        return 0
+    if sub == "sync":
+        res = events.sync(store, _provider(args, cfg), args.keys or None)
+        lines = [f"letti {res['checked']} ticket"] + [f"  {k}: {x['kind']} - {x['detail']}" for k, v in res["news"].items() for x in v] \
+            + [f"  ERRORE {k}: {m}" for k, m in res["errors"].items()]
+        _out(args, res, "\n".join(lines))
+        return 1 if res["errors"] else 0
+    if sub == "events":
+        rows = events.pending(store, args.key, include_seen=args.all)
+        n = events.mark_seen(store, args.key) if args.mark_seen else 0
+        _out(args, rows, "\n".join(f"{r['key']:<12} {r['kind']:<8} {r['detail']}  ({r['source']})" for r in rows) or "nessuna novita'")
+        if n:
+            print(f"{n} novita' segnate come viste")
+        return 0
+    if sub == "ask":
+        saved = study.get_saved(store, args.key)
+        qs = ((saved or {}).get("data", {}).get("understand") or {}).get("questions", [])
+        if not qs:
+            raise TicketError(f"{args.key}: nessuna domanda nel pre-studio (aigit ticket study {args.key})")
+        c = db.cache_get(store, args.key)
+        issue = Issue.from_dict(c["data"]) if c else Issue(args.key, "")
+        subject, body = messages.questions_text(issue, qs)
+        made = []
+        if args.channel in ("email", "both"):
+            to = args.to or ", ".join(messages.known_recipients(issue))
+            made.append(messages.create(store, args.key, "email", subject, body, to))
+        if args.channel in ("comment", "both"):
+            made.append(messages.create(store, args.key, "comment", "", body, ""))
+        _out(args, {"drafts": made}, f"bozze {made} create per {args.key}: non e' partito nulla. Controlla con `aigit ticket drafts`, "
+                                     "correggi con `draft-edit`, poi `aigit ticket send ID --approve`")
+        return 0
+    if sub == "drafts":
+        rows = messages.listing(store, args.status, args.key)
+        _out(args, rows, "\n".join(f"#{r['id']:<4} {r['status']:<9} {r['channel']:<8} {r['key']:<10} a: {r['to_addr'] or '-'}  {r['subject']}" for r in rows) or "nessuna bozza")
+        return 0
+    if sub == "draft-edit":
+        body = None
+        if args.body_file:
+            body = sys.stdin.read() if args.body_file == "-" else Path(args.body_file).read_text(encoding="utf-8")
+        try:
+            messages.update(store, args.id, to=args.to, subject=args.subject, body=body)
+        except ValueError as e:
+            raise TicketError(str(e)) from e
+        print(f"bozza #{args.id} modificata (da approvare di nuovo)")
+        return 0
+    if sub in ("draft-approve", "draft-discard"):
+        try:
+            messages.approve(store, args.id, sub == "draft-approve")
+        except ValueError as e:
+            raise TicketError(str(e)) from e
+        print(f"bozza #{args.id} " + ("approvata: ora si puo' inviare" if sub == "draft-approve" else "scartata"))
+        return 0
+    if sub == "send":
+        row = next((r for r in messages.listing(store) if r["id"] == args.id), None)
+        if row is None:
+            raise TicketError(f"bozza #{args.id} inesistente")
+        if args.approve:
+            try:
+                messages.approve(store, args.id, True)
+            except ValueError as e:
+                raise TicketError(str(e)) from e
+        elif row["status"] not in (messages.APPROVED, messages.FAILED):
+            raise TicketError(f"bozza #{args.id} non approvata: rileggila e rilancia con --approve (o `aigit ticket draft-approve {args.id}`)")
+        provider = _provider(args, cfg) if row["channel"] == "comment" else None
+        res = messages.send(store, args.id, provider)
+        _out(args, res, res.get("message") or f"NON inviata: {res['error']}")
+        return 0 if res["ok"] else 1
+    if sub == "pushes":
+        from .tickets import finalize
+        rows = finalize.history(store, args.limit)
+        _out(args, rows, chr(10).join(f"{r['sha'][:7]} {r['remote']} {r['ref']:<28} {r['status']:<8} {', '.join(r['keys'])}  {r['note']}" for r in rows) or "nessun push seguito")
+        return 0
     if sub == "actions":
         rows = actions.listing(store, args.status)
         _out(args, rows, "\n".join(f"#{r['id']:<4} {r['status']:<9} {r['kind']:<12} {r['summary']}" + (f"  ERRORE: {r['error']}" if r["error"] else "")
@@ -270,7 +436,7 @@ def add_parser(sub) -> None:
 
     a = ts.add_parser("connect", help="salva un collegamento (le credenziali stanno fuori dal repository)")
     a.add_argument("name")
-    a.add_argument("--type", default="jira", choices=["jira", "github", "gitlab", "linear", "fake"])
+    a.add_argument("--type", default="jira", choices=["jira", "github", "gitlab", "linear", "azure", "youtrack", "fake"])
     a.add_argument("--variant", default="cloud", choices=["cloud", "datacenter"], help="Jira Cloud (REST v3) o Data Center/Server (REST v2)")
     a.add_argument("--url", help="indirizzo base, es. https://azienda.atlassian.net")
     a.add_argument("--user", help="Cloud: email dell'account; Data Center con --auth basic: nome utente")
@@ -282,7 +448,8 @@ def add_parser(sub) -> None:
     a.add_argument("--repo", help="solo GitHub: proprietario/nome del repository delle issue")
     a.add_argument("--key-prefix", help="solo GitHub/GitLab: prefisso delle chiavi di aigit (default GH o GL, cioe' GH-123 / GL-123)")
     a.add_argument("--team", help="solo Linear: chiave del team (es. ENG) in cui creare i ticket")
-    a.add_argument("--project", help="solo GitLab: percorso (gruppo/nome) o id numerico del progetto")
+    a.add_argument("--project", help="GitLab: percorso (gruppo/nome) o id numerico; Azure DevOps: nome del progetto; YouTrack: sigla del progetto in cui creare")
+    a.add_argument("--org", help="solo Azure DevOps: organizzazione (dev.azure.com/ORG)")
     a.add_argument("--path", help="solo per il tipo fake: file JSON dove vivono i ticket di prova")
     a = ts.add_parser("connections", help="collegamenti salvati (senza segreti)")
     a.add_argument("--json", action="store_true")
@@ -321,6 +488,67 @@ def add_parser(sub) -> None:
     a = ts.add_parser("implement", help="proponi un'implementazione del ticket dal suo pre-studio (si applica solo con `aigit fix apply`, mai un commit)")
     a.add_argument("key")
     a.add_argument("--no-verify", action="store_true", help="non provarla nella copia temporanea")
+    a.add_argument("--json", action="store_true")
+    a = ts.add_parser("pushes", help="i push seguiti dal finalizzatore (arrivati sul remote o scaduti)")
+    a.add_argument("--limit", type=int, default=20)
+    a.add_argument("--json", action="store_true")
+    a = ts.add_parser("link", help="collega a mano un ticket a un file (e simbolo) del progetto: resta nel pre-studio")
+    a.add_argument("key")
+    a.add_argument("--file", required=True)
+    a.add_argument("--symbol", help="funzione o classe nel file")
+    a.add_argument("--reason", help="perche' c'entra")
+    a = ts.add_parser("unlink", help="toglie un collegamento ticket -> codice")
+    a.add_argument("key")
+    a.add_argument("--file", required=True)
+    a.add_argument("--symbol")
+    a = ts.add_parser("links", help="collegamenti ticket -> codice")
+    a.add_argument("key", nargs="?")
+    a.add_argument("--json", action="store_true")
+    a = ts.add_parser("sync", help="rilegge i ticket salvati (solo lettura) e registra le novita': nuovi commenti, stato cambiato")
+    a.add_argument("keys", nargs="*")
+    a.add_argument("--json", action="store_true")
+    a = ts.add_parser("events", help="novita' sui ticket non ancora viste")
+    a.add_argument("key", nargs="?")
+    a.add_argument("--all", action="store_true", help="anche quelle gia' viste")
+    a.add_argument("--mark-seen", action="store_true")
+    a.add_argument("--json", action="store_true")
+    a = ts.add_parser("webhook-secret", help="crea il segreto con cui un sistema di ticket firma i suoi webhook (salvato fuori dal repository)")
+    a.add_argument("name")
+    a = ts.add_parser("webhook", help="avvia il ricevitore dei webhook (POST /hook/<collegamento>); solo lettura dei ticket, in ascolto su 127.0.0.1")
+    a.add_argument("--bind", default="127.0.0.1")
+    a.add_argument("--port", type=int, default=8790)
+    a = ts.add_parser("mail-connect", help="configura il server SMTP per le email (fuori dal repository)")
+    a.add_argument("--host", required=True)
+    a.add_argument("--port", type=int)
+    a.add_argument("--security", default="starttls", choices=["ssl", "starttls", "none"])
+    a.add_argument("--user")
+    a.add_argument("--password-env", help="variabile d'ambiente con la password (consigliato)")
+    a.add_argument("--password")
+    a.add_argument("--from", dest="sender", required=True, help="indirizzo del mittente")
+    ts.add_parser("mail-show", help="la configurazione della posta, senza password")
+    ts.add_parser("mail-test", help="si collega e si autentica al server SMTP (non manda nessun messaggio)")
+    ts.add_parser("mail-disconnect", help="toglie la configurazione della posta")
+    a = ts.add_parser("ask", help="prepara BOZZE con le domande del pre-studio (email e/o commento): non invia nulla")
+    a.add_argument("key")
+    a.add_argument("--channel", default="email", choices=["email", "comment", "both"])
+    a.add_argument("--to", help="destinatari email separati da virgola (default: gli indirizzi trovati nel ticket)")
+    a.add_argument("--json", action="store_true")
+    a = ts.add_parser("drafts", help="bozze di messaggi e il loro stato")
+    a.add_argument("key", nargs="?")
+    a.add_argument("--status", choices=["draft", "approved", "sent", "failed", "discarded"])
+    a.add_argument("--json", action="store_true")
+    a = ts.add_parser("draft-edit", help="modifica una bozza (torna da approvare)")
+    a.add_argument("id", type=int)
+    a.add_argument("--to")
+    a.add_argument("--subject")
+    a.add_argument("--body-file", metavar="FILE|-")
+    a = ts.add_parser("draft-approve", help="approva una bozza dopo averla letta")
+    a.add_argument("id", type=int)
+    a = ts.add_parser("draft-discard", help="scarta una bozza")
+    a.add_argument("id", type=int)
+    a = ts.add_parser("send", help="invia UNA bozza; senza --approve parte solo se l'hai gia' approvata")
+    a.add_argument("id", type=int)
+    a.add_argument("--approve", action="store_true", help="la approvi ora (dopo averla letta) e la invii")
     a.add_argument("--json", action="store_true")
     a = ts.add_parser("actions", help="azioni pianificate verso il sistema di ticket e il loro stato")
     a.add_argument("--status", choices=["planned", "approved", "done", "failed", "rejected", "superseded"])

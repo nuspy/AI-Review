@@ -440,14 +440,16 @@ def cmd_fix(args) -> int:
             return 0
         if args.fix_cmd == "apply":
             try:
-                files = fixes.apply_fix(store, repo, args.id, cfg, force=args.force, files=args.file or None)
+                bname = fixes.branch_name(store, args.id, args.branch) if args.branch is not None else None
+                files = fixes.apply_fix(store, repo, args.id, cfg, force=args.force, files=args.file or None, branch=bname)
             except ValueError as e:
                 return fail(f"non applicata: {e}")
             if js:
-                print(json.dumps({"ok": True, "id": args.id, "applied": files, "committed": False}))
+                print(json.dumps({"ok": True, "id": args.id, "applied": files, "branch": bname, "committed": False}))
                 return 0
             print(f"applicata nei file: {', '.join(files)}\n"
-                  f"(nessun commit fatto: guarda `git diff`, poi rilancia `aigit review` per confermare)")
+                  + (f"sul ramo nuovo «{bname}» (creato ora; il ramo di prima non e' stato toccato)\n" if bname else "")
+                  + "(nessun commit fatto: guarda `git diff`, poi rilancia `aigit review` per confermare)")
             return 0
         if args.fix_cmd == "discard":
             store.set_fix_status(args.id, "discarded")
@@ -529,6 +531,7 @@ def _run_git(args, cmd: str) -> int:
 
 def cmd_push(args) -> int:
     repo = _repo(args)
+    pushed = None
     if not hooks.status(repo)["pre-push"]:     # senza hook installato la review si fa qui
         cfg = cfgmod.load(repo)
         store = Store(repo)
@@ -538,7 +541,47 @@ def cmd_push(args) -> int:
         store.close()
         if out.blocked:
             return 1
-    return _run_git(args, "push")
+        if cfg["tickets"].get("finalize", {}).get("enabled", True) and out.tickets is not None and out.tickets.enabled:
+            pushed = (cfg, list(out.tickets.keys))
+    rc = _run_git(args, "push")
+    if rc == 0 and pushed is not None and pushed[1]:
+        _finalize_now(repo, pushed[0], pushed[1])
+    return rc
+
+
+def _finalize_now(repo: Path, cfg: dict, keys: list[str]) -> None:
+    """`aigit push` senza hook: il push e' appena finito, basta un controllo breve del remote (mai solleva)."""
+    try:
+        from .tickets import finalize
+        sha = gitutil.git(repo, "rev-parse", "HEAD", check=False).strip()
+        up = gitutil.git(repo, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}", check=False).strip()
+        if not sha or "/" not in up:
+            return
+        remote, _, branch = up.partition("/")
+        store = Store(repo)
+        try:
+            r = finalize.watch(repo, store, cfg, sha=sha, remote=remote, ref=f"refs/heads/{branch}", keys=keys, timeout=20, interval=2)
+        finally:
+            store.close()
+        if r["planned"]:
+            print(f"aigit: {len(r['planned'])} azioni sui ticket aspettano la tua approvazione (aigit ticket actions)")
+    except Exception as e:  # noqa: BLE001
+        print(f"aigit: controllo del remote non riuscito ({type(e).__name__}: {e})", file=sys.stderr)
+
+
+def cmd_finalize(args) -> int:
+    """Processo staccato lanciato dall'hook pre-push (o a mano): aspetta lo SHA sul remote e pianifica; non esegue nulla sui ticket."""
+    from .tickets import finalize
+    repo = _repo(args)
+    cfg = cfgmod.load(repo)
+    store = Store(repo)
+    try:
+        r = finalize.watch(repo, store, cfg, sha=args.sha, remote=args.remote, ref=args.ref, keys=[k for k in args.keys.split(",") if k],
+                           timeout=args.timeout, interval=args.interval)
+    finally:
+        store.close()
+    print(json.dumps(r, ensure_ascii=False) if args.json else f"{r['status']}: {r['note'] or str(len(r['planned'])) + ' azioni pianificate'}")
+    return 0 if r["status"] == "reached" else 1
 
 
 def cmd_commit(args) -> int:
@@ -615,6 +658,9 @@ def _hook(args) -> int:
             _summarize(out, store)
             if out.blocked:
                 blocked = True
+            elif (cfg["tickets"].get("finalize", {}).get("enabled", True) and out.tickets is not None and out.tickets.enabled and out.tickets.keys
+                  and _rref.startswith("refs/heads/")):
+                hooks.spawn_finalizer(repo, remote, lsha, _rref, out.tickets.keys)
         if blocked:
             print("\naigit: push BLOCCATO. Correggi, oppure segna un falso positivo "
                   "(`aigit mark <id> false-positive`), oppure salta con AIGIT_SKIP=1.", file=sys.stderr)
@@ -723,6 +769,8 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("id", type=int)
     a.add_argument("--file", action="append", help="solo questo file (ripetibile)")
     a.add_argument("--force", action="store_true", help="anche se la verifica e' fallita o non e' stata fatta")
+    a.add_argument("--branch", nargs="?", const="auto", metavar="NOME",
+                   help="crea questo ramo e applica li' (senza nome: CHIAVE-titolo per le implementazioni dei ticket); non committa")
     a = fs.add_parser("discard", help="scarta una correzione")
     a.add_argument("id", type=int)
     a = fs.add_parser("list", help="correzioni salvate")
@@ -755,6 +803,16 @@ def build_parser() -> argparse.ArgumentParser:
         s = sub.add_parser(name, help=f"git {name} con i controlli")
         s.add_argument("git_args", nargs=argparse.REMAINDER)
         s.set_defaults(fn=fn)
+
+    s = sub.add_parser("finalize", help="dopo un push: aspetta che il remote raggiunga lo SHA e pianifica le azioni sui ticket (non esegue nulla)")
+    s.add_argument("--sha", required=True)
+    s.add_argument("--remote", default="origin")
+    s.add_argument("--ref", required=True, help="es. refs/heads/main")
+    s.add_argument("--keys", default="", help="chiavi dei ticket, separate da virgola")
+    s.add_argument("--timeout", type=float)
+    s.add_argument("--interval", type=float)
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_finalize)
 
     s = sub.add_parser("hook", help=argparse.SUPPRESS)
     s.add_argument("name", choices=["pre-push", "pre-commit"])

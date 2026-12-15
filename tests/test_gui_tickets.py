@@ -160,3 +160,81 @@ def test_implement_endpoint_refuses_without_a_plan_and_never_touches_files(gui):
     assert r.status_code == 422 and "piano" in r.json()["detail"]
     assert (repo / "app.py").read_text(encoding="utf-8") == before
     assert c.post("/api/tickets/PROJ-12/implement").status_code == 401
+
+
+# ---- comunicazioni (bozze), collegamenti a mano e novita': nulla parte senza il «si'» dell'utente su quella bozza
+def _study_questions(repo, cfg):
+    from aigit.llm import LlmGateway
+    from aigit.tickets import study
+    from test_tickets_study import StudyLlm, issue_cached
+    store = Store(repo)
+    issue = issue_cached(repo, repo.parent / "fake-jira.json", store)
+    study.run(store, LlmGateway(cfg, store, transport=StudyLlm()), cfg, repo, issue)
+    store.close()
+
+
+def test_drafts_from_the_study_are_edited_and_sent_only_after_an_explicit_yes(gui, env, tmp_path, monkeypatch):
+    from fakesmtp import FakeSmtp
+    from aigit.tickets import messages
+    c, repo, fake_path = gui
+    cfg = env[1]
+    _study_questions(repo, cfg)
+    srv = FakeSmtp()
+    monkeypatch.setenv("AIGIT_MAIL_FILE", str(tmp_path / "mail.json"))
+    monkeypatch.setenv("SMTP_PW", "pw")
+    messages.mail_save({"host": "127.0.0.1", "port": srv.port, "security": "none", "user": "bot", "password_env": "SMTP_PW", "from_addr": "aigit@example.org"})
+    try:
+        v = c.get("/api/tickets/PROJ-12/comms", headers=H).json()
+        assert v["mail"]["configured"] and v["mail"]["from"] == "aigit@example.org" and v["drafts"] == [] and "password" not in str(v["mail"])
+        v = c.post("/api/tickets/PROJ-12/drafts", headers=H, json={"channel": "email", "from_study": True}).json()
+        d = v["drafts"][0]
+        assert d["status"] == "draft" and "Dopo quanto scade il token?" in d["body"] and srv.messages == []
+        assert c.post(f"/api/tickets/drafts/{d['id']}/send", headers=H, json={}).status_code == 409           # non approvata: non parte
+        r = c.post(f"/api/tickets/drafts/{d['id']}/send", headers=H, json={"approve": True, "expect_body": d["body"], "expect_to": d["to_addr"]})
+        assert r.status_code == 422 and srv.messages == []                                                      # manca il destinatario
+        v = c.put(f"/api/tickets/drafts/{d['id']}", headers=H, json={"to": "ada@example.org", "body": d["body"] + "\nP.S. grazie"}).json()
+        d2 = v["drafts"][0]
+        r = c.post(f"/api/tickets/drafts/{d['id']}/send", headers=H, json={"approve": True, "expect_body": d["body"], "expect_to": "ada@example.org"})
+        assert r.status_code == 409 and srv.messages == []                                                      # il testo e' cambiato dopo la lettura
+        r = c.post(f"/api/tickets/drafts/{d['id']}/send", headers=H, json={"approve": True, "expect_body": d2["body"], "expect_to": d2["to_addr"]})
+        assert r.status_code == 200 and r.json()["result"]["ok"] and len(srv.messages) == 1 and "P.S. grazie" in srv.messages[0]["body"]
+        assert r.json()["drafts"][0]["status"] == "sent" and r.json()["log"][0]["ok"] == 1
+        assert c.post(f"/api/tickets/drafts/{d['id']}/send", headers=H, json={"approve": True, "expect_body": d2["body"], "expect_to": d2["to_addr"]}).status_code == 422 and len(srv.messages) == 1          # una bozza inviata non riparte
+    finally:
+        srv.close()
+
+
+def test_comment_drafts_reach_the_ticket_only_when_sent_and_discard_works(gui, env):
+    c, repo, fake_path = gui
+    _study_questions(repo, env[1])
+    d = c.post("/api/tickets/PROJ-12/drafts", headers=H, json={"channel": "comment", "from_study": True}).json()["drafts"][0]
+    assert issue_of(fake_path, "PROJ-12").comments == []
+    r = c.post(f"/api/tickets/drafts/{d['id']}/send", headers=H, json={"approve": True, "expect_body": d["body"], "expect_to": ""})
+    assert r.status_code == 200 and [x.body for x in issue_of(fake_path, "PROJ-12").comments] == [d["body"]]
+    d2 = c.post("/api/tickets/PROJ-12/drafts", headers=H, json={"channel": "comment", "subject": "", "body": "bozza inutile"}).json()["drafts"][-1]
+    assert c.post(f"/api/tickets/drafts/{d2['id']}/discard", headers=H).json()["drafts"][-1]["status"] == "discarded"
+    assert c.post(f"/api/tickets/drafts/{d2['id']}/send", headers=H, json={}).status_code == 409
+    assert c.post("/api/tickets/PROJ-12/drafts", headers=H, json={"channel": "fax", "body": "x"}).status_code == 422
+    assert c.post("/api/tickets/PROJ-12/drafts", headers=H, json={"channel": "comment", "body": "  "}).status_code == 422
+
+
+def test_manual_links_validate_the_path_and_events_come_from_sync(gui, env):
+    from aigit.tickets.fake import FakeTicketProvider
+    c, repo, fake_path = gui
+    cfg = env[1]
+    v = c.post("/api/tickets/PROJ-12/links", headers=H, json={"file": "app.py", "symbol": "login", "reason": "qui nasce il token"}).json()
+    assert [(l["file"], l["symbol"]) for l in v["links"]] == [("app.py", "login")]
+    assert c.post("/api/tickets/PROJ-12/links", headers=H, json={"file": "../fuori.txt"}).status_code == 422
+    assert c.post("/api/tickets/PROJ-12/links", headers=H, json={"file": "inesistente.py"}).status_code == 422
+    assert c.delete("/api/tickets/PROJ-12/links?file=app.py&symbol=login", headers=H).json()["links"] == []
+    assert c.delete("/api/tickets/PROJ-12/links?file=app.py", headers=H).status_code == 404
+    _study_questions(repo, cfg)
+    assert c.post("/api/tickets/sync", headers=H, json={"keys": ["PROJ-12"]}).json()["news"] == {}
+    FakeTicketProvider(path=fake_path).add_comment("PROJ-12", "Sono 30 minuti")
+    s = c.post("/api/tickets/sync", headers=H, json={}).json()
+    assert s["news"]["PROJ-12"][0]["kind"] == "comment"
+    v = c.get("/api/tickets/PROJ-12/comms", headers=H).json()
+    assert v["stale"] and "30 minuti" in v["events"][0]["detail"]
+    v = c.post("/api/tickets/PROJ-12/events/seen", headers=H).json()
+    assert v["events"] == [] and not v["stale"]
+    assert c.post("/api/tickets/sync", headers=H, json={"keys": "PROJ-12"}).status_code == 422

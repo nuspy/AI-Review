@@ -144,7 +144,7 @@ def test_other_languages_are_said_not_supported(tmp_path):
     _sh(w, "commit", "-qam", "b")
     cfg = configure(w, tmp_path)
     units, notes = testgen.pick_units(w, scopemod.build(w, "range", "HEAD~1..HEAD"), cfg)
-    assert units == [] and "solo per Python" in notes[0]
+    assert units == [] and "non supportati" in notes[0]
 
 
 def test_accept_writes_the_file_without_committing_and_guards_weak_and_duplicates(env):

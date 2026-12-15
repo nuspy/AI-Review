@@ -30,6 +30,28 @@ CREATE TABLE IF NOT EXISTS ticket_action(
   id INTEGER PRIMARY KEY AUTOINCREMENT, review_id INTEGER, key TEXT, kind TEXT, params TEXT, summary TEXT, head TEXT, event TEXT,
   status TEXT DEFAULT 'planned', idem TEXT UNIQUE, created REAL, decided REAL, executed REAL, response TEXT, error TEXT
 );
+-- Collegamenti a mano ticket -> codice (file, o file + simbolo): restano sempre nel pre-studio e nei report.
+CREATE TABLE IF NOT EXISTS ticket_code_link(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT, file TEXT, symbol TEXT DEFAULT '', reason TEXT DEFAULT '', created REAL,
+  UNIQUE(key, file, symbol)
+);
+-- Bozze di messaggi (email o commento sul ticket): nascono `draft` e partono solo dopo `approved` dall'utente.
+CREATE TABLE IF NOT EXISTS draft_message(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT, channel TEXT, to_addr TEXT DEFAULT '', subject TEXT DEFAULT '', body TEXT,
+  status TEXT DEFAULT 'draft', created REAL, approved REAL, sent REAL, error TEXT DEFAULT ''
+);
+-- Registro di tutto cio' che e' stato davvero inviato (o tentato).
+CREATE TABLE IF NOT EXISTS message_log(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, draft_id INTEGER, key TEXT, channel TEXT, to_addr TEXT, subject TEXT, ok INTEGER, detail TEXT, at REAL
+);
+-- Novita' sui ticket (nuovi commenti, cambio di stato) viste da `aigit ticket sync` o da un webhook.
+CREATE TABLE IF NOT EXISTS ticket_event(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT, kind TEXT, detail TEXT, source TEXT, created REAL, seen INTEGER DEFAULT 0
+);
+-- Un push che aspetta di arrivare sul remote (finalizzatore).
+CREATE TABLE IF NOT EXISTS push_watch(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, sha TEXT, remote TEXT, ref TEXT, branch TEXT, keys TEXT, status TEXT, started REAL, finished REAL, note TEXT DEFAULT ''
+);
 """
 
 
@@ -105,3 +127,26 @@ def set_comment_id(store, key: str, cid: str) -> None:
                      "ON CONFLICT(key) DO UPDATE SET comment_id=excluded.comment_id, updated=excluded.updated",
                      (key, cid, time.time()))
     store.db.commit()
+
+
+# --- collegamenti a mano ticket -> codice --------------------------------------------
+def link_put(store, key: str, file: str, symbol: str = "", reason: str = "") -> None:
+    ensure(store)
+    store.db.execute("INSERT INTO ticket_code_link(key, file, symbol, reason, created) VALUES(?,?,?,?,?) "
+                     "ON CONFLICT(key, file, symbol) DO UPDATE SET reason=excluded.reason", (key, file, symbol, reason, time.time()))
+    store.db.commit()
+
+
+def link_del(store, key: str, file: str, symbol: str = "") -> bool:
+    ensure(store)
+    cur = store.db.execute("DELETE FROM ticket_code_link WHERE key=? AND file=? AND symbol=?", (key, file, symbol))
+    store.db.commit()
+    return cur.rowcount > 0
+
+
+def links_get(store, key: str | None = None) -> list[dict]:
+    ensure(store)
+    q, a = "SELECT key, file, symbol, reason, created FROM ticket_code_link", ()
+    if key:
+        q, a = q + " WHERE key=?", (key,)
+    return [dict(r) for r in store.db.execute(q + " ORDER BY key, file, symbol", a)]

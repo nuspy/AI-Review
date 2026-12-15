@@ -71,7 +71,10 @@
     const [busy, setBusy] = useState("");
     const [editing, setEditing] = useState({});     // path -> testo in modifica
     const [confirm, setConfirm] = useState("");     // "" | "all" | path
+    const [onBranch, setOnBranch] = useState(false);   // applica su un ramo nuovo (git switch -c), mai un commit
+    const [branchName, setBranchName] = useState("");
     const fix = s.data;
+    const isTicket = !!fix && String(fix.fingerprint || "").startsWith("ticket-implement:");
 
     async function act(name, fn, ok) {
       setBusy(name);
@@ -133,7 +136,9 @@
       ${fix.status !== "discarded" && fix.status !== "applied" && html`<div className="fix-actions">
         ${confirm === "all"
           ? html`<span className="row grow"><span>${risky ? "La verifica non è riuscita: applico lo stesso? " : ""}Scrivo ${pending.length} file nel progetto, senza commit.</span>
-              <button className="primary" disabled=${!!busy} onClick=${() => act("apply", () => api("POST", `/fixes/${fix.id}/apply`, { force: risky }), (d) => `Scritto: ${d.written.join(", ")}`)}>Sì, sostituisci tutto</button>
+              <label className="check"><input type="checkbox" checked=${onBranch} onChange=${(e) => setOnBranch(e.target.checked)} /> su un ramo nuovo</label>
+              ${onBranch && html`<input type="text" aria-label="Nome del ramo" style=${{ width: 220 }} value=${branchName} placeholder=${isTicket ? "automatico: CHIAVE-titolo" : "nome del ramo"} onChange=${(e) => setBranchName(e.target.value)} />`}
+              <button className="primary" disabled=${!!busy || (onBranch && !isTicket && !branchName.trim())} onClick=${() => act("apply", () => api("POST", `/fixes/${fix.id}/apply`, { force: risky, ...(onBranch ? { branch: branchName.trim() || "auto" } : {}) }), (d) => `Scritto: ${d.written.join(", ")}` + (d.branch ? ` sul ramo nuovo ${d.branch}` : ""))}>Sì, sostituisci tutto</button>
               <button onClick=${() => setConfirm("")}>No</button></span>`
           : html`<button className="primary" disabled=${!!busy || !pending.length} onClick=${() => setConfirm("all")}>⇄ ${risky ? "Applica comunque" : "Sostituisci tutto"}</button>`}
         <button disabled=${!!busy} onClick=${() => act("verify", () => api("POST", `/fixes/${fix.id}/verify`), (d) => "Verifica: " + (VERD_IT[d.verification] || d.verification))}>${busy === "verify" ? html`<span className="spin"></span>` : "✓"} Verifica di nuovo</button>
@@ -142,6 +147,7 @@
       <details className="cmds"><summary>Gli stessi comandi da terminale</summary>
         <div><code>aigit fix show ${fix.id}</code> rivedere</div>
         <div><code>aigit fix apply ${fix.id}</code> sostituire tutto nel progetto (nessun commit)</div>
+        <div><code>aigit fix apply ${fix.id} --branch${isTicket ? "" : " NOME"}</code> farlo su un ramo nuovo</div>
         <div><code>aigit fix apply ${fix.id} --file ${fix.files[0] ? fix.files[0].path : "<percorso>"}</code> sostituire un solo file</div>
         <div><code>aigit fix discard ${fix.id}</code> scartare</div>
       </details>
@@ -242,7 +248,7 @@
     const counts = {}; rv.findings.filter((f) => f.status === "open").forEach((f) => { counts[f.severity_label] = (counts[f.severity_label] || 0) + 1; });
     const flag = (k, label, title) => html`<label className="check" title=${title}><input type="checkbox" checked=${o[k]} onChange=${(e) => setO({ ...o, [k]: e.target.checked })} /> ${label}</label>`;
     return html`<div>
-      <div className="row"><h1 className="grow" style=${{ margin: 0 }}>Review #${rv.id} <span className="muted" style=${{ fontWeight: 400 }}>${rv.scope}</span></h1>
+      <div className="row"><h1 className="grow" style=${{ margin: 0, overflowWrap: "anywhere", minWidth: 0 }}>Review #${rv.id} <span className="muted" style=${{ fontWeight: 400 }}>${rv.scope}</span></h1>
         <span className=${"chip " + (rv.blocked ? "block" : "ok")}>${rv.blocked ? "PUSH BLOCCATO" : "push consentito"}</span></div>
       <p className="row">${["critical", "high", "medium", "low", "info"].filter((k) => counts[k]).map((k) => html`<span key=${k}><${Sev} label=${k} /> ${counts[k]}</span>`)}
         ${!Object.keys(counts).length && html`<span className="muted">nessun problema aperto</span>`}</p>
@@ -654,6 +660,72 @@
     </div>`;
   }
 
+  const DRAFT_ST = { draft: ["✎", "bozza", ""], approved: ["✔", "approvata", "ok"], sent: ["✔", "inviata", "ok"], failed: ["✘", "invio fallito", "block"], discarded: ["–", "scartata", ""] };
+  function DraftCard({ dr, act, confirm, setConfirm, busy }) {
+    const [f, setF] = useState({ to: dr.to_addr, subject: dr.subject, body: dr.body });
+    useEffect(() => { setF({ to: dr.to_addr, subject: dr.subject, body: dr.body }); }, [dr.id, dr.to_addr, dr.subject, dr.body, dr.status]);
+    const st = DRAFT_ST[dr.status] || ["?", dr.status, ""];
+    const dirty = f.to !== dr.to_addr || f.subject !== dr.subject || f.body !== dr.body;
+    const done = dr.status === "sent" || dr.status === "discarded";
+    const email = dr.channel === "email";
+    return html`<li className="card" style=${{ listStyle: "none" }}>
+      <div className="row"><span className=${"chip " + st[2]}><span aria-hidden="true">${st[0]}</span> ${st[1]}</span><b>${email ? "Email" : "Commento sul ticket"}</b><span className="muted">#${dr.id}</span></div>
+      ${email && html`<div style=${{ marginTop: 6 }}><label className="muted" htmlFor=${"to" + dr.id}>A (indirizzi separati da virgola)</label>
+        <input id=${"to" + dr.id} type="text" style=${{ width: "100%", boxSizing: "border-box" }} disabled=${done} value=${f.to} onChange=${(e) => setF({ ...f, to: e.target.value })} />
+        <label className="muted" htmlFor=${"su" + dr.id}>Oggetto</label>
+        <input id=${"su" + dr.id} type="text" style=${{ width: "100%", boxSizing: "border-box" }} disabled=${done} value=${f.subject} onChange=${(e) => setF({ ...f, subject: e.target.value })} /></div>`}
+      <label className="muted" htmlFor=${"bo" + dr.id}>Testo</label>
+      <textarea id=${"bo" + dr.id} rows="8" style=${{ width: "100%", boxSizing: "border-box" }} disabled=${done} value=${f.body} onChange=${(e) => setF({ ...f, body: e.target.value })}></textarea>
+      ${dr.error && html`<p className="banner" style=${{ overflowWrap: "anywhere" }}>${dr.error}</p>`}
+      ${!done && html`<div className="row" style=${{ marginTop: 6 }}>
+        <button disabled=${!!busy || !dirty} onClick=${() => act("save" + dr.id, () => api("PUT", `/tickets/drafts/${dr.id}`, f), () => "Bozza salvata")}>Salva</button>
+        ${confirm === dr.id
+          ? html`<span className="row grow"><span>${email ? `Mando davvero questa email a ${dr.to_addr || "?"}.` : "Pubblico davvero questo commento sul ticket."}</span>
+              <button className="primary" disabled=${!!busy || dirty} onClick=${() => act("send" + dr.id, () => api("POST", `/tickets/drafts/${dr.id}/send`, { approve: true, expect_body: dr.body, expect_to: dr.to_addr }), (x) => x.result.ok ? x.result.message : "Non inviata: " + x.result.error)}>Sì, invia</button>
+              <button onClick=${() => setConfirm(0)}>No</button></span>`
+          : html`<button className="primary" disabled=${!!busy || dirty} onClick=${() => setConfirm(dr.id)}>Approva e invia…</button>`}
+        <button className="danger" disabled=${!!busy} onClick=${() => act("disc" + dr.id, () => api("POST", `/tickets/drafts/${dr.id}/discard`), () => "Bozza scartata")}>Scarta</button></div>`}
+      ${dirty && !done && html`<p className="muted">Hai modificato il testo: salva, rileggilo, poi approva. Si invia solo quello che hai salvato.</p>`}
+    </li>`;
+  }
+
+  function CommsPanel({ k, toast }) {
+    const [s, , setData] = useLoad(() => api("GET", `/tickets/${k}/comms`), [k]);
+    const [busy, setBusy] = useState("");
+    const [confirm, setConfirm] = useState(0);
+    const [lf, setLf] = useState({ file: "", symbol: "", reason: "" });
+    const d = s.data;
+    if (s.error) return html`<p className="banner">${s.error}</p>`;
+    if (!d) return html`<p className="muted"><span className="spin"></span> Carico…</p>`;
+    const act = (name, fn, ok) => { setBusy(name); return fn().then((x) => { setData(x); if (ok) toast(ok(x)); return true; }).catch((e) => { toast(e.message, true); return false; }).finally(() => { setBusy(""); setConfirm(0); }); };
+    const shown = d.drafts.filter((x) => x.status !== "discarded");
+    return html`<div style=${{ marginTop: 10 }}>
+      ${d.events.length > 0 && html`<div className="banner" role="status"><b>Novità sul ticket${d.stale ? " dopo il pre-studio" : ""}</b>
+        <ul style=${{ margin: "4px 0", paddingLeft: 20 }}>${d.events.map((e) => html`<li key=${e.id} style=${{ overflowWrap: "anywhere" }}>${{ comment: "nuovo commento", status: "stato cambiato", text: "testo cambiato" }[e.kind] || e.kind}: ${e.detail}</li>`)}</ul>
+        ${d.stale && html`<div>Il pre-studio è più vecchio di queste novità: «Rifai il pre-studio» se serve.</div>`}
+        <button disabled=${!!busy} onClick=${() => act("seen", () => api("POST", `/tickets/${k}/events/seen`), () => "Segnate come viste")}>Segna come viste</button></div>`}
+
+      <b>Comunicazioni</b>
+      <p className="muted">Qui prepari un'email o un commento con le domande. Sono bozze: non parte niente finché non premi «Approva e invia» su quella bozza. Posta: ${d.mail.configured ? html`${d.mail.from} via ${d.mail.host}` : html`non configurata (<code>aigit ticket mail-connect</code>)`}.</p>
+      <div className="row">
+        <button disabled=${!!busy} onClick=${() => act("e", () => api("POST", `/tickets/${k}/drafts`, { channel: "email", from_study: true }), () => "Bozza di email pronta (non inviata)")}>Bozza di email con le domande</button>
+        <button disabled=${!!busy} onClick=${() => act("c", () => api("POST", `/tickets/${k}/drafts`, { channel: "comment", from_study: true }), () => "Bozza di commento pronta (non pubblicata)")}>Bozza di commento con le domande</button></div>
+      ${d.recipients.length > 0 && html`<p className="muted">Indirizzi trovati nel ticket: ${d.recipients.join(", ")}</p>`}
+      <ul style=${{ padding: 0, margin: 0 }}>${shown.map((dr) => html`<${DraftCard} key=${dr.id} dr=${dr} act=${act} confirm=${confirm} setConfirm=${setConfirm} busy=${busy} />`)}</ul>
+      ${d.log.length > 0 && html`<details><summary>Registro degli invii (${d.log.length})</summary><ul style=${{ margin: "4px 0", paddingLeft: 20 }}>${d.log.slice().reverse().map((l) => html`<li key=${l.id} style=${{ overflowWrap: "anywhere" }}>${l.ok ? "✔" : "✘"} ${new Date(l.at * 1000).toLocaleString()} · ${l.detail}</li>`)}</ul></details>`}
+
+      <b style=${{ display: "block", marginTop: 12 }}>Codice collegato a mano</b>
+      <p className="muted">Un file (e magari una funzione) che sai già c'entrare: resta nel pre-studio anche se la ricerca o il modello non lo trovano.</p>
+      ${d.links.length > 0 && html`<ul style=${{ margin: "4px 0", paddingLeft: 20 }}>${d.links.map((l) => html`<li key=${l.file + l.symbol} style=${{ overflowWrap: "anywhere" }}><code>${l.file}</code>${l.symbol && html` <code>${l.symbol}</code>`} ${l.reason && html`<span className="muted">${l.reason}</span>`}
+        <button disabled=${!!busy} aria-label=${"Scollega " + l.file} onClick=${() => act("u" + l.file, () => api("DELETE", `/tickets/${k}/links?file=${encodeURIComponent(l.file)}&symbol=${encodeURIComponent(l.symbol)}`), () => "Collegamento tolto")}>✕</button></li>`)}</ul>`}
+      <div className="row">
+        <label className="muted" htmlFor=${"lf" + k}>File</label><input id=${"lf" + k} type="text" style=${{ width: 200, maxWidth: "100%" }} placeholder="src/app.py" value=${lf.file} onChange=${(e) => setLf({ ...lf, file: e.target.value })} />
+        <label className="muted" htmlFor=${"ls" + k}>Funzione</label><input id=${"ls" + k} type="text" style=${{ width: 130, maxWidth: "100%" }} placeholder="facoltativa" value=${lf.symbol} onChange=${(e) => setLf({ ...lf, symbol: e.target.value })} />
+        <label className="muted" htmlFor=${"lr" + k}>Perché</label><input id=${"lr" + k} type="text" style=${{ width: 200, maxWidth: "100%" }} placeholder="facoltativo" value=${lf.reason} onChange=${(e) => setLf({ ...lf, reason: e.target.value })} />
+        <button disabled=${!!busy || !lf.file.trim()} onClick=${() => act("l", () => api("POST", `/tickets/${k}/links`, lf), () => "Collegato").then((ok) => ok && setLf({ file: "", symbol: "", reason: "" }))}>Collega</button></div>
+    </div>`;
+  }
+
   const LVL_IT = { low: "basso", medium: "medio", high: "alto" };
   function StudyPanel({ k, reload, toast }) {
     const [s, , setData] = useLoad(() => api("GET", `/tickets/${k}/study`), [k]);
@@ -684,9 +756,10 @@
         <button className=${d.exists ? "" : "primary"} disabled=${busy} onClick=${run}>${busy ? html`<span className="spin"></span>` : "↻"} ${d.exists ? "Rifai il pre-studio" : "Fai il pre-studio"}</button>
         ${d.exists && html`<button disabled=${busy} onClick=${openDoc}>Apri il documento con i diagrammi</button>`}
         ${pl && html`<button disabled=${busy} onClick=${implement}>Proponi un'implementazione</button>`}
-        ${u && u.questions.length > 0 && html`<button disabled=${busy} onClick=${mail}>Bozza di email con le domande</button>`}</div>
+        ${u && u.questions.length > 0 && html`<button disabled=${busy} onClick=${mail}>Bozza nel tuo programma di posta</button>`}</div>
       ${pl && html`<p className="muted">L'implementazione è una proposta come le correzioni: la vedi come diff, la modifichi e la applichi tu; non c'è mai un commit.</p>`}
       ${d.exists && html`<p className="muted" style=${{ overflowWrap: "anywhere" }}>Documento: <code>${d.path}</code></p>`}
+      <${CommsPanel} k=${k} toast=${toast} />
     </div>`;
   }
 
@@ -741,7 +814,9 @@
         <p>Collegamenti salvati su questo PC: ${d.connections.length ? d.connections.map((n) => html`<code key=${n}>${n}</code> `) : html`<span className="muted">nessuno (<code>aigit ticket connect</code>)</span>`}</p>
         <p className="muted">Per accenderla, in <code>.aigit/config.yml</code>: <code>tickets: {"{"}enabled: true, connection: NOME{"}"}</code>.</p></section></div>`;
     return html`<div>
-      <div className="row"><h1 className="grow" style=${{ margin: 0 }}>Ticket</h1><button disabled=${busy} onClick=${reload}>↻ Ricarica</button></div>
+      <div className="row"><h1 className="grow" style=${{ margin: 0 }}>Ticket</h1>
+        <button disabled=${busy} onClick=${() => { setBusy(true); api("POST", "/tickets/sync", {}).then((x) => { const n = Object.values(x.news).reduce((a, v) => a + v.length, 0); const bad = Object.keys(x.errors).length; toast(`Letti ${x.checked} ticket: ${n ? n + " novità" : "nessuna novità"}${bad ? `, ${bad} non letti` : ""}`, !!bad); }).catch((e) => toast(e.message, true)).finally(() => setBusy(false)); }}>Controlla novità (solo lettura)</button>
+        <button disabled=${busy} onClick=${reload}>↻ Ricarica</button></div>
       <p className="muted">${d.review_id ? `Dalla review #${d.review_id}` : "Nessuna review ha ancora citato un ticket"} · collegamento ${d.connection ? html`<code>${d.connection}</code>${d.connection_public ? ` (${d.connection_public.variant || d.connection_public.type})` : " non trovato su questo PC"}` : "non impostato"}${d.conformance ? "" : " · giudizio sui criteri spento"}</p>
       <p className="muted">Nulla arriva al sistema di ticket senza il tuo «Approva», azione per azione, e poi «Esegui».</p>
       ${d.notes.map((n, i) => html`<p key=${i} className="banner" style=${{ overflowWrap: "anywhere" }}>${n}</p>`)}
