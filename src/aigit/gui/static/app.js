@@ -439,6 +439,25 @@
         onChange=${(e) => setDraft(e.target.value)} onBlur=${commit} onKeyDown=${(e) => { if (e.key === "Enter") commit(); }} /></div>`;
   }
 
+  function LensText({ id, toast, onChange }) {
+    const [open, setOpen] = useState(false);
+    const [s, , setData] = useLoad(() => (open ? api("GET", `/lenses/${id}`) : Promise.resolve(null)), [open, id]);
+    const [text, setText] = useState(null);
+    const [busy, setBusy] = useState("");
+    useEffect(() => { if (s.data) setText(s.data.text); }, [s.data]);
+    const d = s.data;
+    const save = () => { setBusy("save"); api("PUT", `/lenses/${id}`, { text }).then(() => { toast("Lente salvata in .aigit/lenses/"); setData({ ...d, text, override: true }); onChange(); }).catch((e) => toast(e.message, true)).finally(() => setBusy("")); };
+    const reset = () => { setBusy("reset"); api("DELETE", `/lenses/${id}`).then(() => { toast("Ripristinata la lente predefinita"); setOpen(false); setTimeout(() => setOpen(true), 0); onChange(); }).catch((e) => toast(e.message, true)).finally(() => setBusy("")); };
+    return html`<details onToggle=${(e) => setOpen(e.target.open)} style=${{ marginLeft: 28 }}><summary className="muted">Testo della lente</summary>
+      ${open && s.error && html`<p className="banner">${s.error}</p>`}
+      ${open && d && text !== null && html`<div><label className="muted" htmlFor=${"lt-" + id}>Intestazione YAML (id, name, category, blocking, max_severity…) e istruzioni per il modello. L'id non si cambia.</label>
+        <textarea id=${"lt-" + id} className="mono editor" spellCheck=${false} rows="14" value=${text} onChange=${(e) => setText(e.target.value)}></textarea>
+        <div className="row" style=${{ margin: "6px 0" }}><button className="primary" disabled=${!!busy || text === d.text} onClick=${save}>${busy === "save" ? html`<span className="spin"></span>` : "💾"} Salva</button>
+          ${d.override && d.has_default && html`<button disabled=${!!busy} onClick=${reset}>Ripristina la predefinita</button>`}
+          ${d.override && html`<span className="chip">versione del progetto</span>`}</div></div>`}
+    </details>`;
+  }
+
   function SettingsPage({ toast }) {
     const [s, reload, setData] = useLoad(() => api("GET", "/settings"), []);
     const [busy, setBusy] = useState(false);
@@ -461,8 +480,9 @@
 
       <section className="card"><h2 style=${{ margin: "0 0 6px" }}>Lenti di revisione</h2>
         ${d.lenses.map((l) => html`<div key=${l.id}><label className="check"><input type="checkbox" checked=${l.enabled} disabled=${busy} onChange=${(e) => toggleLens(l.id, e.target.checked)} />
-          <span><b>${l.name}</b> <span className="chip">${l.category}</span> <span className="chip">${l.blocking ? "può bloccare" : "solo consigli"}</span> <span className="chip">${l.source}</span></span></label></div>`)}
-        <p className="muted">Per cambiare il testo di una lente: file Markdown in <code>.aigit/lenses/</code>.</p></section>
+          <span><b>${l.name}</b> <span className="chip">${l.category}</span> <span className="chip">${l.blocking ? "può bloccare" : "solo consigli"}</span> <span className="chip">${l.source}</span></span></label>
+          <${LensText} id=${l.id} toast=${toast} onChange=${reload} /></div>`)}
+        <p className="muted">Il testo modificato resta nel progetto, in <code>.aigit/lenses/</code> (si può versionare); «Ripristina» torna a quello predefinito.</p></section>
 
       <section className="card"><h2 style=${{ margin: "0 0 6px" }}>Analizzatori</h2>
         ${Object.entries(d.analyzers).map(([n, a]) => html`<div key=${n} className="row"><label className="check grow"><input type="checkbox" checked=${a.enabled} disabled=${busy} onChange=${(e) => save(`analyzers.${n}.enabled`, e.target.checked)} /> ${n}</label>

@@ -24,14 +24,25 @@ class Lens:
 
 
 def _parse(path: Path, source: str) -> Lens:
-    text = path.read_text(encoding="utf-8")
-    if not text.startswith("---"):
-        raise ValueError(f"{path.name}: manca l'intestazione --- ... ---")
+    return parse_text(path.read_text(encoding="utf-8"), path.name, source)
+
+
+def parse_text(text: str, name: str = "lente", source: str = "progetto") -> Lens:
+    """La lente scritta in `text`; ValueError con il motivo se l'intestazione o il corpo non vanno."""
+    if not text.startswith("---") or text.count("---") < 2:
+        raise ValueError(f"{name}: manca l'intestazione --- ... ---")
     _, head, body = text.split("---", 2)
-    meta = yaml.safe_load(head) or {}
+    try:
+        meta = yaml.safe_load(head) or {}
+    except yaml.YAMLError as e:
+        raise ValueError(f"{name}: intestazione non valida ({e})") from e
+    if not isinstance(meta, dict):
+        raise ValueError(f"{name}: l'intestazione deve essere un elenco chiave: valore")
     for k in ("id", "name", "category"):
         if k not in meta:
-            raise ValueError(f"{path.name}: manca «{k}» nell'intestazione")
+            raise ValueError(f"{name}: manca «{k}» nell'intestazione")
+    if not body.strip():
+        raise ValueError(f"{name}: il testo della lente e' vuoto")
     return Lens(str(meta["id"]), str(meta["name"]), str(meta["category"]), body.strip(), str(meta.get("version", "1")),
                 str(meta.get("max_severity", "high")), bool(meta.get("blocking", True)),
                 list(meta.get("languages") or []), files=list(meta.get("files") or []), source=source)

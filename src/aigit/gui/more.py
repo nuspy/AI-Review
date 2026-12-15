@@ -107,6 +107,49 @@ def register(app: FastAPI, repo: Path, ctx, fail) -> None:
     lock = threading.Lock()
     graph_cache: dict = {}
 
+    # ------------------------------------------------------------------ testo delle lenti
+    def _lens_file(lens_id: str) -> Path:
+        if not re.fullmatch(r"[a-z0-9_-]{1,40}", lens_id) or lens_id not in load_lenses(repo):
+            fail(404, "lente sconosciuta")
+        return repo / ".aigit" / "lenses" / f"{lens_id}.md"
+
+    @app.get("/api/lenses/{lens_id}")
+    def lens_get(lens_id: str, c=Depends(ctx)):
+        from ..llm.lenses import BUILTIN
+        mine = _lens_file(lens_id)
+        base = BUILTIN / f"{lens_id}.md"
+        src = mine if mine.is_file() else base
+        if not src.is_file():
+            fail(404, "questa lente esiste solo nel progetto ma il file non c'e' piu'")
+        return {"id": lens_id, "text": src.read_text(encoding="utf-8").replace("\r\n", "\n"), "override": mine.is_file(), "has_default": base.is_file()}
+
+    @app.put("/api/lenses/{lens_id}")
+    def lens_put(lens_id: str, body: dict = Body(...), c=Depends(ctx)):
+        from ..llm.lenses import parse_text
+        mine = _lens_file(lens_id)
+        text = body.get("text")
+        if not isinstance(text, str) or len(text) > 30_000:
+            fail(422, "testo non valido o troppo grande")
+        try:
+            lens = parse_text(text.replace("\r\n", "\n"), f"{lens_id}.md")
+        except ValueError as e:
+            fail(422, str(e))
+        if lens.id != lens_id:
+            fail(422, f"l'id nell'intestazione e' «{lens.id}»: deve restare «{lens_id}»")
+        mine.parent.mkdir(parents=True, exist_ok=True)
+        mine.write_bytes(text.replace("\r\n", "\n").encode("utf-8"))
+        return {"saved": True, "override": True}
+
+    @app.delete("/api/lenses/{lens_id}")
+    def lens_reset(lens_id: str, c=Depends(ctx)):
+        """Toglie la versione del progetto e torna a quella predefinita (se la lente e' solo del progetto non si tocca)."""
+        from ..llm.lenses import BUILTIN
+        mine = _lens_file(lens_id)
+        if not (BUILTIN / f"{lens_id}.md").is_file():
+            fail(409, "questa lente esiste solo nel progetto: non ha una versione predefinita da ripristinare")
+        mine.unlink(missing_ok=True)
+        return {"override": False}
+
     # ------------------------------------------------------------------ scelta dello scope
     @app.get("/api/git/refs")
     def refs(c=Depends(ctx)):
