@@ -302,3 +302,31 @@ def test_coverage_reports_failing_tests(tmp_path):
     _cov_project(tmp_path, passing=False)
     r = az.coverage_tool.Coverage({"timeout_s": 300}).analyze(scope_of(tmp_path, ["calc.py"]))
     assert [(f.rule_id, f.severity) for f in r.findings] == [("tests-failed", Severity.HIGH)]
+
+
+# ---- uscite VERE registrate (staticcheck, gosec, PMD 7.30, Semgrep 1.189 su Windows): i parser restano agganciati al formato reale
+import pathlib as _pl
+import sys as _sys
+
+import pytest as _pytest
+
+REAL = _pl.Path(__file__).parent / "fixtures" / "real"
+
+
+def test_semgrep_real_output_has_no_fake_evidence():
+    out = semgrep_mod.parse_semgrep((REAL / "semgrep.json").read_text(encoding="utf-8"))
+    assert [(f.rule_id, f.line_start, f.category) for f in out] == [("print-debug", 2, "lint"), ("eval-use", 3, "security")]
+    assert all(f.evidence == "" for f in out)                                  # «requires login» e' un segnaposto, non codice
+
+
+@_pytest.mark.skipif(_sys.platform != "win32", reason="le uscite registrate hanno percorsi Windows")
+def test_staticcheck_gosec_pmd_real_output():
+    from aigit.analyzers import go_tools, java_tools
+    base = _pl.Path(r"C:\TEMP\gomod")
+    sc = go_tools.parse_staticcheck((REAL / "staticcheck.jsonl").read_text(encoding="utf-8"), base, base)
+    assert sorted((f.rule_id, f.line_start) for f in sc) == [("S1008", 17), ("SA4000", 17), ("SA4017", 27)] and all(f.file == "main.go" for f in sc)
+    gs = go_tools.parse_gosec((REAL / "gosec.json").read_text(encoding="utf-8"), base, base)
+    assert sorted((f.rule_id, f.line_start) for f in gs) == [("G204", 12), ("G401", 24), ("G501", 4)] and all("CWE" in f.message for f in gs)
+    jb = _pl.Path(r"C:\TEMP\javademo")
+    pm = java_tools.parse_pmd((REAL / "pmd.json").read_text(encoding="utf-8"), jb)
+    assert len(pm) == 7 and {f.file for f in pm} == {"src/App.java"} and "EmptyCatchBlock" in {f.rule_id for f in pm}

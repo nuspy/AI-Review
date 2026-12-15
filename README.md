@@ -30,7 +30,7 @@ The pre-push hook calls the same pipeline, so a plain `git push` is gated too. I
 - **C#:** `dotnet build` with the .NET analyzers (CAxxxx security and quality rules) and the compiler warnings (CSxxxx).
 - **JavaScript and TypeScript:** your project's own ESLint, with your own configuration. aigit never downloads code from the network inside a hook: without ESLint installed or a configuration it says why and skips.
 - **Java:** PMD, which reads sources without compiling (good for Spring/Maven projects whose dependencies are not resolved here).
-- **Any language:** Semgrep (off by default: it downloads its rules from a registry; not supported on Windows).
+- **Any language:** Semgrep (off by default: `p/default` downloads its rules from a registry, a local rules file works offline; it installs with pip on Windows too).
 - **Test coverage (Python):** runs your tests under `coverage` and checks two thresholds, `min_total` (whole project) and `min_changed` (the executable lines your push touches), reporting the uncovered new lines file by file; a failing test is a finding of its own. Off by default because it runs the test suite (`analyzers.coverage.enabled: true`, thresholds in `.aigit/config.yml`; `0` means do not check).
 - **Secrets:** Gitleaks, when installed (a missing tool is reported and skipped, never silently ignored).
 
@@ -220,7 +220,7 @@ pre-push gate, ticket reading with approved write-back (Jira Cloud and Data Cent
 - A generated, verified implementation from the pre-study, and sending questions by email. GitLab and Linear are not written; the provider interface is there for them.
 - Generated tests exist for Python/pytest only, are tried with a mutation check but not measured for coverage gained, and have not been tried with a real model; other languages are not covered.
 
-**Analyzers for other languages, honestly:** `go vet`, Clippy, `dotnet build` and ESLint were run for real on this machine and their parsers are tested on the recorded output. staticcheck, gosec, PMD and Semgrep are implemented from the formats their documentation describes and tested on sample output, but **not yet run with the real tools** (not installed here): expect to fix a detail the first time. SpotBugs and Checkstyle (which need a build) and Java rules beyond PMD's quickstart set are not covered.
+**Analyzers for other languages, honestly:** `go vet`, Clippy, `dotnet build`, ESLint, **staticcheck, gosec, PMD 7.30 and Semgrep 1.189** were all run for real on this machine, on small projects with known defects, and the findings match what each tool prints (3 and 3 for the Go tools, 7 and 7 for PMD, 2 for Semgrep with a local rules file); the recorded real outputs are test fixtures. That says the parsers and the commands are right, not how well each tool's default rules suit your project. SpotBugs and Checkstyle (which need a build) and Java rules beyond PMD's quickstart set are not covered.
 
 **Honest limits:** the LLM stage has been exercised against a simulated OpenAI-compatible server, not yet against a real model, so confidence thresholds and prompt sizes are untuned. The code graph links references by name and is not a type checker. The PDF export has been validated structurally but its pages have not been inspected by eye.
 
