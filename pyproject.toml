@@ -18,7 +18,7 @@ llm = ["llmswitch"]
 gui = ["fastapi>=0.110", "uvicorn>=0.29"]
 # Analizzatori Python che il progetto stesso puo' lanciare.
 analyzers = ["ruff", "bandit", "coverage"]
-test = ["pytest>=8.0"]
+test = ["pytest>=8.0", "graphql-core>=3"]
 
 [project.scripts]
 aigit = "aigit.cli:main"

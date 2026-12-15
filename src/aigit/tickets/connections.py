@@ -77,10 +77,16 @@ def open_provider(name: str, conns: dict[str, dict] | None = None) -> TicketProv
     if kind == "github":
         from .github import GithubProvider
         return GithubProvider(conn)
+    if kind == "gitlab":
+        from .gitlab import GitlabProvider
+        return GitlabProvider(conn)
+    if kind == "linear":
+        from .linear import LinearProvider
+        return LinearProvider(conn)
     if kind == "fake":
         from .fake import FakeTicketProvider
         return FakeTicketProvider(path=conn.get("path") or None)
-    raise TicketError(f"tipo di sistema «{kind}» non supportato (jira | github | fake)")
+    raise TicketError(f"tipo di sistema «{kind}» non supportato (jira | github | gitlab | linear | fake)")
 
 
 def provider_for_project(cfg: dict) -> TicketProvider | None:

@@ -81,6 +81,37 @@ def cmd_ticket(args) -> int:
                 else:
                     raise TicketError("serve --token-env NOME_VARIABILE (consigliato) oppure --token")
                 open_provider(args.name, {args.name: conn})
+            elif args.type == "gitlab":
+                if not args.project:
+                    raise TicketError("--project obbligatorio (gruppo/nome o id numerico del progetto)")
+                conn.update(project=args.project)
+                if args.url:
+                    conn["base_url"] = args.url.rstrip("/")            # self-managed: https://gitlab.azienda.it/api/v4
+                if args.key_prefix:
+                    conn["key_prefix"] = args.key_prefix
+                if args.no_verify_tls:
+                    conn["verify_tls"] = False
+                if args.token_env:
+                    conn["token_env"] = args.token_env
+                elif args.token:
+                    conn["token"] = args.token
+                else:
+                    raise TicketError("serve --token-env NOME_VARIABILE (consigliato) oppure --token")
+                open_provider(args.name, {args.name: conn})
+            elif args.type == "linear":
+                if args.team:
+                    conn["team"] = args.team
+                if args.url:
+                    conn["base_url"] = args.url
+                if args.auth:
+                    conn["auth"] = args.auth
+                if args.token_env:
+                    conn["token_env"] = args.token_env
+                elif args.token:
+                    conn["token"] = args.token
+                else:
+                    raise TicketError("serve --token-env NOME_VARIABILE (consigliato) oppure --token")
+                open_provider(args.name, {args.name: conn})
             elif args.type == "fake":
                 conn["path"] = str(Path(args.path or f"{args.name}.json").resolve())
             save(args.name, conn)
@@ -227,7 +258,7 @@ def add_parser(sub) -> None:
 
     a = ts.add_parser("connect", help="salva un collegamento (le credenziali stanno fuori dal repository)")
     a.add_argument("name")
-    a.add_argument("--type", default="jira", choices=["jira", "github", "fake"])
+    a.add_argument("--type", default="jira", choices=["jira", "github", "gitlab", "linear", "fake"])
     a.add_argument("--variant", default="cloud", choices=["cloud", "datacenter"], help="Jira Cloud (REST v3) o Data Center/Server (REST v2)")
     a.add_argument("--url", help="indirizzo base, es. https://azienda.atlassian.net")
     a.add_argument("--user", help="Cloud: email dell'account; Data Center con --auth basic: nome utente")
@@ -237,7 +268,9 @@ def add_parser(sub) -> None:
     a.add_argument("--criteria-field", help="id del campo personalizzato dei criteri di accettazione, es. customfield_10042")
     a.add_argument("--no-verify-tls", action="store_true", help="accetta certificati non validi (solo per un Data Center interno)")
     a.add_argument("--repo", help="solo GitHub: proprietario/nome del repository delle issue")
-    a.add_argument("--key-prefix", help="solo GitHub: prefisso delle chiavi di aigit (default GH, cioe' GH-123)")
+    a.add_argument("--key-prefix", help="solo GitHub/GitLab: prefisso delle chiavi di aigit (default GH o GL, cioe' GH-123 / GL-123)")
+    a.add_argument("--team", help="solo Linear: chiave del team (es. ENG) in cui creare i ticket")
+    a.add_argument("--project", help="solo GitLab: percorso (gruppo/nome) o id numerico del progetto")
     a.add_argument("--path", help="solo per il tipo fake: file JSON dove vivono i ticket di prova")
     a = ts.add_parser("connections", help="collegamenti salvati (senza segreti)")
     a.add_argument("--json", action="store_true")
