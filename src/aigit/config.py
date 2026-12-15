@@ -96,6 +96,11 @@ DEFAULTS: dict[str, Any] = {
         },
         "create_for_deferred": {"project": "", "issue_type": "Task"},   # propone un ticket per ogni problema rinviato
     },
+    "testgen": {                       # test proposti dal modello (pytest): mai nel progetto senza il tuo accetta
+        "max_units": 5,                # funzioni per volta
+        "timeout": 120,                # secondi per l'esecuzione di un test generato
+        "tests_dir": "tests",
+    },
     "report": {"enabled": True, "auto_export": [], "browser": "", "dir": ".aigit/reports", "max_nodes": 30, "depth": 1, "snippet_lines": 3},
     "paths": {"exclude": [".git", ".venv", "venv", "node_modules", "target", "build", "dist", "__pycache__", ".aigit"]},
 }

@@ -139,6 +139,7 @@ git push                           # now gated
 | `aigit report` · `aigit export --format md\|md-img\|html\|pdf\|sarif\|json\|bundle` | the review document |
 | `aigit push` / `commit` | `git push` / `git commit` with the checks |
 | `aigit ticket connect\|connections\|test\|show\|search\|keys\|criteria\|check\|study\|actions\|approve\|reject\|edit\|run` | tickets, see below |
+| `aigit tests generate\|list\|show\|accept\|discard` | tests proposed by the model, proved in a copy, accepted by you |
 | `aigit skill install\|show\|path` | the agent skill (see below) |
 
 ## Tickets (Jira Cloud and Data Center)
@@ -175,6 +176,22 @@ tickets:
 
 **Honestly:** the Jira adapter was written from Atlassian's documentation and tested against a small Jira stand-in served over real HTTP (it rejects what the real product rejects: ADF vs plain text, the removed `/search` on Cloud, paging, auth headers, rate limits), and against an in-memory fake. It has **not been run against a real Jira**: the first connection may need a detail fixed (a custom field, a workflow with required screens on a transition). The pre-study prompts were exercised with a scripted model, not with a real one, so the quality of its summaries and plans is untested; there is no email channel (Jira Cloud often hides addresses) and no generated implementation yet. The GUI tab was run in a real browser against the stand-in (desktop width and a 390 px frame: no horizontal scroll, five-item bottom bar, approve → confirm → run wrote only the approved actions); it has not been tried against a real Jira. No ticket pre-study.
 
+## Generated tests (pytest)
+
+`aigit tests generate` asks the model for tests, proves them, and **only proposes** them; nothing enters the project without `aigit tests accept N` (or the «Accetta» button on the GUI page «Test»), and aigit never commits.
+
+```
+aigit tests generate --scope staged          # changed functions that no test mentions
+aigit tests generate --ticket PROJ-12        # one functional test per acceptance criterion
+aigit tests list | show N | accept N | discard N
+```
+
+- **Targets.** Python functions and classes touched by the scope, public, and not already named by any test (`--all-units` lifts that). Other languages are said to be unsupported, not guessed.
+- **Every proposal is tried in a temporary copy of the project.** A static filter rejects tests with no assertion, with network, subprocess, `eval` or file removal (it is a filter, **not a sandbox**: the test then runs on your machine, in the copy, with your Python). An import or syntax error is repaired once, showing the error to the model.
+- **Mutation check.** For a function, the test must **fail when the body of the function is emptied**. If it passes anyway it is marked `weak`: it proves nothing about that function and `accept` refuses it without `--force`.
+- States: `verified` (passes, and fails on the emptied function) · `passed` (passes; ticket tests have no single function to empty) · `weak` · `failing` (fails on the current code: a real bug or a wrong test, a person decides) · `error` · `unsafe` (never run) · `skipped` (the model says it cannot be tested without a service) · `unverified`.
+- It uses the `fix` role of the model registry. The file name is `tests/test_<module>_<function>_aigit.py`, never overwriting an existing file.
+
 ## Use it from an AI agent
 
 `aigit skill install` copies a skill (`SKILL.md`) into `~/.claude/skills/aigit-review/`, where Claude Code and compatible agents pick it up (`--dir` installs it elsewhere, `--force` overwrites a modified copy). It tells the agent when to run `aigit`, which commands answer in JSON (`review`, `gate`, `findings`, `mark`, `unmark`, `fix propose|show|apply|discard|list`, `deps`), how to read a finding, and the working order: review, triage, propose a fix, show the diff, apply it only after you agree, review again. The agent does not commit, push or bypass the hook on its own, and applying a fix or marking a finding is left to you. A test parses every command in the skill's table with the real command-line parser, so the skill cannot drift from the tool.
@@ -191,7 +208,7 @@ pre-push gate, ticket reading with approved write-back (Jira Cloud and Data Cent
 **Not built yet:**
 - Charts in the GUI (a treemap by folder, the dependency graph, severity by category), the tests tab, editing a lens's text and adding a provider from the page. What exists is listed above.
 - A generated, verified implementation from the pre-study, and sending questions by email. Other ticket systems (GitHub Issues, GitLab, Linear) are not written; the provider interface is there for them.
-- Generated tests.
+- Generated tests exist for Python/pytest only, are tried with a mutation check but not measured for coverage gained, and have not been tried with a real model; other languages are not covered.
 
 **Analyzers for other languages, honestly:** `go vet`, Clippy, `dotnet build` and ESLint were run for real on this machine and their parsers are tested on the recorded output. staticcheck, gosec, PMD and Semgrep are implemented from the formats their documentation describes and tested on sample output, but **not yet run with the real tools** (not installed here): expect to fix a detail the first time. SpotBugs and Checkstyle (which need a build) and Java rules beyond PMD's quickstart set are not covered.
 

@@ -732,6 +732,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_fix)
     from .ticket_cli import add_parser as _add_ticket
     _add_ticket(sub)
+    from .tests_cli import add_parser as _add_tests
+    _add_tests(sub)
     s = sub.add_parser("skill", help="skill per agenti (Claude Code e simili): installa, mostra, percorso")
     ks = s.add_subparsers(dest="skill_cmd", required=True)
     a = ks.add_parser("install", help="copia SKILL.md in ~/.claude/skills/aigit-review (o nella cartella data)")

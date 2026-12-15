@@ -416,7 +416,7 @@
     const toggleLens = (id, on) => save("llm.lenses", d.lenses.filter((l) => (l.id === id ? on : l.enabled)).map((l) => l.id));
     return html`<div>
       <h1>Impostazioni</h1>
-      <p><a href="#/spec">Regole del progetto (reviews.md) →</a></p>
+      <p className="row"><a href="#/spec" className="btn">Regole del progetto (reviews.md) →</a> <a href="#/tests" className="btn">Test proposti →</a></p>
       <p className="muted">Si salvano subito in <code>.aigit/config.yml</code> (valgono per tutti i branch: un branch finisce comunque in main).</p>
       ${GROUPS.map(([title, keys]) => html`<section key=${title} className="card"><h2 style=${{ margin: "0 0 6px" }}>${title}</h2>
         ${keys.map((k) => html`<${Field} key=${k} k=${k} sc=${d.schema[k]} value=${d.values[k]} save=${save} busy=${busy} />`)}
@@ -671,6 +671,43 @@
     </div>`;
   }
 
+  // ---------------------------------------------------------------- test proposti
+  const TEST_ST = { verified: ["✔", "verificato", "ok"], passed: ["✔", "passa", "ok"], weak: ["!", "debole: non prova nulla", "warn"], failing: ["✘", "fallisce sul codice attuale", "block"],
+    error: ["✘", "errore", "block"], unsafe: ["⛔", "rifiutato, mai eseguito", "block"], skipped: ["–", "non testabile", ""], unverified: ["?", "non provato", "warn"], discarded: ["–", "scartato", ""] };
+  function TestsPage({ toast }) {
+    const [s, , setData] = useLoad(() => api("GET", "/tests"), []);
+    const [busy, setBusy] = useState("");
+    const [scope, setScope] = useState("staged");
+    const [ticket, setTicket] = useState("");
+    const d = s.data;
+    if (s.error) return html`<p className="banner">${s.error}</p>`;
+    if (!d) return html`<p className="muted"><span className="spin"></span> Carico…</p>`;
+    const act = (name, fn, ok) => { setBusy(name); fn().then((x) => { setData(x); toast(typeof ok === "function" ? ok(x) : ok); }).catch((e) => toast(e.message, true)).finally(() => setBusy("")); };
+    const gen = () => act("gen", () => api("POST", "/tests/generate", ticket.trim() ? { ticket: ticket.trim().toUpperCase() } : { scope }), (x) => x.made.length ? `${x.made.length} proposte` : (x.notes[0] || "Nessuna proposta"));
+    return html`<div>
+      <h1>Test proposti</h1>
+      <p className="muted">Il modello scrive un test per le funzioni cambiate che nessun test nomina (solo Python/pytest) o uno per ogni criterio di un ticket. Ogni test è provato in una copia del progetto; per le funzioni deve anche <b>fallire quando la funzione viene svuotata</b>. Niente entra nel progetto senza «Accetta», e non c'è mai un commit.</p>
+      <section className="card"><div className="row">
+        <label htmlFor="ts" className="muted">Cosa</label>
+        <select id="ts" value=${scope} disabled=${!!busy || !!ticket.trim()} onChange=${(e) => setScope(e.target.value)}><option value="staged">file in staging</option><option value="range:@{u}..HEAD">il push in corso</option><option value="commit:HEAD">l'ultimo commit</option></select>
+        <label htmlFor="tk" className="muted">oppure ticket</label><input id="tk" type="text" style=${{ width: 130 }} placeholder="PROJ-123" value=${ticket} disabled=${!!busy} onChange=${(e) => setTicket(e.target.value)} />
+        <button className="primary" disabled=${!!busy} onClick=${gen}>${busy === "gen" ? html`<span className="spin"></span> Genero e provo…` : "Genera"}</button></div></section>
+      ${!d.items.length && html`<p className="muted">Nessuna proposta ancora.</p>`}
+      <ul style=${{ padding: 0, margin: 0 }}>${d.items.map((t) => { const st = TEST_ST[t.status] || ["?", t.status, ""];
+        return html`<li key=${t.id} className="card" style=${{ listStyle: "none" }}>
+          <div className="row"><span className=${"chip " + st[2]}><span aria-hidden="true">${st[0]}</span> ${st[1]}</span><b>${t.symbol || (t.ticket + " " + t.criterion)}</b>${t.accepted ? html`<span className="chip ok">accettato</span>` : null}</div>
+          <div className="muted" style=${{ overflowWrap: "anywhere" }}>${t.file}${t.path ? " → " : ""}<code>${t.path}</code></div>
+          ${t.notes && html`<p style=${{ margin: "6px 0", overflowWrap: "anywhere" }}>${t.notes}</p>`}
+          ${t.content && html`<details><summary>Vedi il test</summary><pre className="code" style=${{ padding: 10, whiteSpace: "pre" }}>${t.content}</pre>${t.output && html`<pre className="code" style=${{ padding: 10 }}>${t.output}</pre>`}</details>`}
+          ${!t.accepted && !["unsafe", "skipped", "error", "discarded"].includes(t.status) && t.content && html`<div className="row" style=${{ marginTop: 6 }}>
+            ${["weak", "failing", "unverified"].includes(t.status)
+              ? html`<button disabled=${!!busy} onClick=${() => act("a" + t.id, () => api("POST", `/tests/${t.id}/accept`, { force: true }), (x) => `Scritto ${x.written}`)}>Accetta lo stesso</button>`
+              : html`<button className="primary" disabled=${!!busy} onClick=${() => act("a" + t.id, () => api("POST", `/tests/${t.id}/accept`, {}), (x) => `Scritto ${x.written}`)}>Accetta</button>`}
+            <button disabled=${!!busy} onClick=${() => act("d" + t.id, () => api("POST", `/tests/${t.id}/discard`), "Scartato")}>Scarta</button></div>`}
+        </li>`; })}</ul>
+    </div>`;
+  }
+
   // ---------------------------------------------------------------- app
   function App() {
     const route = useRoute();
@@ -687,7 +724,7 @@
         <a href="#/new" aria-current=${page === "new" ? "page" : undefined}><span aria-hidden="true">▶</span>Nuova</a>
         <a href="#/libs" aria-current=${page === "libs" ? "page" : undefined}><span aria-hidden="true">▦</span>Librerie</a>
         <a href="#/tickets" aria-current=${page === "tickets" ? "page" : undefined}><span aria-hidden="true">☑</span>Ticket</a>
-        <a href="#/settings" aria-current=${["settings", "spec"].includes(page) ? "page" : undefined}><span aria-hidden="true">⚙</span>Impostazioni</a></nav>
+        <a href="#/settings" aria-current=${["settings", "spec", "tests"].includes(page) ? "page" : undefined}><span aria-hidden="true">⚙</span>Impostazioni</a></nav>
       <main>
         ${st.error && html`<p className="banner">${st.error}</p>`}
         ${state && (page === "review") && html`<${ReviewPage} id=${route.id} reviews=${state.reviews} toast=${toast} />`}
@@ -697,6 +734,7 @@
         ${page === "new" && html`<${NewReviewPage} toast=${toast} />`}
         ${page === "libs" && html`<${LibsPage} toast=${toast} />`}
         ${page === "tickets" && html`<${TicketsPage} toast=${toast} />`}
+        ${page === "tests" && html`<${TestsPage} toast=${toast} />`}
         ${page === "settings" && html`<${SettingsPage} toast=${toast} />`}
       </main>
       ${toastMsg && html`<div className=${"toast" + (toastMsg.err ? " err" : "")} role="status" aria-live="polite">${toastMsg.msg}</div>`}
