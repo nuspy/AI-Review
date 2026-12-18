@@ -106,7 +106,7 @@ def _stub_body(text: str, ext: str, kinds: set[str], name: str, line: int, repla
     if not found:
         return None
     body = found[0].child_by_field_name("body")
-    if body is None:
+    if body is None or src[body.start_byte:body.start_byte + 1] != b"{":          # niente corpo, o corpo «a espressione»: non si puo' svuotare
         return None
     if prepend:
         return (src[:body.start_byte + 1] + f" {replacement}; ".encode("utf-8") + src[body.start_byte + 1:]).decode("utf-8")

@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse
 
 from ..llm import LlmGateway
 from ..llm.gateway import LlmUnavailable
-from ..tickets import actions, criteria as crit, db, events, messages, stage as tstage, study
+from ..tickets import actions, criteria as crit, db, events, messages, reconcile, stage as tstage, study
 from ..tickets.base import Issue, TicketError
 from ..tickets.connections import load_all, provider_for_project, public
 
@@ -260,6 +260,22 @@ def register(app: FastAPI, repo: Path, ctx, fail) -> None:
         if keys is not None and not (isinstance(keys, list) and all(isinstance(k, str) for k in keys)):
             fail(422, "«keys» deve essere una lista di chiavi")
         return events.sync(store, provider, keys)
+
+    @app.get("/api/tickets/reconcile")
+    def reconcile_view(c=Depends(ctx)):
+        """Problemi che cambierebbero stato perche' il loro ticket e' stato chiuso o riaperto. Non cambia nulla."""
+        cfg, store = c
+        return {"proposals": reconcile.proposals(store, cfg)}
+
+    @app.post("/api/tickets/reconcile")
+    def reconcile_apply(body: dict = Body(...), c=Depends(ctx)):
+        """Applica le proposte indicate (solo stato locale del problema; nulla va al sistema di ticket)."""
+        cfg, store = c
+        fps = body.get("fingerprints")
+        if not (isinstance(fps, list) and fps and all(isinstance(f, str) for f in fps)):
+            fail(422, "«fingerprints» deve essere una lista di problemi: si applica solo a quelli indicati")
+        reconcile.apply(store, cfg, fps)
+        return {"proposals": reconcile.proposals(store, cfg)}
 
     @app.post("/api/tickets/{key}/events/seen")
     def events_seen(key: str, c=Depends(ctx)):

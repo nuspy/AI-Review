@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import config as cfgmod
 from .store import Store
-from .tickets import actions, criteria as crit, db, events, keys as keymod, messages, stage as tstage, study
+from .tickets import actions, criteria as crit, db, events, keys as keymod, messages, reconcile, stage as tstage, study
 from .tickets.base import Issue, TicketError
 from .tickets.connections import load_all, open_provider, public, remove, save
 
@@ -331,6 +331,30 @@ def _with_store(args, sub, repo, cfg, store) -> int:
             + [f"  ERRORE {k}: {m}" for k, m in res["errors"].items()]
         _out(args, res, "\n".join(lines))
         return 1 if res["errors"] else 0
+    if sub == "finding-link":
+        from .cli import _resolve_fp
+        fp = _resolve_fp(store, args.fingerprint)
+        if args.remove:
+            print("collegamento tolto" if reconcile.unlink(store, fp, args.key) else "collegamento inesistente")
+            return 0
+        reconcile.link(store, fp, args.key, "manual")
+        print(f"problema {fp[:8]} collegato a {args.key}: quando il ticket sara' chiuso `aigit ticket reconcile` proporra' di segnarlo corretto")
+        return 0
+    if sub == "reconcile":
+        from .cli import _resolve_fp
+        fps = [_resolve_fp(store, f) for f in args.fingerprints] or None
+        props = reconcile.proposals(store, cfg)
+        if fps is not None:
+            props = [p for p in props if p["fingerprint"] in fps]
+        if args.apply:
+            done = reconcile.apply(store, cfg, [p["fingerprint"] for p in props])
+            _out(args, {"applied": done}, "\n".join(f"#{p['fingerprint'][:8]} {p['from']} → {p['to']}  ({p['why']})" for p in done)
+                 or "niente da cambiare")
+            return 0
+        _out(args, {"proposals": props, "applied": False},
+             "\n".join(f"#{p['fingerprint'][:8]} {p['from']} → {p['to']}  {p['file']}  ({p['why']})" for p in props)
+             + ("\nnon e' cambiato nulla: per applicare `aigit ticket reconcile --apply`" if props else "niente da cambiare"))
+        return 0
     if sub == "events":
         rows = events.pending(store, args.key, include_seen=args.all)
         n = events.mark_seen(store, args.key) if args.mark_seen else 0
@@ -506,6 +530,14 @@ def add_parser(sub) -> None:
     a.add_argument("--json", action="store_true")
     a = ts.add_parser("sync", help="rilegge i ticket salvati (solo lettura) e registra le novita': nuovi commenti, stato cambiato")
     a.add_argument("keys", nargs="*")
+    a.add_argument("--json", action="store_true")
+    a = ts.add_parser("finding-link", help="collega un problema a un ticket gia' esistente (quelli creati da aigit si collegano da soli)")
+    a.add_argument("fingerprint")
+    a.add_argument("key")
+    a.add_argument("--remove", action="store_true")
+    a = ts.add_parser("reconcile", help="ticket chiuso -> problema collegato «corretto»: mostra cosa cambierebbe, con --apply lo fa")
+    a.add_argument("fingerprints", nargs="*")
+    a.add_argument("--apply", action="store_true")
     a.add_argument("--json", action="store_true")
     a = ts.add_parser("events", help="novita' sui ticket non ancora viste")
     a.add_argument("key", nargs="?")

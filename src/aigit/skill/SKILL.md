@@ -34,6 +34,8 @@ Always pass `--json` and read the JSON. Run every command from the repository ro
 | News on tickets (read-only) | `aigit ticket sync --json`, `aigit ticket events --json` | new comments, status changes; says nothing is written to the ticket system |
 | Draft the study's questions | `aigit ticket ask KEY --channel email --to a@b.com --json`, `aigit ticket drafts --json` | **drafts only**: nothing is sent |
 | Send a draft | `aigit ticket send <id> --approve` | **only after the user has read that draft and said yes**: it sends an email through their SMTP server or posts a comment; one draft at a time, logged |
+| Link a problem to an existing ticket | `aigit ticket finding-link <fingerprint> KEY` | tickets aigit created for deferred problems are linked on their own |
+| Ticket closed → problem fixed | `aigit ticket reconcile --json`, then `--apply` | shows what would change; only local state, **apply only on the user's yes** |
 | Pending ticket actions | `aigit ticket actions --json` | planned comments, transitions, labels, new tickets |
 | Decide on them | `aigit ticket approve <id> --json`, `aigit ticket reject <id> --json`, `aigit ticket run --json` | nothing reaches the ticket system before `approve` + `run` |
 | Propose tests for changed functions / ticket criteria | `aigit tests generate --scope staged --json`, `aigit tests generate --ticket KEY --json` | proposals with `status`; nothing is written to the project |
@@ -78,7 +80,7 @@ Drafts (`aigit ticket ask`) are not sent by creating them. `aigit ticket send <i
 
 ## Generated tests
 
-`aigit tests generate` only proposes. It covers Python (pytest), Go (`go test`) and JavaScript (`node --test`); other languages are reported as not supported. Show the test and its status to the user; `accept` only on their yes. A `verified` test passes and fails when the function is emptied; `weak` proves nothing, `failing` may be a real bug (tell the user, do not hide it by editing the test).
+`aigit tests generate` only proposes. It covers Python (pytest), Go (`go test`), JavaScript and TypeScript (`node --test`), Rust (`cargo test`), Java (JUnit through the project's Maven/Gradle) and C# (`dotnet test` in the project's test project); other languages are reported as not supported. Java and C# are not proven without the project's own build tools: say so when a proposal is `unverified`. Show the test and its status to the user; `accept` only on their yes. A `verified` test passes and fails when the function is emptied; `weak` proves nothing, `failing` may be a real bug (tell the user, do not hide it by editing the test).
 
 ## Project rules in `reviews.md`
 

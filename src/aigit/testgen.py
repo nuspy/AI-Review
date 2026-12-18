@@ -1,6 +1,7 @@
 """Generazione di test per le funzioni cambiate e per i criteri di un ticket. Fase 7.
 
-Linguaggi: Python (pytest), Go (`go test`) e JavaScript (`node --test`, senza librerie); per gli altri non genera nulla e lo dice.
+Linguaggi: Python (pytest), Go (`go test`), JavaScript e TypeScript (`node --test`, senza librerie), Rust (`cargo test`), Java (JUnit con Maven o Gradle)
+e C# (`dotnet test`); per gli altri non genera nulla e lo dice.
 Un test generato e' una PROPOSTA: non entra nel progetto finche' l'utente non lo accetta (`aigit tests accept`), e aigit non fa mai
 commit. Prima di mostrarlo lo si prova in una copia temporanea del progetto:
   - controllo statico: sintassi, almeno un'asserzione, niente rete, processi, cancellazioni o eval (NON e' un sandbox: e' un filtro);
@@ -17,6 +18,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -26,6 +28,7 @@ from typing import Callable
 
 from . import fixes, gitutil
 from . import testlangs as tl
+from . import testlangs_more as tm
 from .llm import LlmGateway
 from .llm.gateway import LlmUnavailable
 from .llm.redact import is_sensitive_file, redact
@@ -69,7 +72,8 @@ def _is_test_file(rel: str) -> bool:
     p = Path(rel)
     n = p.name
     return (bool({"tests", "test", "__tests__"} & set(p.parts)) or n.startswith("test_") or n.endswith("_test.py") or n == "conftest.py"
-            or n.endswith("_test.go") or bool(re.search(r"\.(test|spec)\.(js|mjs|cjs|jsx|ts|tsx)$", n)))
+            or n.endswith("_test.go") or bool(re.search(r"\.(test|spec)\.(js|mjs|cjs|jsx|ts|mts|tsx)$", n)) or n.endswith("_test.rs")
+            or bool(re.search(r"(Test|Tests|IT)\.(java|cs)$", n)) or any(x.endswith((".Tests", ".Test")) for x in p.parts[:-1]))
 
 
 def module_of(rel: str) -> str:
@@ -104,7 +108,7 @@ class Lang:
     sample: Callable[[Path], str]
     unit_block: Callable[[Path, Unit, str, str], str]      # (repo, unita', percorso del test, esempio di stile) -> blocco <unit>
     modules_hint: Callable[[Path, str, str], str]          # (repo, percorso del test, file sorgente) -> come importarlo
-    available: Callable[[], str | None]                    # perche' non si puo' provare (None = si puo')
+    available: Callable[[Path], str | None]                # (repo) -> perche' non si puo' provare (None = si puo')
     pickable: Callable[[Path, Unit], bool]                 # l'unita' si puo' testare da fuori?
     ext_note: str = ""
 
@@ -132,7 +136,7 @@ def _safe(stem: str) -> str:
     return re.sub(r"[^A-Za-z0-9_]", "_", stem)
 
 
-def _py_available() -> str | None:
+def _py_available(repo: Path | None = None) -> str | None:
     from .runtime import frozen
     if not frozen() and not importlib.util.find_spec("pytest"):
         return "pytest non e' installato in questo ambiente"
@@ -186,6 +190,132 @@ def _js_pickable(repo: Path, u: Unit) -> bool:
     return u.kind == "function_declaration" and tl.js_exported((repo / u.file).read_text(encoding="utf-8", errors="replace"), u.symbol.split(".")[0])
 
 
+def _node_test_sample(repo: Path, pat: str) -> str:
+    """Un esempio di stile: un test che usa node:test (un test jest o vitest porterebbe il modello fuori strada)."""
+    for f in gitutil.tracked_files(repo):
+        if re.search(pat, f) and (repo / f).is_file():
+            try:
+                t = (repo / f).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if "node:test" in t:
+                return redact("\n".join(t.splitlines()[:40]))[0]
+    return "(il progetto non ha ancora test con node:test)"
+
+
+def _ts_dest(repo: Path, cfg: dict, stem: str, src: str) -> str:
+    d = cfg.get("testgen", {}).get("tests_dir", "tests")
+    return _free_name(repo, lambda n: f"{d}/{_safe(stem)}_aigit{'' if n == 1 else n}.test.ts")
+
+
+def _ts_unit_block(repo: Path, u: Unit, rel: str, sample: str) -> str:
+    imp = tm.ts_import_line(_rel_import(rel, u.file), u.symbol.split(".")[0])
+    return (f"<unit>\nfile: {u.file}\nmodule_style: TypeScript ES modules (Node strips the types)\nimport_as: {imp}\n\n"
+            f"code:\n{redact(chr(10).join(u.lines))[0]}\n</unit>\n\n<sample>\n{sample}\n</sample>")
+
+
+def _ts_hint(repo: Path, rel: str, src: str) -> str:
+    return f"{tm.ts_import_line(_rel_import(rel, src), None)}   // TypeScript ES modules, keep the .ts extension"
+
+
+def _ts_pickable(repo: Path, u: Unit) -> bool:
+    return u.kind == "function_declaration" and tm.ts_exported((repo / u.file).read_text(encoding="utf-8", errors="replace"), u.symbol.split(".")[0])
+
+
+def _rs_dest(repo: Path, cfg: dict, stem: str, src: str) -> str:
+    c = tm.rs_crate(repo, src)
+    pre = ""
+    if c is not None:
+        r = c[0].resolve().relative_to(repo.resolve()).as_posix()
+        pre = "" if r in ("", ".") else r + "/"
+    return _free_name(repo, lambda n: f"{pre}tests/{_safe(stem)}_aigit{'' if n == 1 else n}.rs")
+
+
+def _rs_unit_block(repo: Path, u: Unit, rel: str, sample: str) -> str:
+    c = tm.rs_crate(repo, u.file)
+    return (f"<unit>\nfile: {u.file}\ncrate: {c[1] if c else '?'}\nimport_as: {tm.rs_import_line(repo, u.file, u.symbol.split('.')[-1])}\n\n"
+            f"code:\n{redact(chr(10).join(u.lines))[0]}\n</unit>\n\n<sample>\n{sample}\n</sample>")
+
+
+def _rs_hint(repo: Path, rel: str, src: str) -> str:
+    return f"{tm.rs_import_line(repo, src, None)}   // public API of the crate only; module file {src}"
+
+
+def _rs_pickable(repo: Path, u: Unit) -> bool:
+    return (u.kind == "function_item" and u.symbol != "main" and not u.lines[0][:1].isspace() and tm.rs_public_fn(u.lines)
+            and tm.rs_module(repo, u.file) is not None)
+
+
+def _test_class(rel: str) -> str:
+    return Path(rel).stem
+
+
+def _java_dest(repo: Path, cfg: dict, stem: str, src: str) -> str:
+    d = tm.java_dest_dir(repo, src, (repo / src).read_text(encoding="utf-8", errors="replace"))
+    return _free_name(repo, lambda n: f"{d}/{_safe(stem)}Aigit{'' if n == 1 else n}Test.java")
+
+
+def _java_unit_block(repo: Path, u: Unit, rel: str, sample: str) -> str:
+    text = (repo / u.file).read_text(encoding="utf-8", errors="replace")
+    cls = tm._enclosing(text, ".java", u.start, "class_declaration") or Path(u.file).stem
+    imports = "\n".join(l for l in text.splitlines() if l.lstrip().startswith("import "))
+    return (f"<unit>\nfile: {u.file}\npackage: {tm.java_package(text)}\nframework: {tm.java_framework(repo, u.file)}\ntest_class: {_test_class(rel)}\n"
+            f"class_under_test: {cls}\nimports of the file:\n{redact(imports)[0]}\n\ncode:\n{redact(chr(10).join(u.lines))[0]}\n</unit>\n\n<sample>\n{sample}\n</sample>")
+
+
+def _java_hint(repo: Path, rel: str, src: str) -> str:
+    text = (repo / src).read_text(encoding="utf-8", errors="replace")
+    return (f"{src} (package {tm.java_package(text) or '(default)'}, same package; framework {tm.java_framework(repo, src)}; "
+            f"the test class must be named {_test_class(rel)})")
+
+
+def _java_pickable(repo: Path, u: Unit) -> bool:
+    return u.kind in ("class_declaration", "method_declaration") and tm.java_pickable(u.lines, u.kind)
+
+
+def _cs_dest(repo: Path, cfg: dict, stem: str, src: str) -> str:
+    proj = tm.cs_test_project(repo, src)
+    d = proj.parent.resolve().relative_to(repo.resolve()).as_posix() if proj is not None else cfg.get("testgen", {}).get("tests_dir", "tests")
+    return _free_name(repo, lambda n: f"{'' if d in ('', '.') else d + '/'}{_safe(stem)}Aigit{'' if n == 1 else n}Tests.cs")
+
+
+def _cs_unit_block(repo: Path, u: Unit, rel: str, sample: str) -> str:
+    text = (repo / u.file).read_text(encoding="utf-8", errors="replace")
+    cls = tm._enclosing(text, ".cs", u.start, "class_declaration") or Path(u.file).stem
+    usings = "\n".join(l for l in text.splitlines() if l.lstrip().startswith("using ") and l.rstrip().endswith(";"))
+    return (f"<unit>\nfile: {u.file}\nnamespace: {tm.cs_namespace(text)}\nframework: {tm.cs_framework(tm.cs_test_project(repo, u.file))}\ntest_class: {_test_class(rel)}\n"
+            f"class_under_test: {cls}\nusings of the file:\n{redact(usings)[0]}\n\ncode:\n{redact(chr(10).join(u.lines))[0]}\n</unit>\n\n<sample>\n{sample}\n</sample>")
+
+
+def _cs_hint(repo: Path, rel: str, src: str) -> str:
+    text = (repo / src).read_text(encoding="utf-8", errors="replace")
+    return (f"{src} (namespace {tm.cs_namespace(text) or '(global)'}; framework {tm.cs_framework(tm.cs_test_project(repo, src))}; "
+            f"the test class must be named {_test_class(rel)})")
+
+
+def _cs_pickable(repo: Path, u: Unit) -> bool:
+    return u.kind in ("class_declaration", "method_declaration") and tm.cs_pickable(u.lines, u.kind)
+
+
+def _java_available(repo: Path) -> str | None:
+    why = tm.java_available()
+    if why:
+        return why
+    if shutil.which("mvn") or shutil.which("gradle") or any((repo / n).is_file() for n in ("mvnw", "mvnw.cmd", "gradlew", "gradlew.bat")):
+        return None
+    return "ne' Maven ne' Gradle (ne' i loro wrapper) sono disponibili: il test non si potrebbe provare"
+
+
+def _cs_available(repo: Path) -> str | None:
+    why = tm.cs_available()
+    if why:
+        return why
+    if not any(f.endswith(".csproj") and "Microsoft.NET.Test.Sdk" in (repo / f).read_text(encoding="utf-8", errors="replace")
+               for f in gitutil.tracked_files(repo) if (repo / f).is_file()):
+        return "nessun progetto di test .NET (xunit, nunit o mstest) nel repository"
+    return None
+
+
 _LANGS: dict[str, Lang] | None = None
 
 
@@ -200,11 +330,25 @@ def langs() -> dict[str, Lang]:
             "go": Lang("go", (".go",), ("function_declaration",), tl.GO_UNIT, tl.GO_SCENARIO, tl.go_unsafe, tl.go_run, tl.go_infra,
                        lambda text, symbol, line: tl.go_stub(text, symbol, line), tl.go_coverage, tl.go_inconclusive, _go_dest,
                        lambda repo: _style_sample_for(repo, lambda f: f.endswith("_test.go")), _go_unit_block, _go_hint,
-                       lambda: tl.tool_missing("go") and "go non e' nel PATH", lambda repo, u: u.kind == "function_declaration" and u.symbol != "main" and u.symbol != "init"),
+                       lambda repo: tl.tool_missing("go") and "go non e' nel PATH", lambda repo, u: u.kind == "function_declaration" and u.symbol != "main" and u.symbol != "init"),
             "javascript": Lang("javascript", tl.JS_EXTS, ("function_declaration",), tl.JS_UNIT, tl.JS_SCENARIO, tl.js_unsafe, tl.js_run, tl.js_infra,
                                lambda text, symbol, line: tl.js_stub(text, symbol, line), lambda *a: "", lambda out: False, _js_dest,
                                lambda repo: _style_sample_for(repo, lambda f: bool(re.search(r"\.(test|spec)\.(js|mjs|cjs)$", f))), _js_unit_block, _js_hint,
-                               lambda: tl.tool_missing("node") and "node non e' nel PATH", _js_pickable),
+                               lambda repo: tl.tool_missing("node") and "node non e' nel PATH", _js_pickable),
+            "typescript": Lang("typescript", tm.TS_EXTS, ("function_declaration",), tm.TS_UNIT, tm.TS_SCENARIO, tm.ts_unsafe, tm.ts_run, tm.ts_infra,
+                               lambda text, symbol, line: tm.ts_stub(text, symbol, line), lambda *a: "", lambda out: False, _ts_dest,
+                               lambda repo: _node_test_sample(repo, r"\.(test|spec)\.m?ts$"), _ts_unit_block, _ts_hint,
+                               lambda repo: tm.ts_available(), _ts_pickable),
+            "rust": Lang("rust", (".rs",), ("function_item",), tm.RS_UNIT, tm.RS_SCENARIO, tm.rs_unsafe, tm.rs_run, tm.rs_infra,
+                         lambda text, symbol, line: tm.rs_stub(text, symbol, line), lambda *a: "", tm.rs_inconclusive, _rs_dest,
+                         lambda repo: _style_sample_for(repo, lambda f: f.endswith(".rs") and "/tests/" in "/" + f), _rs_unit_block, _rs_hint,
+                         lambda repo: tl.tool_missing("cargo") and "cargo non e' nel PATH", _rs_pickable),
+            "java": Lang("java", (".java",), ("class_declaration", "method_declaration"), tm.JAVA_UNIT, tm.JAVA_SCENARIO, tm.java_unsafe, tm.java_run, tm.java_infra,
+                         lambda text, symbol, line: tm.java_stub(text, symbol, line), lambda *a: "", tm.java_inconclusive, _java_dest,
+                         lambda repo: _style_sample_for(repo, lambda f: f.endswith(".java")), _java_unit_block, _java_hint, _java_available, _java_pickable),
+            "csharp": Lang("csharp", (".cs",), ("class_declaration", "method_declaration"), tm.CS_UNIT, tm.CS_SCENARIO, tm.cs_unsafe, tm.cs_run, tm.cs_infra,
+                           lambda text, symbol, line: tm.cs_stub(text, symbol, line), lambda *a: "", tm.cs_inconclusive, _cs_dest,
+                           lambda repo: _style_sample_for(repo, lambda f: f.endswith(".cs")), _cs_unit_block, _cs_hint, _cs_available, _cs_pickable),
         }
     return _LANGS
 
@@ -226,19 +370,19 @@ def pick_units(repo: Path, scope, cfg: dict, *, include_tested: bool = False) ->
             continue
         L = lang_of(f)
         if L is None:
-            if Path(f).suffix in (".ts", ".tsx", ".java", ".rs", ".cs", ".kt", ".php", ".rb"):
+            if Path(f).suffix in (".tsx", ".kt", ".php", ".rb", ".swift", ".c", ".cpp", ".h"):
                 unsupported.add(Path(f).suffix)
             continue
         if L.name not in enabled:
             notes.append(f"{L.name}: spento in testgen.languages")
             continue
-        why = L.available()
+        why = L.available(repo)
         if why:
             notes.append(f"{L.name}: {why}, salto i file {L.exts[0]}")
             continue
         by_lang.setdefault(L.name, []).append(f)
     if unsupported and not by_lang:
-        notes.append(f"i test si generano per Python, Go e JavaScript: nessun file di questi linguaggi nello scope ({', '.join(sorted(unsupported))} non supportati)")
+        notes.append(f"i test si generano per Python, Go, JavaScript, TypeScript, Rust, Java e C#: nessun file di questi linguaggi nello scope ({', '.join(sorted(unsupported))} non supportati)")
     out: list[Unit] = []
     for name, files in by_lang.items():
         L = langs()[name]
@@ -256,8 +400,10 @@ def pick_units(repo: Path, scope, cfg: dict, *, include_tested: bool = False) ->
             if not include_tested and _referenced_by_tests(repo, sym):
                 continue
             out.append(u)
-        if hidden and name == "javascript":
-            notes.append(f"javascript: {hidden} funzioni non esportate o non dichiarate con `function` non si possono provare da fuori")
+        if hidden and name in ("javascript", "typescript"):
+            notes.append(f"{name}: {hidden} funzioni non esportate o non dichiarate con `function` non si possono provare da fuori")
+        elif hidden and name in ("rust", "java", "csharp"):
+            notes.append(f"{name}: {hidden} unita' non pubbliche (o fuori da un crate libreria) non si possono provare da fuori")
     limit = int(cfg.get("testgen", {}).get("max_units", 5))
     if len(out) > limit:
         notes.append(f"{len(out) - limit} unita' in piu' non considerate (testgen.max_units: {limit})")
@@ -348,7 +494,7 @@ def _validate(obj):
     if obj.get("skip"):
         return {"skip": str(obj["skip"])[:300]}
     c = obj.get("content")
-    if not isinstance(c, str) or not re.search(r"def test|func Test|\b(test|it)\s*\(", c):
+    if not isinstance(c, str) or not re.search(r"def test|func Test|\b(test|it)\s*\(|#\[test\]|@Test\b|\[(Fact|Theory|Test|TestMethod)\b", c):
         raise ValueError("serve «content» con il modulo di test (funzioni test)")
     cov = [str(x)[:200] for x in (obj.get("covers") or []) if isinstance(x, (str, int, float))][:10]
     return {"content": c.replace("\r\n", "\n").strip() + "\n", "covers": cov}
@@ -433,7 +579,7 @@ def _coverage(tmp: Path, rel: str, src: str, first: int, last: int, timeout: int
 def verify(repo: Path, cfg: dict, rel: str, content: str, unit: tuple[str, str, int, int] | None, lang: Lang | None = None) -> tuple[str, str, str]:
     """(stato, uscita, nota). `unit` = (file, simbolo, prima riga, ultima riga) per la prova di mutazione e la copertura."""
     L = lang or langs()["python"]
-    why = L.available()
+    why = L.available(repo)
     if why:
         return "unverified", "", why
     tcfg = cfg.get("testgen", {})
@@ -446,7 +592,7 @@ def verify(repo: Path, cfg: dict, rel: str, content: str, unit: tuple[str, str, 
         (tmp / rel).write_text(content, encoding="utf-8")
         ok, out = L.run(tmp, rel, timeout)
         if ok is None:
-            return "unverified", out, "il test non e' terminato"
+            return "unverified", out, (out.splitlines()[0][:200] if out and not out.startswith("timeout") else "il test non e' terminato")
         if not ok:
             return ("error" if L.infra(out) else "failing"), out, ""
         if unit is None:
@@ -520,11 +666,11 @@ def generate_for_scope(store, gw: LlmGateway, cfg: dict, repo: Path, scope, *, i
     return {"proposals": made, "notes": notes}
 
 
-def _ticket_lang(code: list[str]) -> tuple[Lang | None, list[str]]:
+def _ticket_lang(code: list[str], repo: Path) -> tuple[Lang | None, list[str]]:
     """Il linguaggio del primo file di codice provabile e i file di quel linguaggio (per Go: solo la cartella del primo, e' un pacchetto)."""
     for f in code:
         L = lang_of(f)
-        if L is not None and not L.available():
+        if L is not None and not L.available(repo):
             same = [x for x in code if lang_of(x) is L and not _is_test_file(x)]
             if L.name == "go":
                 same = [x for x in same if Path(x).parent == Path(f).parent]
@@ -548,9 +694,9 @@ def generate_for_ticket(store, gw: LlmGateway, cfg: dict, repo: Path, key: str, 
             from .tickets.base import Issue
             code = [f["file"] for f in study.candidates(repo, Issue.from_dict(cached["data"]), cfg["paths"]["exclude"])
                     if lang_of(f["file"]) and not _is_test_file(f["file"])]
-    L, code = _ticket_lang(code)
+    L, code = _ticket_lang(code, repo)
     if L is None or not code:
-        return {"proposals": [], "notes": [f"{key}: nessun file Python, Go o JavaScript provabile collegato al ticket (aigit ticket study {key})"]}
+        return {"proposals": [], "notes": [f"{key}: nessun file di un linguaggio provabile (Python, Go, JavaScript, TypeScript, Rust, Java, C#) collegato al ticket (aigit ticket study {key})"]}
     if L.name not in set(cfg.get("testgen", {}).get("languages") or ["python"]):
         return {"proposals": [], "notes": [f"{key}: {L.name} e' spento in testgen.languages"]}
     scen = {t["criterion"]: t["scenario"] for t in ((saved or {}).get("data", {}).get("plan") or {}).get("tests", [])}
@@ -583,6 +729,8 @@ def accept(store, repo: Path, tid: int, *, allow_unverified: bool = False) -> st
     if t["accepted"]:
         raise ValueError(f"proposta #{tid} gia' accettata in {t['path']}")
     rel, n = t["path"], 1
+    if t["path"].endswith((".java", ".cs")) and (repo / rel).exists():     # il nome della classe e' scritto nel file: non si puo' rinominare
+        raise ValueError(f"{rel} esiste gia': rigenera la proposta")
     while (repo / rel).exists():                       # due proposte per la stessa funzione: mai sovrascrivere, si prende il nome libero
         n += 1
         rel = re.sub(r"_aigit\d*(?=(\.test)?\.\w+$|_test\.go$)", f"_aigit{n}", t["path"])

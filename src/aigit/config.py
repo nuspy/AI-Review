@@ -102,7 +102,7 @@ DEFAULTS: dict[str, Any] = {
         "max_units": 5,                # funzioni per volta
         "timeout": 120,                # secondi per l'esecuzione di un test generato
         "tests_dir": "tests",
-        "languages": ["python", "go", "javascript"],   # linguaggi in cui si generano test (servono go / node installati per provarli)
+        "languages": ["python", "go", "javascript", "typescript", "rust", "java", "csharp"],   # linguaggi in cui si generano test (servono i loro strumenti per provarli)
     },
     "report": {"enabled": True, "auto_export": [], "browser": "", "dir": ".aigit/reports", "max_nodes": 30, "depth": 1, "snippet_lines": 3},
     "paths": {"exclude": [".git", ".venv", "venv", "node_modules", "target", "build", "dist", "__pycache__", ".aigit"]},

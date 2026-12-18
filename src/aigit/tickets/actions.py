@@ -105,7 +105,7 @@ def plan(store, cfg: dict, *, review_id: int, keys: list[str], head: str, branch
                           "description": redact(f"Problema rinviato dalla review #{review_id}.\n"
                                                 f"Dove: {r['file']}:{r['line_start']}\nRegola: {r['source']}:{r['rule_id']}\n"
                                                 f"Gravita': {r['severity']}\n\n{r['message']}")[0],
-                          "labels": ["aigit"]}
+                          "labels": ["aigit"], "fingerprint": r["fingerprint"]}
                 i = _add(store, review_id, keys[0], "create_issue", params, f"nuovo ticket per il problema rinviato: {params['summary']}",
                          _idem("deferred", r["fingerprint"]))      # una sola volta per problema, in ogni push
                 ids += [i] if i else []
@@ -192,6 +192,9 @@ def execute(store, provider: TicketProvider, action_id: int) -> dict:
         elif row["kind"] == "create_issue":
             new = provider.create_issue(p["project"], p["summary"], p["description"], p.get("issue_type", "Task"), p.get("labels"))
             msg = f"creato {new}"
+            if p.get("fingerprint"):
+                from . import reconcile
+                reconcile.link(store, p["fingerprint"], new, "action")
             if p.get("link_to"):
                 try:
                     provider.link_issues(new, p["link_to"])

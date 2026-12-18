@@ -69,9 +69,11 @@ def refresh(store, provider, key: str, source: str) -> list[tuple[str, str]]:
 
 
 def sync(store, provider, keys: list[str] | None = None) -> dict:
-    """Rilegge i ticket salvati (o quelli indicati). Un ticket che non si legge non ferma gli altri."""
+    """Rilegge i ticket salvati (o quelli indicati) e quelli collegati a un problema (creati da aigit per un problema rinviato: cosi' si vede quando
+    vengono chiusi). Un ticket che non si legge non ferma gli altri."""
+    from . import reconcile
     result: dict = {"checked": 0, "news": {}, "errors": {}}
-    for key in keys or db.cached_keys(store):
+    for key in keys or sorted(set(db.cached_keys(store)) | {l["key"] for l in reconcile.links(store)}):
         try:
             news = refresh(store, provider, key, "sync")
         except TicketError as e:

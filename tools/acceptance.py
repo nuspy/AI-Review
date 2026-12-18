@@ -45,6 +45,9 @@ GO_TEST = ('package calc\n\nimport "testing"\n\nfunc TestClamp(t *testing.T) {\n
            '\tif got, _ := Clamp(99, 0, 10); got != 10 {\n\t\tt.Errorf("got %d", got)\n\t}\n}\n')
 JS_TEST = ("const test = require('node:test');\nconst assert = require('node:assert/strict');\nconst { clamp } = require('../calc.js');\n\n"
            "test('limiti', () => {\n  assert.equal(clamp(5, 0, 10), 5);\n  assert.equal(clamp(99, 0, 10), 10);\n});\n")
+TS_TEST = ("import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { clamp } from '../src/calc.ts';\n\n"
+           "test('limiti', () => {\n  assert.equal(clamp(5, 0, 10), 5);\n  assert.equal(clamp(99, 0, 10), 10);\n});\n")
+RS_TEST = ("use calc_lib::calc::clamp;\n\n#[test]\nfn limiti() {\n    assert_eq!(clamp(5, 0, 10), Ok(5));\n    assert_eq!(clamp(99, 0, 10), Ok(10));\n}\n")
 GOOD_TEST = "from calc import clamp\n\n\ndef test_clamp():\n    assert clamp(5, 0, 10) == 5\n    assert clamp(-1, 0, 10) == 0\n    assert clamp(99, 0, 10) == 10\n"
 
 
@@ -100,6 +103,10 @@ def fake_llm(ctx: Ctx) -> None:
                 out = {"content": GO_TEST, "covers": ["limiti"]}
             elif "JavaScript test module for one exported" in system:
                 out = {"content": JS_TEST, "covers": ["limiti"]}
+            elif "TypeScript test module for one exported" in system:
+                out = {"content": TS_TEST, "covers": ["limiti"]}
+            elif "Rust integration test file" in system:
+                out = {"content": RS_TEST, "covers": ["limiti"]}
             elif "checklist of ACCEPTANCE CRITERIA" in system:
                 out = {"criteria": [{"text": "clamp limita il valore", "source": "criteria_field"}]}
             elif "BEFORE any code is written" in system:
@@ -530,21 +537,100 @@ def t_branch(ctx):
     return ok, out
 
 
-@case("Test generati per Go e JavaScript: provati con mutazione",
-      "Due piccoli progetti (Go con go.mod, JavaScript CommonJS), `aigit tests generate --scope commit:HEAD --all-units --json` con il modello finto; `go test` e `node --test` veri.",
-      "Per entrambi lo stato e' «verified»: il test passa e fallisce quando il corpo della funzione e' svuotato; niente nel progetto finche' non si accetta.")
+@case("Sincronizzazione inversa: ticket chiuso -> problema «corretto» (solo se lo decidi tu)",
+      "Un problema segnato «rinviato»; con `tickets.create_for_deferred` la review pianifica un ticket nuovo, lo approvi e lo esegui; poi il ticket viene chiuso sul Jira finto, "
+      "`aigit ticket sync` lo rilegge, `aigit ticket reconcile` lo propone e `--apply` lo fa; infine il ticket si riapre.",
+      "Prima di `--apply` il problema resta «rinviato»; dopo e' «corretto» e non blocca; un ticket «annullato» non conta; riaperto il ticket, la proposta riporta il problema a «rinviato». "
+      "Il Jira finto non riceve nulla da `reconcile`.")
+def t_reconcile(ctx):
+    import yaml
+    cfg_path = ctx.proj / ".aigit" / "config.yml"
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    cfg["tickets"]["create_for_deferred"] = {"project": "PROJ", "issue_type": "Task"}
+    cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    fake = ctx.out / "jira-finto.json"
+    ctx.aigit("review", "--scope", f"range:{ctx.bad_sha}~1..HEAD", "--no-deps", "--llm", "off", "--json")
+    rows = [x for x in json.loads(ctx.aigit("findings", "--json").stdout or "[]") if x["rule_id"] and x.get("file") == "bad.py"]
+    if not rows:
+        return False, "nessun problema di bad.py nell'elenco"
+    fp = rows[0]["fingerprint"]
+    ctx.aigit("mark", fp, "deferred", "--note", "prova di accettazione")
+    ctx.aigit("review", "--scope", f"range:{ctx.bad_sha}~1..HEAD", "--no-deps", "--llm", "off", "--json")
+    acts = json.loads(ctx.aigit("ticket", "actions", "--status", "planned", "--json").stdout or "[]")
+    creates = [a for a in acts if a["kind"] == "create_issue"]
+    if not creates:
+        return False, f"nessun ticket pianificato per il problema rinviato: {[(a['kind'], a['status']) for a in acts]}"
+    ctx.aigit("ticket", "approve", str(creates[0]["id"]), "--json")
+    done = json.loads(ctx.aigit("ticket", "run", "--json").stdout or "[]")
+    issues = json.loads(fake.read_text(encoding="utf-8"))["issues"]
+    new = [i for i in issues if i["key"] != "PROJ-1" and "[aigit]" in i["summary"]]
+    if not new or not all(x["ok"] for x in done):
+        return False, f"ticket non creato: {done}"
+    key = new[0]["key"]
+
+    def status_of(f):
+        return next((x["status"] for x in json.loads(ctx.aigit("findings", "--json").stdout or "[]") if x["fingerprint"] == f), "?")
+
+    def set_status(s):
+        d = json.loads(fake.read_text(encoding="utf-8"))
+        next(i for i in d["issues"] if i["key"] == key)["status"] = s
+        fake.write_text(json.dumps(d), encoding="utf-8")
+
+    def proposals():
+        return json.loads(ctx.aigit("ticket", "reconcile", "--json").stdout or "{}").get("proposals", [])
+    lines = [f"ticket creato: {key}; problema {fp[:8]} stato: {status_of(fp)}"]
+    set_status("Won't Do")
+    ctx.aigit("ticket", "sync")
+    cancelled = proposals()
+    set_status("Done")
+    ctx.aigit("ticket", "sync")
+    prop = proposals()
+    untouched = status_of(fp) == "deferred"
+    before_issue = json.loads(fake.read_text(encoding="utf-8"))["issues"]
+    ap = ctx.aigit("ticket", "reconcile", "--apply", "--json")
+    fixed_now = status_of(fp)
+    same_issue = json.loads(fake.read_text(encoding="utf-8"))["issues"] == before_issue
+    blocks_after = [x for x in json.loads(ctx.aigit("findings", "--json").stdout or "[]") if x["fingerprint"] == fp and x.get("blocking")]
+    set_status("In Progress")
+    ctx.aigit("ticket", "sync")
+    back = proposals()
+    ctx.aigit("ticket", "reconcile", "--apply", "--json")
+    ok = (not cancelled and [p["to"] for p in prop] == ["fixed"] and untouched and ap.returncode == 0 and fixed_now == "fixed" and same_issue and not blocks_after
+          and [p["kind"] for p in back] == ["reopen"] and status_of(fp) == "deferred")
+    lines += [f"ticket «annullato»: proposte {len(cancelled)} (atteso 0)", f"ticket «Done»: proposta {[(p['from'], p['to']) for p in prop]}; problema ancora {('rinviato' if untouched else '?')} prima di --apply",
+              f"dopo --apply: {fixed_now}; Jira finto invariato da reconcile: {same_issue}; bloccante: {bool(blocks_after)}",
+              f"ticket riaperto: proposta {[(p['kind'], p['to']) for p in back]}; dopo --apply: {status_of(fp)}"]
+    return ok, "\n".join(lines)
+
+
+@case("Test generati per Go, JavaScript, TypeScript e Rust: provati con mutazione",
+      "Piccoli progetti (Go con go.mod, JavaScript CommonJS, TypeScript ES modules, Rust con Cargo.toml), `aigit tests generate --scope commit:HEAD --all-units --json` con il modello finto; "
+      "`go test`, `node --test` e `cargo test` veri.",
+      "Per ognuno lo stato e' «verified»: il test passa e fallisce quando il corpo della funzione e' svuotato; niente nel progetto finche' non si accetta.")
 def t_langs(ctx):
     import yaml
-    if not (shutil.which("go") and shutil.which("node")):
-        return None, "servono go e node nel PATH: caso saltato"
+    from aigit import testlangs_more as tm
+    if not (shutil.which("go") or shutil.which("node") or shutil.which("cargo")):
+        return None, "servono go, node o cargo nel PATH: caso saltato"
     out_lines, ok = [], True
     base = yaml.safe_load((ctx.proj / ".aigit" / "config.yml").read_text(encoding="utf-8"))
-    for name, files_old, files_new, expect_ext in (
-            ("go", {"go.mod": "module example.com/calc\n\ngo 1.21\n", "calc/calc.go": "package calc\n\nfunc Clamp(x, lo, hi int) (int, error) {\n\treturn x, nil\n}\n"},
-             {"calc/calc.go": "package calc\n\nimport \"errors\"\n\nfunc Clamp(x, lo, hi int) (int, error) {\n\tif lo > hi {\n\t\treturn 0, errors.New(\"lo > hi\")\n\t}\n"
-              "\tif x < lo {\n\t\treturn lo, nil\n\t}\n\tif x > hi {\n\t\treturn hi, nil\n\t}\n\treturn x, nil\n}\n"}, "_test.go"),
-            ("js", {"package.json": '{"name":"c","version":"1.0.0"}', "calc.js": "function clamp(x, lo, hi) {\n  return x;\n}\nmodule.exports = { clamp };\n"},
-             {"calc.js": "function clamp(x, lo, hi) {\n  if (lo > hi) throw new RangeError('lo > hi');\n  return Math.max(lo, Math.min(x, hi));\n}\nmodule.exports = { clamp };\n"}, ".test.js")):
+    TS_OLD = "export function clamp(x: number, lo: number, hi: number): number {\n  return x;\n}\n"
+    TS_NEW = "export function clamp(x: number, lo: number, hi: number): number {\n  if (lo > hi) throw new RangeError('lo > hi');\n  return Math.max(lo, Math.min(x, hi));\n}\n"
+    RS_OLD = "pub fn clamp(x: i32, lo: i32, hi: i32) -> Result<i32, String> {\n    Ok(x)\n}\n"
+    RS_NEW = "pub fn clamp(x: i32, lo: i32, hi: i32) -> Result<i32, String> {\n    if lo > hi {\n        return Err(\"lo > hi\".to_string());\n    }\n    Ok(x.max(lo).min(hi))\n}\n"
+    todo = (
+        ("go", shutil.which("go"), {"go.mod": "module example.com/calc\n\ngo 1.21\n", "calc/calc.go": "package calc\n\nfunc Clamp(x, lo, hi int) (int, error) {\n\treturn x, nil\n}\n"},
+         {"calc/calc.go": "package calc\n\nimport \"errors\"\n\nfunc Clamp(x, lo, hi int) (int, error) {\n\tif lo > hi {\n\t\treturn 0, errors.New(\"lo > hi\")\n\t}\n"
+          "\tif x < lo {\n\t\treturn lo, nil\n\t}\n\tif x > hi {\n\t\treturn hi, nil\n\t}\n\treturn x, nil\n}\n"}, "_test.go"),
+        ("js", shutil.which("node"), {"package.json": '{"name":"c","version":"1.0.0"}', "calc.js": "function clamp(x, lo, hi) {\n  return x;\n}\nmodule.exports = { clamp };\n"},
+         {"calc.js": "function clamp(x, lo, hi) {\n  if (lo > hi) throw new RangeError('lo > hi');\n  return Math.max(lo, Math.min(x, hi));\n}\nmodule.exports = { clamp };\n"}, ".test.js"),
+        ("ts", shutil.which("node") and tm.ts_available() is None, {"package.json": '{"name":"c","type":"module"}', "src/calc.ts": TS_OLD}, {"src/calc.ts": TS_NEW}, ".test.ts"),
+        ("rust", shutil.which("cargo"), {"Cargo.toml": '[package]\nname = "calc-lib"\nversion = "0.1.0"\nedition = "2021"\n', "src/lib.rs": "pub mod calc;\n", "src/calc.rs": RS_OLD},
+         {"src/calc.rs": RS_NEW}, ".rs"))
+    for name, have, files_old, files_new, expect_ext in todo:
+        if not have:
+            out_lines.append(f"{name}: strumento non disponibile, saltato")
+            continue
         d = ctx.out / f"progetto-{name}"
         d.mkdir()
         git(d, "init", "-q", "-b", "main")
@@ -560,7 +646,7 @@ def t_langs(ctx):
         git(d, "commit", "-qam", "cambio")
         (d / ".aigit").mkdir()
         (d / ".aigit" / "config.yml").write_text(yaml.safe_dump({"deps": {"enabled": False}, "llm": base["llm"]}))
-        r = run([PY, "-m", "aigit.cli", "--repo", str(d), "tests", "generate", "--scope", "commit:HEAD", "--all-units", "--fresh", "--json"], env=ctx.env)
+        r = run([PY, "-m", "aigit.cli", "--repo", str(d), "tests", "generate", "--scope", "commit:HEAD", "--all-units", "--fresh", "--json"], env=ctx.env, timeout=600)
         try:
             res = json.loads(r.stdout)
         except ValueError:

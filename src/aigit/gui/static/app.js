@@ -796,10 +796,27 @@
     </details>`;
   }
 
+  function ReconcilePanel({ tick, toast }) {
+    const [s, reload, setData] = useLoad(() => api("GET", "/tickets/reconcile"), [tick]);
+    const [busy, setBusy] = useState(false);
+    const props = (s.data && s.data.proposals) || [];
+    if (!props.length) return null;
+    const go = (fps) => { setBusy(true); api("POST", "/tickets/reconcile", { fingerprints: fps }).then((x) => { setData(x); toast(`${fps.length} ${fps.length === 1 ? "problema aggiornato" : "problemi aggiornati"}`); }).catch((e) => toast(e.message, true)).finally(() => setBusy(false)); };
+    return html`<section className="card" aria-label="Problemi e ticket">
+      <h2 style=${{ marginTop: 0 }}>Ticket chiusi o riaperti (${props.length})</h2>
+      <p className="muted">Cambia solo lo stato del problema in questo programma, nulla va al sistema di ticket. «Corretto» vale fino alla prossima review: se il problema c'è ancora, ricompare.</p>
+      <ul style=${{ padding: 0, margin: 0, listStyle: "none" }}>${props.map((p) => html`<li key=${p.fingerprint + p.key} className="row" style=${{ padding: "8px 0", borderTop: "1px solid var(--line, #ccc)" }}>
+        <div className="grow" style=${{ minWidth: 0, overflowWrap: "anywhere" }}><code>#${p.fingerprint.slice(0, 8)}</code> ${p.rule} · <code>${p.file}</code><br /><span className="muted">${p.why}: ${STATUS_IT[p.from] || p.from} → <b>${STATUS_IT[p.to] || p.to}</b></span></div>
+        <button disabled=${busy} onClick=${() => go([p.fingerprint])}>${p.kind === "fixed" ? "Segna corretto" : "Rimetti com'era"}</button></li>`)}</ul>
+      ${props.length > 1 && html`<div className="row"><button disabled=${busy} onClick=${() => go(props.map((p) => p.fingerprint))}>Applica tutte (${props.length})</button></div>`}
+    </section>`;
+  }
+
   function TicketsPage({ toast }) {
     const [s, reload, setData] = useLoad(() => api("GET", "/tickets"), []);
     const [busy, setBusy] = useState(false);
     const [confirmRun, setConfirmRun] = useState(false);
+    const [tick, setTick] = useState(0);
     const d = s.data;
     if (s.error) return html`<p className="banner">${s.error}</p>`;
     if (!d) return html`<p className="muted"><span className="spin"></span> Carico…</p>`;
@@ -815,7 +832,7 @@
         <p className="muted">Per accenderla, in <code>.aigit/config.yml</code>: <code>tickets: {"{"}enabled: true, connection: NOME{"}"}</code>.</p></section></div>`;
     return html`<div>
       <div className="row"><h1 className="grow" style=${{ margin: 0 }}>Ticket</h1>
-        <button disabled=${busy} onClick=${() => { setBusy(true); api("POST", "/tickets/sync", {}).then((x) => { const n = Object.values(x.news).reduce((a, v) => a + v.length, 0); const bad = Object.keys(x.errors).length; toast(`Letti ${x.checked} ticket: ${n ? n + " novità" : "nessuna novità"}${bad ? `, ${bad} non letti` : ""}`, !!bad); }).catch((e) => toast(e.message, true)).finally(() => setBusy(false)); }}>Controlla novità (solo lettura)</button>
+        <button disabled=${busy} onClick=${() => { setBusy(true); api("POST", "/tickets/sync", {}).then((x) => { const n = Object.values(x.news).reduce((a, v) => a + v.length, 0); const bad = Object.keys(x.errors).length; toast(`Letti ${x.checked} ticket: ${n ? n + " novità" : "nessuna novità"}${bad ? `, ${bad} non letti` : ""}`, !!bad); setTick((v) => v + 1); }).catch((e) => toast(e.message, true)).finally(() => setBusy(false)); }}>Controlla novità (solo lettura)</button>
         <button disabled=${busy} onClick=${reload}>↻ Ricarica</button></div>
       <p className="muted">${d.review_id ? `Dalla review #${d.review_id}` : "Nessuna review ha ancora citato un ticket"} · collegamento ${d.connection ? html`<code>${d.connection}</code>${d.connection_public ? ` (${d.connection_public.variant || d.connection_public.type})` : " non trovato su questo PC"}` : "non impostato"}${d.conformance ? "" : " · giudizio sui criteri spento"}</p>
       <p className="muted">Nulla arriva al sistema di ticket senza il tuo «Approva», azione per azione, e poi «Esegui».</p>
@@ -829,6 +846,8 @@
         ${!confirmRun ? html`<button className="primary" disabled=${busy} onClick=${() => setConfirmRun(true)}>Esegui le approvate…</button>`
           : html`<div className="banner" role="alert">Verranno scritte su ${d.connection || "il sistema di ticket"}: ${approved.map((a) => (KIND_IT[a.kind] || a.kind).toLowerCase() + " su " + a.key).join(", ")}.
             <div className="row" style=${{ marginTop: 6 }}><button className="primary" onClick=${runAll}>Sì, esegui ora</button><button onClick=${() => setConfirmRun(false)}>Annulla</button></div></div>`}`}
+
+      <${ReconcilePanel} tick=${tick} toast=${toast} />
 
       <${StudyAnyTicket} d=${d} reload=${reload} toast=${toast} />
 
@@ -856,7 +875,7 @@
     const gen = () => act("gen", () => api("POST", "/tests/generate", ticket.trim() ? { ticket: ticket.trim().toUpperCase() } : { scope }), (x) => x.made.length ? `${x.made.length} proposte` : (x.notes[0] || "Nessuna proposta"));
     return html`<div>
       <h1>Test proposti</h1>
-      <p className="muted">Il modello scrive un test per le funzioni cambiate che nessun test nomina (solo Python/pytest) o uno per ogni criterio di un ticket. Ogni test è provato in una copia del progetto; per le funzioni deve anche <b>fallire quando la funzione viene svuotata</b>. Niente entra nel progetto senza «Accetta», e non c'è mai un commit.</p>
+      <p className="muted">Il modello scrive un test per le funzioni cambiate che nessun test nomina (Python, Go, JavaScript, TypeScript, Rust, Java, C#) o uno per ogni criterio di un ticket. Ogni test è provato in una copia del progetto; per le funzioni deve anche <b>fallire quando la funzione viene svuotata</b>. Niente entra nel progetto senza «Accetta», e non c'è mai un commit.</p>
       <section className="card"><div className="row">
         <label htmlFor="ts" className="muted">Cosa</label>
         <select id="ts" value=${scope} disabled=${!!busy || !!ticket.trim()} onChange=${(e) => setScope(e.target.value)}><option value="staged">file in staging</option><option value="range:@{u}..HEAD">il push in corso</option><option value="commit:HEAD">l'ultimo commit</option></select>

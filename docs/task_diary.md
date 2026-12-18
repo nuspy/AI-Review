@@ -1,22 +1,23 @@
 # Diario dei task — aigit-review
 
-Aggiornato il 15/12/2026.
+Aggiornato il 16/12/2026.
 
 ## In corso adesso
 - Niente di avviato. Tutto il piano è fatto tranne ciò che sta sotto, che dipende da cose che non ho (un modello vero, un Jira vero, strumenti da installare).
 
 ## In coda (senza GPU)
-- Test generati per TypeScript, Java, Rust e C# (servono i loro strumenti di build).
-- Sincronizzazione inversa: ticket chiuso -> problemi collegati segnati come corretti.
+- Niente di costruibile senza i tuoi servizi o senza un modello: tutto il resto e' fatto.
 
 ## In coda (con GPU o con servizi veri)
 - Prova con un modello locale vero via llmswitch (LM Studio): tarare soglie di confidenza e lunghezza dei prompt di lenti, criteri, pre-studio, implementazione proposta e test generati.
 - Prima connessione a un Jira vero (Cloud e Data Center), a un GitHub, a un GitLab, a un Linear, a un Azure DevOps e a un YouTrack veri, a un provider di posta vero e a una consegna di webhook vera: dettagli dei campi e dei flussi da confermare (Linear è il più incerto).
 
 ## Decisioni in attesa dell'utente
+- Per provare davvero i test C# serve scaricare i pacchetti xUnit da NuGet (qualche MB, da internet). Per quelli Java servono Maven o Gradle, che qui non ci sono. Dimmi se vuoi che lo faccia o se preferisci provarli sul tuo progetto.
 - Un progetto Jira di prova e un modello acceso per chiudere le due voci qui sopra.
 
 ## Fatti
+- 16/12/2026: giro «falli» (due cose che avevo dichiarato non fatte). Sincronizzazione inversa: un ticket creato per un problema rinviato viene ricordato con quel problema (anche a mano: `aigit ticket finding-link`); quando il ticket e' chiuso `aigit ticket reconcile` mostra quali problemi diventerebbero «corretti» e `--apply` (o il pulsante nella scheda Ticket) lo fa; se il ticket si riapre propone di rimettere il problema com'era. Cambia solo lo stato locale, mai il sistema di ticket; «annullato» non conta come corretto. Test generati anche per TypeScript (Node, senza compilatore), Rust (`cargo test`), Java (JUnit con il Maven/Gradle del progetto) e C# (`dotnet test` nel progetto di test esistente). TypeScript e Rust provati con Node 24 e cargo veri; Java e C# solo con un finto strumento di build (qui mancano Maven, Gradle e xUnit), i sorgenti svuotati compilati con `javac` e `dotnet build` veri.
 - 15/12/2026: giro «fai le cose che mancano». Bozze di email e di commento dal pre-studio con registro degli invii (`aigit ticket ask|drafts|draft-edit|send`, GUI), posta tramite il tuo server SMTP (provato su un server SMTP vero in locale: nulla parte senza approvazione, una bozza modificata torna da approvare, mai due invii). Collegamento a mano ticket -> codice (`ticket link`, GUI). Novita' sui ticket (`ticket sync`, `events`) e ricevitore dei webhook separato dalla GUI con firma (`ticket webhook`, `webhook-secret`). Finalizzatore dopo il push: l'hook avvia `aigit finalize` staccato, che aspetta lo SHA sul remote e pianifica le azioni `merge_to` (mai eseguite da sole); un push che non arriva mette da parte il commento «passato». Applicare una correzione su un ramo nuovo (`fix apply --branch`, nome automatico CHIAVE-titolo; mai un commit). Azure DevOps e YouTrack come sistemi di ticket (server finti). Test generati anche per Go (`go test`) e JavaScript (`node --test`) con prova di mutazione. Provato dallo script di accettazione sul programma vero.
 - 15/12/2026: giro «fai quello che manca». Analizzatori provati con gli strumenti veri (staticcheck, gosec, PMD 7.30, Semgrep 1.189: stessi risultati, uscite registrate come fixture; corretto il segnaposto «requires login» di Semgrep). pipx provato in cartelle pulite: trovata e corretta la dipendenza `tomli` mancante su Python 3.10, con test che confronta import e pyproject. Eseguibile `aigit.exe` costruito (`tools/build_exe.py`) e provato: hook, push bloccato, GUI. Fonte Exploit-DB opzionale (provata sul CSV vero: 28.165 CVE). Provider LLM aggiunti/provati/tolti dalla GUI (chiave mai restituita). Diagrammi di classi per Java, TS/JS, C#, Rust e Go. GitLab e Linear come sistemi di ticket (stand-in; Linear solo sintassi GraphQL controllata). Implementazione proposta dal pre-studio (stessa macchina delle correzioni, mai commit). Copertura delle funzioni misurata nei test generati. Dedup advisory GHSA/PYSEC era già fatto.
 - 15/12/2026: prova di accettazione sul programma reale (`python tools/acceptance.py`): 8 casi (hook e push veri con remoto, falso positivo, JSON e SARIF, HTML con diagrammi, ticket, test generati, wheel, GUI fotografata e misurata a 1280/390/360 px) e pagina di revisione con note e «Pubblica». Ha trovato tre difetti che i test non vedevano, tutti corretti con test: richieste parallele alla GUI davano 500 una volta su due (connessione SQLite tra thread), `gate.block_from` non valeva per gli analizzatori, la pagina «Nuova» scorreva di lato su telefono. Il generatore di test non propone più il «livello modulo».

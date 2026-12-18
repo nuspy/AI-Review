@@ -48,6 +48,12 @@ CREATE TABLE IF NOT EXISTS message_log(
 CREATE TABLE IF NOT EXISTS ticket_event(
   id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT, kind TEXT, detail TEXT, source TEXT, created REAL, seen INTEGER DEFAULT 0
 );
+-- Problema (per fingerprint) <-> ticket creato o indicato per lui: serve alla sincronizzazione inversa.
+-- `prev_*` ricordano com'era il problema prima di essere segnato «corretto», per rimetterlo se il ticket si riapre.
+CREATE TABLE IF NOT EXISTS finding_ticket(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, fingerprint TEXT, key TEXT, source TEXT, created REAL,
+  prev_status TEXT DEFAULT '', prev_blocking INTEGER DEFAULT 0, UNIQUE(fingerprint, key)
+);
 -- Un push che aspetta di arrivare sul remote (finalizzatore).
 CREATE TABLE IF NOT EXISTS push_watch(
   id INTEGER PRIMARY KEY AUTOINCREMENT, sha TEXT, remote TEXT, ref TEXT, branch TEXT, keys TEXT, status TEXT, started REAL, finished REAL, note TEXT DEFAULT ''

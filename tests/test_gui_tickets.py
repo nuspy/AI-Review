@@ -238,3 +238,29 @@ def test_manual_links_validate_the_path_and_events_come_from_sync(gui, env):
     v = c.post("/api/tickets/PROJ-12/events/seen", headers=H).json()
     assert v["events"] == [] and not v["stale"]
     assert c.post("/api/tickets/sync", headers=H, json={"keys": "PROJ-12"}).status_code == 422
+
+
+def test_closed_ticket_is_only_proposed_in_the_page_and_applied_by_the_chosen_problem(gui):
+    from aigit.models import Finding, Severity
+    from aigit.tickets import reconcile
+    from aigit.tickets.fake import FakeTicketProvider
+    c, repo, fake_path = gui
+    store = Store(repo)
+    rid = store.start_review("all")
+    store.add_finding(rid, Finding("ruff", "F401", "style", Severity.LOW, "import inutile", "app.py", 1, 1, fingerprint="aa11bb22cc33dd44ee55"), False)
+    store.finish_review(rid, False, {})
+    reconcile.link(store, "aa11bb22cc33dd44ee55", "PROJ-30")
+    store.close()
+    assert c.get("/api/tickets/reconcile", headers=H).json()["proposals"] == []
+    p = FakeTicketProvider(path=fake_path)
+    p.issues["PROJ-30"].status = "Done"
+    p._save()
+    assert c.post("/api/tickets/sync", headers=H, json={"keys": ["PROJ-30"]}).json()["checked"] == 1
+    props = c.get("/api/tickets/reconcile", headers=H).json()["proposals"]
+    assert [(x["kind"], x["to"]) for x in props] == [("fixed", "fixed")]
+    assert Store(repo).finding_by_fp("aa11bb22cc33dd44ee55")["status"] == "open"        # guardare non cambia nulla
+    assert c.post("/api/tickets/reconcile", headers=H, json={}).status_code == 422       # serve dire quali
+    assert c.post("/api/tickets/reconcile", headers=H, json={"fingerprints": []}).status_code == 422
+    assert c.post("/api/tickets/reconcile", json={"fingerprints": ["x"]}).status_code == 401
+    assert c.post("/api/tickets/reconcile", headers=H, json={"fingerprints": ["aa11bb22cc33dd44ee55"]}).json()["proposals"] == []
+    assert Store(repo).finding_by_fp("aa11bb22cc33dd44ee55")["status"] == "fixed"

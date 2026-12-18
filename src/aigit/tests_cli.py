@@ -71,7 +71,7 @@ def cmd_tests(args) -> int:
 
 
 def add_parser(sub) -> None:
-    s = sub.add_parser("tests", help="test proposti dal modello (pytest): genera, guarda, accetta, scarta")
+    s = sub.add_parser("tests", help="test proposti dal modello (Python, Go, JavaScript, TypeScript, Rust, Java, C#): genera, guarda, accetta, scarta")
     ts = s.add_subparsers(dest="tests_cmd", required=True)
     a = ts.add_parser("generate", help="genera test per le funzioni cambiate (o per i criteri di un ticket); non tocca il progetto")
     a.add_argument("--scope", default="range:@{u}..HEAD")
