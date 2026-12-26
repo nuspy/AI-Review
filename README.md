@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/banner.webp" width="100%" alt="AI-Review"></p>
+
 <!-- BANNER PLACEHOLDER: robot-family banner — the TaDaMoo robot as gatekeeper at a
      checkpoint, inspecting a glowing diff, deep navy/amber. Replace this comment with
      <p align="center"><img src="docs/assets/banner.webp" width="100%" alt="AI-Review"></p> -->
