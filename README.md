@@ -1,12 +1,6 @@
-<!-- DRAFT — not published. Notes for Pluto:
-     - Robot-family banner placeholder below: robot at a gate/checkpoint, TaDaMoo family.
-     - Install first. PyPI publication NOT claimed (not verified): install from source.
-     - llmswitch dependency flagged honestly: LLM stage needs it; deterministic stage does not.
-     - Honest state carried from current README: ticket systems tested against simulated
-       servers, not yet real Jira/GitHub/GitLab/Linear.
--->
+<p align="center"><img src="assets/header-light.webp" width="100%" alt="AI-Review"></p>
 
-<p align="center"><img src="https://raw.githubusercontent.com/nuspy/tadamoo/master/docs/assets/readme/art/coding.webp" width="420" alt="TaDaMoo robot family"></p>
+# AI-Review
 
 <p align="center"><b>AI-Review</b> (<code>aigit</code>)</p>
 
@@ -158,3 +152,6 @@ Working and tested: engine, command line, pre-push gate, deterministic analyzers
 ---
 
 *AI-Review is part of a small solar system of local-first AI products by Andrea Taini — the harness that runs the agents is [TaDaMoo](https://tadamoo.com); this is the gate that checks their code, and yours, before it ships.*
+
+---
+<p align="center"><sub>Part of the <a href="https://github.com/nuspy">nuspy</a> solar system · built by Andrea Taini, AI systems architect</sub></p>
