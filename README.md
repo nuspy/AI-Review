@@ -17,7 +17,7 @@ Everything runs on your machine: the GUI, the database, the reports. Code leaves
 
 ## Install
 
-<img align="right" width="180" src="https://raw.githubusercontent.com/nuspy/tadamoo/master/docs/assets/readme/art/settings.webp" alt="Robot installing the review gate">
+<img align="right" width="180" src="assets/vignettes/install.webp" alt="">
 
 
 Python 3.10+. Install from source:
@@ -37,7 +37,6 @@ The deterministic stage needs no model and no network. The LLM stage is optional
 
 ## How it works
 
-<img align="right" width="180" src="https://raw.githubusercontent.com/nuspy/tadamoo/master/docs/assets/readme/art/plans.webp" alt="Robot planning the review pipeline">
 
 
 ```
@@ -58,7 +57,7 @@ The pre-push hook calls the same pipeline, so a plain `git push` is gated too. *
 
 ## What it checks, concretely
 
-<img align="right" width="180" src="https://raw.githubusercontent.com/nuspy/tadamoo/master/docs/assets/readme/art/lists.webp" alt="Robot checking code concretely">
+<img align="right" width="180" src="assets/vignettes/how-it-works.webp" alt="">
 
 
 
@@ -66,7 +65,7 @@ The pre-push hook calls the same pipeline, so a plain `git push` is gated too. *
 
 ### Deterministic — no model needed
 
-<img align="right" width="180" src="https://raw.githubusercontent.com/nuspy/tadamoo/master/docs/assets/readme/art/skill.webp" alt="Robot running deterministic analyzers">
+<img align="right" width="180" src="assets/vignettes/deterministic.webp" alt="">
 
 
 - **Python:** Ruff (bugs, style) and Bandit (security), severity mapped to `info … critical`. Optional test coverage with two thresholds — whole project and the executable lines your push touches — reporting uncovered new lines file by file; a failing test is a finding of its own. Off by default, because it runs your test suite: you switch it on.
@@ -83,7 +82,7 @@ The pre-push hook calls the same pipeline, so a plain `git push` is gated too. *
 
 ### Generative — a model of your choice
 
-<img align="right" width="180" src="https://raw.githubusercontent.com/nuspy/tadamoo/master/docs/assets/readme/art/council.webp" alt="Robot council reviewing code">
+<img align="right" width="180" src="assets/vignettes/generative.webp" alt="">
 
 
 - **Triage.** The model reads each static finding in its code and says *real*, *false positive* or *uncertain*, with a reason — so you stop wading through linter noise by hand.
@@ -98,7 +97,7 @@ LLM findings are **advisory by default**: they appear in the report and never bl
 
 ## Fixes that are tested before you see them
 
-<img align="right" width="180" src="https://raw.githubusercontent.com/nuspy/tadamoo/master/docs/assets/readme/art/evolve.webp" alt="Robot testing a proposed fix">
+<img align="right" width="180" src="assets/vignettes/fixes.webp" alt="">
 
 
 ```
@@ -114,7 +113,7 @@ The model answers with search-and-replace edits that must match **exactly once**
 
 ## Tickets, tests, and the GUI
 
-<img align="right" width="180" src="https://raw.githubusercontent.com/nuspy/tadamoo/master/docs/assets/readme/art/desktop.webp" alt="Robot at the local review GUI">
+<img align="right" width="180" src="assets/vignettes/tickets.webp" alt="">
 
 
 `aigit` reads the Jira, GitHub, GitLab or Linear issue named in your branch or commits, turns it into acceptance criteria, checks the diff against each one, and writes a pre-study — code involved, plan, questions, Mermaid diagrams, even a proposed implementation as a diff. Proposed comments or status changes are sent only after you approve them one by one. It also proposes tests for changed functions, kept only if they fail when the function is emptied, and written only when you accept them.
@@ -128,7 +127,7 @@ State survives between reviews: a finding you marked false positive, accepted ri
 
 ## Honest limits
 
-<img align="right" width="180" src="https://raw.githubusercontent.com/nuspy/tadamoo/master/docs/assets/readme/art/vault.webp" alt="Robot guarding honest limits">
+<img align="right" width="180" src="assets/vignettes/honest-limits.webp" alt="">
 
 
 - **Ticket integrations are built and tested against simulated servers**, not yet against a real Jira, GitHub, GitLab or Linear (Linear is the least certain). The analyzers, by contrast, were all run for real, and an acceptance script drives the real program — hook, remote, GUI at three widths.
@@ -142,7 +141,7 @@ State survives between reviews: a finding you marked false positive, accepted ri
 
 ## State
 
-<img align="right" width="180" src="https://raw.githubusercontent.com/nuspy/tadamoo/master/docs/assets/readme/art/handshake.webp" alt="Robot handshake on current state">
+<img align="right" width="180" src="assets/vignettes/state.webp" alt="">
 
 
 Working and tested: engine, command line, pre-push gate, deterministic analyzers for the main languages, dependency audit with memory, LLM triage/lenses/judge, tested fixes, local GUI, exports. Built and tested against simulated servers: ticket integration, pre-study, test generation. Not yet: real ticket-system validation, package-index distribution.
