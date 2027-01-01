@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import blind, gitutil
+from . import blind, called, gitutil
 
 AROUND, BODY, MOST_BODIES = 45, 70, 12                           # righe attorno a una modifica, righe di una funzione chiamata, quante se ne mostrano
 NAME = "cosa peggiora"
@@ -37,34 +37,12 @@ A problem that says "there is no limit" or "the measure may be missing" does not
 Output ONLY one JSON object: {"said":[{"n":1,"meant":"","who":"","is":"repair|harm|nothing","why":""}]}. Write in Italian, each text within 30 words."""
 
 
-def _bodies(graph, repo: Path, new: dict[str, str], diff: str) -> list[str]:
-    """Il codice delle funzioni del progetto chiamate dalle righe nuove e da quelle accanto."""
+def _bodies(graph, repo: Path, new: dict[str, str], diff: str) -> str:
+    """Il codice delle funzioni del progetto chiamate dalle righe nuove e da quelle accanto: un valore nuovo puo' finire in una chiamata che non cambia."""
     lines = [x for x in diff.split("\n") if x[:3] not in ("+++", "---")]
-    added = "\n".join(re.sub(r"\s(#|//) .*", "", x[1:]) for sign in "+ " for x in lines if x.startswith(sign))       # anche le righe accanto: un valore nuovo puo' finire in una chiamata che non cambia
-    whole, out, seen, kinds = "\n".join(new.values()), [], set(), {Path(r).suffix for r in new}
-    for chain in dict.fromkeys(re.findall(r"((?:\w+\.)*\w+)\s*\(", added)):
-        owner, _, name = chain.rpartition(".")
-        found = [s for s in graph.by_name.get(name, []) if s.kind not in ("module", "class") and Path(s.file).suffix in kinds]
-        if not found or len(name) < 3:
-            continue
-        if len(found) > 1:                                     # quale dei tanti «update»? Quello del file che ha anche le altre funzioni chiamate sullo stesso oggetto
-            others = set(re.findall(rf"(?<![\w.]){re.escape(owner)}\.(\w+)\s*\(", whole)) if owner else set()
-            here = {s.file for s in found} & set(new) if owner in ("", "self") else set()
-            rank = {f: (f in here, sum(any(s.file == f for s in graph.by_name.get(o, [])) for o in others)) for f in {s.file for s in found}}
-            best = max(rank.values())
-            found = [s for s in found if rank[s.file] == best]
-            if len(found) > 2:
-                continue
-        for s in found:
-            if (s.file, s.start) in seen or re.search(rf"^\+\s*def {re.escape(name)}\(", diff, re.M):
-                continue
-            seen.add((s.file, s.start))
-            try:
-                rows = (repo / s.file).read_text(encoding="utf-8", errors="replace").splitlines()
-            except OSError:
-                continue
-            out.append(f"{s.file}:{s.qualified}\n" + "\n".join(f"{n}| {rows[n - 1]}" for n in range(s.start, min(s.end, s.start + BODY, len(rows)) + 1)))
-    return out[:MOST_BODIES]
+    near = "\n".join(x[1:] for sign in "+ " for x in lines if x.startswith(sign))
+    found = [s for s in called.find(graph, repo, near, new) if not re.search(rf"^\+\s*(async )?(def|function) {re.escape(s.name)}\(", diff, re.M)]
+    return called.show(repo, found[:MOST_BODIES], BODY)
 
 
 def _readers(repo: Path, diff: str) -> list[str]:
@@ -89,7 +67,7 @@ def question(graph, repo: Path, was: dict[str, str | None], new: dict[str, str],
                 b = last = min(len(code), max(n + AROUND, sym.end if sym and sym.end - n < 120 else n))
                 parts.append(f"File before the patch: {rel}\n<code>\n" + "\n".join(f"{k}| {code[k - 1]}" for k in range(max(1, a), b + 1)) + "\n</code>")
     if (bodies := _bodies(graph, repo, new, diff)):
-        parts.append("The functions the new lines and those beside them call, as they are:\n<called>\n" + "\n\n".join(bodies) + "\n</called>")
+        parts.append("The functions the new lines and those beside them call, as they are:\n<called>\n" + bodies + "\n</called>")
     if (readers := _readers(repo, diff)):
         parts.append("Who uses the values that change:\n<related>\n" + "\n".join(readers) + "\n</related>")
     return "\n\n".join(parts) + f"\n\n<patch>\n{diff[:30000]}\n</patch>"

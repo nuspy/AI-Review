@@ -24,7 +24,7 @@ from pathlib import Path
 
 from . import bench, blind, commits, proof, reach, testgen
 from . import context as ctxmod
-from . import diffview, gitutil, installed, lostnames, newcalls, places, tidy, worse
+from . import called, diffview, gitutil, installed, lostnames, newcalls, places, tidy, worse
 from .graph import CodeGraph
 from .llm.gateway import LlmGateway, LlmUnavailable
 from .llm.redact import MASK, is_sensitive_file, redact
@@ -304,7 +304,7 @@ def propose_fix(store, gw: LlmGateway, cfg: dict, repo: Path, f: dict | list[dic
         return redact("\n\n".join([*parts, *extra_blocks, *notes, *tried]))[0]
 
     style = commits.recent(repo)
-    libraries = list(dict.fromkeys(s for p in at if (s := installed.source(repo, cfg, p.file, p.start, p.end))))[:3]
+    libraries = list(dict.fromkeys(s for p in at for s in (called.around(repo, graph, p.file, p.start, p.end), installed.source(repo, cfg, p.file, p.start, p.end)) if s))[:5]
     notes: list[str] = []
     tried: list[str] = []                                      # com'e' andata la versione precedente di questa stessa correzione
     if previous is not None and (bad := [c for c in json.loads(previous["checks"]) if c["ok"] is False]):

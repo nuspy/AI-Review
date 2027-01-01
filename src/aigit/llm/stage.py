@@ -233,12 +233,14 @@ def _reached(graph, repo, cfg: dict, unit: Unit) -> str:
     return reach.render(repo, reach.reach(repo, graph, unit.file, unit.start, unit.end, most=most)) if most else ""
 
 
-def _more_code(graph, repo, cfg: dict, names: list[str]) -> str:
-    """Il codice che il giudice ha chiesto per nome."""
-    from .. import context, fixes
+def _more_code(graph, repo, cfg: dict, names: list[str], file: str = "") -> str:
+    """Il codice che il giudice ha chiesto per nome: anche il nome che ha solo dentro `file`."""
+    from .. import called, context, fixes
     skip = set(cfg["paths"]["exclude"])
     found, missing = fixes._asked(graph, repo, names, lambda rel: not is_sensitive_file(rel) and not (set(rel.split("/")) & skip))
-    return "\n\n".join(x for x in (context.render(found) if found else "", f"Not in the project: {', '.join(missing)}." if missing else "") if x)
+    handed = called.named(graph, repo, missing, file)
+    missing = [m for m in missing if m not in handed]
+    return "\n\n".join(x for x in (context.render(found) if found else "", "\n\n".join(handed.values()), f"Not in the project: {', '.join(missing)}." if missing else "") if x)
 
 
 def related_code(graph, repo, cfg: dict, unit: Unit) -> str:
@@ -263,7 +265,7 @@ def ask_judge(gw: LlmGateway, cfg: dict, repo, graph, u: Unit, claims: list[dict
         if "need" not in answers:
             return [{"verdict": a["verdict"], "confidence": _conf(a.get("confidence")), "reason": str(a.get("reason", ""))[:400], "case": str(a.get("case", ""))[:800],
                      "severity": a.get("severity") if a.get("severity") in SEV else None} for a in (answers[n] for n in range(1, len(claims) + 1))]
-        extra.append(_more_code(graph, repo, cfg, answers["need"]))
+        extra.append(_more_code(graph, repo, cfg, answers["need"], u.file))
     raise LlmBadResponse("il giudice continua a chiedere altro codice")
 
 
