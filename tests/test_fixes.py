@@ -156,6 +156,16 @@ def test_tests_already_failing_before_do_not_blame_the_fix(proj, tmp_path):
     assert ck["test"]["ok"] is None and "gia' prima" in ck["test"]["detail"] and p.verification == "partial"
 
 
+def test_a_test_that_fails_once_by_itself_does_not_blame_the_fix(proj, tmp_path):
+    seen = (tmp_path / "once").as_posix()
+    (proj / "tests" / "test_calc.py").write_text(TEST + f"    import pathlib\n    p = pathlib.Path({seen!r})\n    first = not p.exists()\n    p.write_text('x')\n    assert not first\n")
+    _sh(proj, "commit", "-qam", "test che ogni tanto fallisce")
+    cfg, store, f, gw, rid = _setup(proj, tmp_path, FixFake(GOOD))
+    p = fixes.propose_fix(store, gw, cfg, proj, f, review_id=rid)
+    ck = {c["name"]: c for c in p.checks}
+    assert ck["test"]["ok"] is True and "secondo tentativo" in ck["test"]["detail"]
+
+
 def test_old_text_that_does_not_match_is_retried_with_the_reason(proj, tmp_path):
     wrong = {"explanation": "x", "edits": [{"file": "calc.py", "old": "    nonexistent = 1\n", "new": ""}]}
     fake = FixFake(wrong, GOOD)

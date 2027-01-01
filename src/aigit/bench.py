@@ -189,11 +189,17 @@ def check_tests(b: Bench, cfg: dict, new: dict[str, str], crlf: dict[str, bool],
         return None, f"{names}: {out.splitlines()[-1] if out else 'niente da eseguire'}"
     if ok:
         return True, f"passano: {names}"
+    if bad:                                                 # da soli, una seconda volta: un test che a volte fallisce non accusa la correzione
+        again, bad_again, out_again = pytest(b, py, sorted(bad), timeout)
+        if again:
+            return True, f"passano: {names} (al secondo tentativo: {', '.join(sorted(bad)[:5])})"
+        if bad_again:
+            bad, out = bad_again, out_again
     after = {rel: (b.tmp / rel).read_bytes() for rel in new if (b.tmp / rel).is_file()}
     for rel in new:                                         # gli stessi test sul codice di prima
         text = (b.repo / rel).read_bytes().decode("utf-8", errors="replace").replace("\r\n", "\n") if (b.repo / rel).is_file() else None
         b.put(rel, text, crlf.get(rel, False))
-    was_ok, was_bad, _ = pytest(b, py, rels, timeout)
+    was_ok, was_bad, _ = pytest(b, py, sorted(bad) or rels, timeout)
     for rel, data in after.items():
         (b.tmp / rel).parent.mkdir(parents=True, exist_ok=True)
         (b.tmp / rel).write_bytes(data)
