@@ -130,3 +130,17 @@ def test_a_search_is_not_the_last_review(work, tmp_path):
     run_review(store, scopemod.build(work, "all"), structure.only(cfg, "patterns"), with_llm=False, steps=("static",))
     assert store.latest_review()["id"] == full.review_id
     store.close()
+
+
+def test_the_list_also_holds_a_pattern_the_model_advised_reading_the_code(work, tmp_path):
+    from aigit import index, structure
+    from aigit.models import Finding, Severity
+    store = Store(work)
+    out = run_review(store, scopemod.build(work, "all"), configure(work, tmp_path), with_deps=False, with_llm=False, steps=("static",))
+    f = Finding("llm:patterns", "patterns", "pattern", Severity.LOW, "due classi con gli stessi passi", "workers.py", 1, 1, evidence="class Mail:",
+                                                extra={"symbol": "Mail", "suggestion": "una base comune", "pattern": {"nome": "Template Method", "ruoli": []}})
+    index.track(store, work, [f], out.review_id, set(), [])
+    store.add_finding(out.review_id, f, False)
+    got = [r for r in structure.listing(store, work, "patterns", every=True) if r["source"] == "llm:patterns"]
+    store.close()
+    assert [(r["kind"], r["answer"]["pattern"], r["answer"]["plan"]) for r in got] == [("read", "Template Method", "una base comune")]

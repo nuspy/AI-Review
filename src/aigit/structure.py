@@ -27,12 +27,12 @@ def _row(store, finder: Finder, p, f: dict) -> dict:
     if o:
         out |= {"lines": o["lines"], "tests": o["tests"], "history": o.get("history"), "candidates": o["candidates"], "answer": o.get("answer"),
                 "verdict": VERDICTS[o["answer"]["verdict"]] if o.get("answer") else ""}
-    elif g:
+    elif g and "kind" in g:
         out |= {"kind": g["kind"], "title": TITLES[g["kind"]], "about": g["about"], "places": g["places"], "answer": g.get("answer"),
                 "lines": sum(x["end"] - x["start"] + 1 for x in g["places"])}
     else:                                          # un pattern che manca, visto dal modello leggendo il codice (lente «patterns»)
         out |= {"kind": "read", "title": "pattern consigliato leggendo il codice", "about": "", "places": [], "lines": (f["line_end"] or 0) - (f["line_start"] or 0) + 1,
-                "answer": {"worth": True, "pattern": "", "what": f["message"], "plan": ex.get("suggestion", ""), "why": f.get("evidence") or ""}}
+                "answer": {"worth": True, "pattern": str((g or {}).get("nome") or ""), "what": f["message"], "plan": ex.get("suggestion", ""), "why": f.get("evidence") or ""}}
     return out
 
 
