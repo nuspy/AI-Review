@@ -380,7 +380,7 @@
   const WORK_SIZE = { spot: "poche righe", wide: "lavoro più largo", none: "niente da guadagnare" };
   function Checked({ j }) {
     const [name, cls] = VERDICT[j.verdict] || [j.verdict, ""];
-    const rows = [["Il problema, più preciso", j.restated], ["A cosa serve questo codice", j.purpose], ["Il caso, passo per passo", j.case], ["Cosa vede chi lo usa", j.effect], ["Cosa si guadagna", j.gain], ["Da non cambiare", j.keep]].filter((r) => r[1]);
+    const rows = [["Il problema, più preciso", j.restated], ["A cosa serve questo codice", j.purpose], ["Il caso, passo per passo", j.case], ["Cosa vede chi lo usa", j.effect], ["Cosa si guadagna", j.gain], ["Da non cambiare", j.keep], ["Si basa su un fatto fuori dal progetto: controllalo", j.outside ? j.fact : ""]].filter((r) => r[1]);
     return html`<details className="acc"><summary><span className=${"chip " + cls}>${name}</span> ${j.reason} <span className="muted">${WORK_SIZE[j.work] ? "· " + WORK_SIZE[j.work] + " " : ""}· ${j.checked === "one" ? "verificato da solo" : "ricontrollato insieme agli altri"}</span></summary>
       <dl className="checked">${rows.map(([k, v]) => html`<div key=${k}><dt className="muted">${k}</dt><dd>${v}</dd></div>`)}</dl>
       ${(j.also || []).length > 0 && html`<p><b>Lo stesso errore anche qui</b></p><ul className="places">${j.also.map((p) => html`<li key=${p.file + p.line}><code>${p.file}:${p.line}</code> <span className="muted">${p.why}</span></li>`)}</ul>`}</details>`;

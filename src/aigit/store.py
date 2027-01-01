@@ -261,7 +261,7 @@ class Store:
         row = self.finding_by_fp(fingerprint)
         if row is not None:
             level = int(Severity.parse(verdict["severity"])) if verdict["verdict"] == "confirm" and verdict.get("severity") else row["severity"]
-            kept = {k: verdict[k] for k in ("verdict", "confidence", "reason", "case", "purpose", "effect", "restated", "keep", "gain", "work", "also", "checked") if verdict.get(k) not in (None, "", [])}
+            kept = {k: verdict[k] for k in ("verdict", "confidence", "reason", "case", "purpose", "effect", "restated", "keep", "gain", "work", "fact", "outside", "also", "checked") if verdict.get(k) not in (None, "", [])}
             self.db.execute("UPDATE finding SET extra=?, severity=? WHERE id=?", (json.dumps({**row["extra"], "judge": kept}), level, row["id"]))
             self.db.commit()
 

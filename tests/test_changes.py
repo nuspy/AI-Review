@@ -251,7 +251,7 @@ def test_uncertain_and_wide_ones_are_left_to_the_person_and_several_are_written_
     store.judged(rows[0]["fingerprint"], {"verdict": "uncertain", "confidence": .5, "reason": "non si vede", "work": "spot"})
     store.judged(rows[1]["fingerprint"], {"verdict": "confirm", "severity": "low", "confidence": .9, "reason": "vera", "work": "wide"})
     out = changes.solve(store, gw, cfg, w)
-    assert out["left"] == {"uncertain": 1, "wide": 1} and len({*out["proposed"]}) == len(out["proposed"]) and not out["failed"]
+    assert out["left"] == {"uncertain": 1, "outside": 0, "wide": 1} and len({*out["proposed"]}) == len(out["proposed"]) and not out["failed"]
     assert {r["fingerprint"] for r in changes.pending(store, cfg)} == {r["fingerprint"] for r in rows[:2]}
     assert changes.solve(store, gw, cfg, w, wide=True)["left"]["wide"] == 0
 

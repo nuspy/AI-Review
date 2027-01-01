@@ -399,7 +399,9 @@ def find(repo: Path, cfg: dict, store, scope: Scope, say=lambda _t: None) -> dic
             if r["status"] == "proposed" and r["verification"] == "verified" and not r["recheck"]:
                 mine = sorted(json.loads(r["base"]))
                 if set(mine) & set(files):
-                    items.append(Item("proved", "modello", "", r["file"], r["line"], r["explanation"], fix=r["id"], files=mine))
+                    outside = any(((store.finding_by_fp(fp) or {"extra": {}})["extra"].get("judge") or {}).get("outside") for fp in json.loads(r["members"]))
+                    items.append(Item("proved", "modello", "", r["file"], r["line"], r["explanation"], fix=r["id"], files=mine, on=not outside,
+                                      why="si basa su un fatto fuori dal progetto: controllalo prima" if outside else ""))
     kept = load(repo).get("left_out", {})
     for i, x in enumerate(items, 1):
         x.id = str(i)

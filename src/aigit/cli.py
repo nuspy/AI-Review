@@ -684,7 +684,7 @@ def cmd_fix(args) -> int:
             finally:
                 close()
             print(json.dumps(out, indent=2) if js else f"{len(out['proposed'])} proposte nuove, {len(out['redone'])} rifatte, {len(out['nothing_left'])} gia' a posto, {len(out['failed'])} non riuscite"
-                  + "".join(f", {n} {say}" for n, say in ((out["left"]["wide"], "lavori larghi lasciati a te (--wide li prende)"), (out["left"]["uncertain"], "incerte lasciate a te")) if n))
+                  + "".join(f", {n} {say}" for n, say in ((out["left"]["wide"], "lavori larghi lasciati a te (--wide li prende)"), (out["left"]["uncertain"], "incerte lasciate a te"), (out["left"]["outside"], "che si basano su un fatto fuori dal progetto: controllale tu")) if n))
             return 0
         if args.fix_cmd == "revise":
             try:

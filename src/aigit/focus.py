@@ -23,14 +23,30 @@ Work in this order and write each step in the answer BEFORE the verdict:
 7. "gain": what gets better when it is corrected, said as a fact: a wrong outcome that no longer happens, a wait somebody feels, lines that go away, one place to change instead of three.
 8. "work": "spot" when a few lines in one or two places settle it; "wide" when it takes a new structure, many callers or a choice a person must make (splitting a long function, changing a signature used in many places);
    "none" when the remark is true but the program, its speed as somebody feels it, and the next person who changes this code gain nothing from a correction (something the language already keeps in a cache, a preference of style, a window of microseconds with the same outcome).
+9. "fact": when the verdict rests on something that is NOT in this project and not shown (the layout of a system structure, the format of a file somebody else writes, what a library, a command or a service returns or raises; an offset, a column number or the order of fields always does), a neutral question whose answer settles it,
+   complete for a person who sees neither the code nor the finding, and that does not suggest an answer: "Which are the fields of the structure X, in order, with the size and the offset of each?". Otherwise "".
 Then decide:
 - "confirm": the case really arrives there, or the repetition or needless work is really there and taking it away leaves the code at least as simple. Small is not false: what is true and hardly noticed is confirmed with severity "info" or "low".
 - "refute": the line does not say what is claimed, a check or a caller prevents the case, the program never produces those values, or the behaviour is what the purpose asks for. If "restated" holds a real problem, confirm that one instead.
 - "uncertain": only after you asked for the code it depends on and it does not settle it.
 Do not trust the finding, and do not trust its tone: about half are wrong. Do not refute what your own steps show to be true.
 When the answer depends on code that is not shown (what a function returns, which values a caller passes, what a constant holds) ask for it: {"need":["path/file.py:Name","Name"]} and nothing else; you get it and go on.
-Output ONLY one JSON object: {"purpose":"","case":"","effect":"","restated":"","also":[{"file":"path","line":1,"why":""}],"keep":"","gain":"","work":"spot|wide|none","verdict":"confirm|refute|uncertain","severity":"info|low|medium|high|critical","confidence":0.0-1.0,"reason":"one or two sentences"}
+Output ONLY one JSON object: {"purpose":"","case":"","effect":"","restated":"","also":[{"file":"path","line":1,"why":""}],"keep":"","gain":"","work":"spot|wide|none","fact":"","verdict":"confirm|refute|uncertain","severity":"info|low|medium|high|critical","confidence":0.0-1.0,"reason":"one or two sentences"}
 Write the texts in Italian: "case" within 60 words, each other text within 20. Keep code identifiers as they are."""
+
+
+SYSTEM_FACT = """You answer one technical question from what you know for certain about systems, libraries, formats and protocols. Write out what you know step by step: for a structure every field in order with its type, size, alignment and offset,
+adding them up one by one; for a file or an answer, one real example line exactly as it is written; for a function, what the documentation says it returns and raises. Say "sure": false when you are recalling vaguely or it changes with the version.
+Output ONLY one JSON object: {"steps":"","answer":"","sure":true|false}"""
+
+
+_OUTSIDE = re.compile(r"(?i)\b(offset|layout|struct\w*|bytes?|formato|colonn\w+|document(a|ata|ato|azione|ation)|stdlib|libreria standard|API di|specifica|protocollo|RFC)\b")
+
+
+def _validate_fact(obj) -> dict:
+    if not isinstance(obj, dict) or not str(obj.get("answer") or "").strip():
+        raise ValueError("serve un oggetto JSON con «answer»")
+    return {"steps": str(obj.get("steps") or "")[:3000], "answer": str(obj["answer"])[:1500], "sure": bool(obj.get("sure"))}
 
 
 def _validate(obj, repo: Path) -> dict:
@@ -42,7 +58,7 @@ def _validate(obj, repo: Path) -> dict:
         raise ValueError("«verdict» deve essere confirm, refute o uncertain")
     if not str(obj.get("case") or "").strip():
         raise ValueError("manca «case»: il caso seguito riga per riga viene prima del giudizio")
-    out = {k: str(obj.get(k) or "")[:n] for k, n in (("purpose", 500), ("case", 1200), ("effect", 500), ("restated", 800), ("keep", 600), ("gain", 400), ("reason", 500))}
+    out = {k: str(obj.get(k) or "")[:n] for k, n in (("purpose", 500), ("case", 1200), ("effect", 500), ("restated", 800), ("keep", 600), ("gain", 400), ("fact", 600), ("reason", 500))}
     out["work"] = obj["work"] if obj.get("work") in ("spot", "wide", "none") else "spot"
     out["also"] = [{"file": str(x["file"]), "line": int(x["line"]), "why": str(x.get("why", ""))[:200]} for x in obj.get("also") or []
                    if isinstance(x, dict) and str(x.get("line", "")).isdigit() and x.get("file") and not is_sensitive_file(str(x["file"])) and (repo / str(x["file"])).is_file()][:12]
@@ -123,12 +139,28 @@ def check(gw, cfg: dict, repo: Path, graph, about: About | None, unit, claim: di
     base = [f"File: {unit.file} ({size} lines)", f"<code>\n{stage._wide(repo, near, most)}\n</code>", "What else the file holds, to ask for by name:\n" + "\n".join(others) if others else "", related, known]
     asked = f"The finding to check: topic {claim['topic']}, {unit.file} lines {claim['start']}-{claim['end']}, severity claimed {claim['severity']}.\n{claim['message'][:1200]}\nLine quoted: {claim['evidence'][:500]}"
     extra: list[str] = []
-    asked_more = False
+    asked_more, fact, pressed = False, None, False
     for left in range(int(lcfg.get("focus_rounds", 3)), -1, -1):
         ask = "\n\n".join(x for x in (*base, *extra, asked, "" if left else "No more code can be asked for: answer now.") if x)
-        got, _ = gw.complete_json("judge", SYSTEM_FOCUS, protect(ask), lambda o: _validate(o, repo), lens="focus", version="4", max_tokens=2200)
+        got, _ = gw.complete_json("judge", SYSTEM_FOCUS, protect(ask), lambda o: _validate(o, repo), lens="focus", version="7", max_tokens=2200)
         if "need" not in got:
+            if got["verdict"] != "refute" and got["fact"] and fact is None and left:
+                fact = gw.complete_json("judge", SYSTEM_FACT, protect(got["fact"]), _validate_fact, lens="fact", version="1", max_tokens=2500)[0]      # a freddo: chi risponde non vede ne' il codice ne' la segnalazione
+                extra.append(f"A fact outside the project was asked to somebody who saw neither the code nor the finding.\nQuestion: {got['fact']}\nWorked out: {fact['steps']}\nAnswer: {fact['answer']}\n"
+                             f"{'They are sure.' if fact['sure'] else 'They are not sure.'}\nYou had answered {got['verdict']} because: {got['reason']}\nCompare the code, line by line, with this answer and judge again: "
+                             "refute when the code agrees with it; when the code is wrong in another way than the finding says, confirm and write the real one in \"restated\".")
+                continue
+            if got["verdict"] == "confirm" and not got["fact"] and fact is None and not pressed and left and _OUTSIDE.search(f"{claim['message']} {got['reason']} {got['case']}"):
+                pressed = True
+                extra.append("Your answer speaks of positions, sizes, formats or the behaviour of something else. Is what you rely on defined in the code shown? If it is, answer as before. "
+                             "If it comes from your memory (a structure of the system, a format, a library, a command), write the neutral question in \"fact\".")
+                continue
             if got["verdict"] != "uncertain" or asked_more or not left:
+                if fact is not None and not fact["sure"] and got["verdict"] == "confirm":
+                    got.update(verdict="uncertain", reason=f"dipende da un fatto fuori dal progetto che nessuno ha potuto confermare. {got['reason']}"[:500])
+                if fact is not None:
+                    got["fact"] = f"{got['fact'] or 'fatto fuori dal progetto'} — {fact['answer']}"[:900]
+                    got["outside"] = "sure" if fact["sure"] else "unsure"
                 return got
             extra.append(f"You answered uncertain: {got['reason']}\nAsk for the code that settles it with {{\"need\":[...]}}, or decide on what you see.")
             asked_more = True

@@ -218,6 +218,7 @@
         ${d && d.stale > 0 && html`<button onClick=${() => start({ kind: "fixes", only_redo: true })}>↻ Rifai le superate (${d.stale})</button>`}</div>
         ${d && html`<p className="muted small" style=${{ margin: "6px 0 0" }}>${plural(d.without, "problema aperto non ha", "problemi aperti non hanno")} ancora una proposta.</p>`}
         ${d && d.left.uncertain > 0 && html`<p className="muted small" style=${{ margin: "6px 0 0" }}>${plural(d.left.uncertain, "è incerto", "sono incerti")}: si corregge aprendolo, se decidi che è vero.</p>`}
+        ${d && d.left.outside > 0 && html`<p className="muted small" style=${{ margin: "6px 0 0" }}>${plural(d.left.outside, "si basa", "si basano")} su un fatto fuori dal progetto: aprilo, controlla il fatto, poi chiedi la modifica.</p>`}
         ${d && d.left.wide > 0 && html`<label className="check"><input type="checkbox" checked=${wide} onChange=${(e) => setWide(e.target.checked)} /> anche i lavori larghi (${d.left.wide}): dividere una funzione, cambiare molti punti insieme</label>`}</section>
       ${job}
       ${s.error && html`<p className="banner">${s.error}</p>`}

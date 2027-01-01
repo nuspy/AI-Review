@@ -19,13 +19,15 @@ The first reading looks at a piece of code and says everything it sees. What it 
 1. **Wide.** One question about a piece of code, with every lens: what could be wrong here?
 2. **One at a time.** Each claim gets a question of its own (`llm.focus`, from `llm.judge_from` up). The model starts from the exact line and widens: one concrete case followed from who starts it to what comes out; who uses the code; what the code is *for*, from its names, its callers, the documentation and the tests that name it and the commits that wrote it. It answers with the purpose, the case, what the person sees, the same mistake in other places, and what a correction must keep. If the problem is real but was described badly, it says it better. It also says what a correction would bring and how big it is: a few lines, a wider work, or nothing to gain. A small true remark with nothing to gain is set aside with that reason. It sees `llm.focus_lines` lines around the point and asks for the rest by name (`llm.focus_rounds`). With `llm.focus: false` the claims of a piece are judged together in front of the whole file: fewer questions, less attention.
 
+When the answer rests on something outside the project (the layout of a system structure, the format of a file somebody else writes, what a library raises), the model asks it as a neutral question to a fresh conversation that sees neither the code nor the claim, and judges again with that answer. If the answer is not sure, the problem is uncertain. The fact stays written with the problem, because only a person can check it; a correction that rests on one is not ticked by itself in the corrections in bulk.
+
 Running without an error is not enough: code that gives the wrong outcome for its purpose is a defect, and the lens `logic` looks for exactly that. Small is not false: a true, hardly noticeable problem stays, with severity `info` or `low`.
 
 What the check found goes to who writes the correction and to who verifies it. `aigit reread` does the second level for findings nobody has judged yet (`--min-severity`, `--file`, `--problem`, `--limit`, `--again`). Those set aside do not block and do not come back; the GUI shows them with the tick above the list.
 
 ## Fixes that are tested before you see them
 
-`aigit fix all` writes one for every open problem, several at a time (`fixes.workers`). Two kinds are left to you and counted: the uncertain ones, and those that need a wide work, such as splitting a function (`--wide` takes them too). A fix that passes every check joins the corrections in bulk, already ticked.
+`aigit fix all` writes one for every open problem, several at a time (`fixes.workers`). Three kinds are left to you and counted: the uncertain ones, those that rest on a fact outside the project, and those that need a wide work, such as splitting a function (`--wide` takes them too). A fix that passes every check joins the corrections in bulk, already ticked.
 
 ```
 aigit fix propose <fingerprint>     # the model proposes a change, possibly across several files

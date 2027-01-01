@@ -213,11 +213,11 @@ def pending(store, cfg: dict, *, min_severity: str = "low", fingerprints: list[s
 
 
 def split(rows: list[dict], wide: bool = False) -> tuple[list[dict], dict[str, int]]:
-    """Quelli che il modello corregge da solo, e quanti ne restano alla persona: gli incerti, e i lavori larghi se non li vuole."""
-    keep, left = [], {"uncertain": 0, "wide": 0}
+    """Quelli che il modello corregge da solo, e quanti ne restano alla persona: gli incerti, quelli che si basano su un fatto fuori dal progetto, e i lavori larghi se non li vuole."""
+    keep, left = [], {"uncertain": 0, "outside": 0, "wide": 0}
     for f in rows:
         judge = f["extra"].get("judge") or {}
-        why = "uncertain" if judge.get("verdict") == "uncertain" else "wide" if judge.get("work") == "wide" and not wide else ""
+        why = "uncertain" if judge.get("verdict") == "uncertain" else "outside" if judge.get("outside") else "wide" if judge.get("work") == "wide" and not wide else ""
         if why:
             left[why] += 1
         else:
@@ -312,7 +312,7 @@ def reject(store, fix_id: int, why: str = "") -> None:
 def solve(store, gw: LlmGateway, cfg: dict, repo: Path, *, min_severity: str = "low", fingerprints: list[str] | None = None, again: bool = False,
           redo: bool = True, new: bool = True, wide: bool = False, progress=None, on_event=None, review_id: int | None = None) -> dict:
     """Rifà le proposte superate (`redo`) e ne fa una per ogni gruppo di problemi che non ne ha (`new`). Un gruppo che non riesce non ferma gli altri.
-    Restano fuori, contati in `left`, quelli incerti e quelli che chiedono un lavoro largo (`wide` li prende): si fanno nominandoli."""
+    Restano fuori, contati in `left`, quelli incerti, quelli che si basano su un fatto fuori dal progetto e quelli che chiedono un lavoro largo (`wide` li prende): si fanno nominandoli."""
     def tell(event: dict) -> None:
         if on_event:
             on_event(event)
@@ -324,7 +324,7 @@ def solve(store, gw: LlmGateway, cfg: dict, repo: Path, *, min_severity: str = "
     sync(store, repo)
     stale = [r["id"] for r in store.fixes() if r["status"] == "stale"] if redo else []
     rows = pending(store, cfg, min_severity=min_severity, fingerprints=fingerprints, again=again) if new else []
-    rows, left = (rows, {"uncertain": 0, "wide": 0}) if fingerprints else split(rows, wide)
+    rows, left = (rows, {"uncertain": 0, "outside": 0, "wide": 0}) if fingerprints else split(rows, wide)
     out["left"] = left
     todo = group(store, repo, rows, cfg)
     graph, head, lock = None, None, threading.Lock()

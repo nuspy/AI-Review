@@ -454,7 +454,7 @@ def run_stage(store, gw: LlmGateway, cfg: dict, scope: Scope, static: list[Findi
         consecutive[0] = 0
         for f, obj in zip(claims, answers, strict=True):
             jc = obj["confidence"]
-            f.extra["judge"] = {k: obj[k] for k in ("verdict", "confidence", "reason", "case", "purpose", "effect", "restated", "keep", "gain", "work", "also", "checked") if obj.get(k) not in (None, "", [])}
+            f.extra["judge"] = {k: obj[k] for k in ("verdict", "confidence", "reason", "case", "purpose", "effect", "restated", "keep", "gain", "work", "fact", "outside", "also", "checked") if obj.get(k) not in (None, "", [])}
             with lock:
                 summary["judged"] += 1
                 summary["refuted"] += int(obj["verdict"] == "refute")

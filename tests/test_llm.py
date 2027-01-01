@@ -109,6 +109,9 @@ class FakeLlm:
         elif "check ONE finding" in system:
             out = {"purpose": "a cosa serve", "case": "passo per passo", "effect": "cosa si vede", "keep": "il nome", "verdict": self.alone, "severity": "high", "confidence": 0.9, "reason": "guardato da solo",
                    "also": [{"file": "app.py", "line": 1, "why": "uguale"}, {"file": "non-c-e.py", "line": 1, "why": ""}]}
+            out["fact"] = getattr(self, "fact", "")
+        elif "You answer one technical question" in system:
+            out = {"steps": "A 4, B 4", "answer": "prima A, poi B", "sure": True}
         elif "called by nobody" in system:
             out = [{"n": int(n), "what": "prova", "same_as": 0, "difference": "", "verdict": "leftover", "why": "si cancella"} for n in re.findall(r"^Function (\d+): ", user, re.M)]
         elif "software architect" in system:
@@ -535,6 +538,18 @@ def test_each_claim_left_is_then_checked_alone_with_what_the_code_is_for(repo, t
     assert alone and len(alone) == len(told) and all(u.count("The finding to check:") == 1 for u in alone)
     assert "The commits that wrote these lines" in alone[0]
     assert told[0].extra["judge"]["purpose"] == "a cosa serve" and all(p["file"] != "non-c-e.py" for p in told[0].extra["judge"].get("also", []))
+
+
+def test_a_fact_outside_the_project_is_asked_cold_and_stays_written_with_the_problem(repo, tmp_path):
+    cfg, fake = configure(repo, tmp_path), FakeLlm()
+    fake.fact = "In che ordine sono i campi della struttura X?"
+    out, store = review(repo, cfg, fake)[:2]
+    store.close()
+    cold = [c["user"] for c in fake.calls if "You answer one technical question" in c["system"]]
+    assert cold and set(cold) == {fake.fact}                                                          # niente codice, niente segnalazione
+    told = next(f for f in out.findings if f.extra.get("judge", {}).get("checked") == "one")
+    assert told.extra["judge"]["outside"] == "sure" and "prima A, poi B" in told.extra["judge"]["fact"]
+    assert any("Answer: prima A, poi B" in c["user"] for c in fake.calls if "check ONE finding" in c["system"])
 
 
 def test_a_claim_refuted_when_looked_at_alone_is_set_aside(repo, tmp_path):
