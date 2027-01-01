@@ -30,7 +30,7 @@ class Model:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if len(fake.calls) >= outer.free:
                     outer.hold.wait(60)
-                raw = json.dumps(fake(self.path, {}, body, 0)).encode()
+                raw = json.dumps(outer.fake(self.path, {}, body, 0)).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
@@ -82,26 +82,27 @@ def talk(work):
                     bad = getattr(res, "is_error", getattr(res, "isError", False))
                     return ("error", text) if bad else json.loads(text)
                 return await work(s, call)
-    return asyncio.run(asyncio.wait_for(go(), 150))
+    return asyncio.run(asyncio.wait_for(go(), 240))
 
 
 def test_a_review_is_followed_to_its_end_and_each_finding_comes_once(project, model):
     async def work(s, call):
         names = {t.name for t in (await s.list_tools()).tools}
-        assert {"review_start", "review_progress", "review_stop", "findings", "gate", "mark_finding", "propose_fix", "apply_fix", "dependencies", "lenses"} == names
+        assert {"review_start", "search_start", "fixes_start", "tests_start", "coverage_start", "progress", "stop", "findings", "gate", "mark_finding", "patterns", "orphans", "propose_fix", "fixes",
+                "show_fix", "revise_fix", "reject_fix", "apply_fix", "coverage", "tests", "accept_test", "discard_test", "dependencies", "lenses"} == names
         assert (await call("lenses", repo=str(project)))["model"]["ready"]
         model.free = 3                                                       # dopo la prima funzione il modello aspetta
         model.hold.clear()
         started = await call("review_start", repo=str(project), scope="all", lenses=["security", "errors"], deps=False)
-        assert started == {"run": 1, "scope": "all", "state": "running"}
-        early = await call("review_progress", repo=str(project), wait_s=50)
+        assert started == {"run": 1, "kind": "review", "scope": "all", "state": "running"}
+        early = await call("progress", repo=str(project), wait_s=50)
         assert early["state"] == "running" and early["packets"] and early["units"]["done"] < early["units"]["total"] == 4      # arriva mentre lavora
         busy = await call("review_start", repo=str(project), scope="all")
         assert busy[0] == "error" and "in corso" in busy[1]
         model.hold.set()
         seen, state = list(early["packets"]), early
         while state["state"] == "running" or state["more"]:
-            state = await call("review_progress", repo=str(project), after=state["next"], wait_s=20)
+            state = await call("progress", repo=str(project), after=state["next"], wait_s=20)
             seen += state["packets"]
         assert state["state"] == "done" and state["units"]["done"] == 4
         assert len(seen) == 4
@@ -124,11 +125,11 @@ def test_a_stopped_review_goes_on_from_where_it_was(project, model):
         model.free = 3
         model.hold.clear()
         await call("review_start", repo=str(project), scope="all", lenses=["security"], deps=False)
-        await call("review_progress", repo=str(project), wait_s=50)
+        await call("progress", repo=str(project), wait_s=50)
         t = time.monotonic()
         while len(model.fake.calls) < 3 and time.monotonic() - t < 30:
             await asyncio.sleep(0.1)
-        assert (await call("review_stop", repo=str(project)))["state"] == "stopped"
+        assert (await call("stop", repo=str(project)))["state"] == "stopped"
     talk(first)
     model.hold.set()
     model.free = 10 ** 9
@@ -136,14 +137,97 @@ def test_a_stopped_review_goes_on_from_where_it_was(project, model):
     before = len(model.fake.calls)
 
     async def second(s, call):                                               # un altro server: ritrova la review di prima
-        assert (await call("review_progress", repo=str(project), wait_s=0))["state"] == "stopped"
+        assert (await call("progress", repo=str(project), wait_s=0))["state"] == "stopped"
         await call("review_start", repo=str(project), scope="all", lenses=["security"], deps=False)
         state = {"state": "running", "next": 0}
         while state["state"] == "running":
-            state = await call("review_progress", repo=str(project), after=state["next"], wait_s=20)
+            state = await call("progress", repo=str(project), after=state["next"], wait_s=20)
         assert state["state"] == "done" and state["units"]["done"] == 4
     talk(second)
     assert len(model.fake.calls) - before < 8                                # le risposte gia' avute non si chiedono di nuovo
+
+
+LOADER = "def load_{0}(path):\n    out = []\n    with open(path) as src:\n        for line in src:\n            name, _, value = line.strip().partition('=')\n            if name and value:\n                out.append((name.strip(), value.strip()))\n            elif name:\n                out.append((name.strip(), ''))\n    return sorted(out)\n"
+
+
+class Author:
+    """Un modello che giudica, corregge e scrive test."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, url, headers, body, timeout):
+        system, user = body["messages"][0]["content"], body["messages"][1]["content"]
+        self.calls.append(system)
+        out = []
+        if "software architect" in system:
+            out = [{"n": 1, "worth": True, "pattern": "funzione comune", "what": "uguali", "plan": "load(path) in one.py", "why": "un posto solo"}]
+        elif "called by nobody" in system:
+            out = [{"n": n, "what": "legge un file", "same_as": 0, "difference": "", "verdict": "never_connected", "why": "collegarla"} for n in range(1, user.count("Function ") + 1)]
+        elif "senior engineer fixing" in system:
+            word = "seconda" if "in un modo diverso" in user else "prima"
+            out = {"explanation": word, "edits": [{"file": "two.py", "old": LOADER.format("b"), "new": "from one import load_a\n\n\ndef load_b(path):\n    return load_a(path)  # " + word + "\n"}]}
+        elif "verify whether a patch" in system:
+            out = {"verdict": "resolved", "confidence": 1, "reason": "si'"}
+        elif "test" in system.lower():
+            out = {"content": "from one import load_a\n\n\ndef test_load(tmp_path):\n    p = tmp_path / 'x'\n    p.write_text('k = v')\n    assert load_a(p) == [('k', 'v')]\n", "covers": ["una riga"]}
+        return {"model": "finto", "choices": [{"message": {"content": json.dumps(out)}}], "usage": {}}
+
+
+def test_an_agent_has_patterns_joined_and_tests_written_one_decision_at_a_time(project, model):
+    for name, n in (("one.py", "a"), ("two.py", "b")):
+        (project / name).write_text(LOADER.format(n))
+    (project / "tests").mkdir()
+    (project / "tests" / "test_app.py").write_text("import sys\nsys.path.insert(0, '.')\nfrom app import f0\nimport one\nimport two\n\n\ndef test_f0():\n    assert f0(1) == 1\n")
+    _sh(project, "add", "-A", "--", "one.py", "two.py", "tests")
+    _sh(project, "commit", "-qm", "two")
+    model.fake = Author()
+    repo = str(project)
+
+    async def work(s, call):
+        async def follow():
+            seen, state = [], {"state": "running", "next": 0, "more": True}
+            while state["state"] == "running" or state["more"]:
+                state = await call("progress", repo=repo, after=state["next"], wait_s=20)
+                seen += state["packets"]
+            assert state["state"] == "done", state
+            return seen, state
+        await call("search_start", repo=repo, what="patterns")
+        seen, _ = await follow()
+        assert seen[0]["about"] == "pattern" and "funzione comune" in seen[0]["findings"][0]["message"]
+        got = (await call("patterns", repo=repo))["patterns"]
+        assert [p["symbol"] for p in got[0]["places"]] == ["load_a", "load_b"] and got[0]["answer"]["pattern"] == "funzione comune"
+        fp = got[0]["fingerprint"]
+        await call("fixes_start", repo=repo, fingerprints=[fp])
+        seen, state = await follow()
+        assert state["changes"] == {"done": 1, "total": 1} and seen[0]["fix"]["explanation"] == "prima" and "two.py" in seen[0]["fix"]["diff"]
+        first = state["proposed"][0]
+        new = await call("revise_fix", repo=repo, fix_id=first, indication="in un modo diverso")
+        assert new["explanation"] == "seconda" and new["replaces"] == first and new["indications"] == ["in un modo diverso"]
+        assert [f["id"] for f in (await call("fixes", repo=repo))["fixes"]] == [new["id"]]
+        done = await call("apply_fix", repo=repo, fix_id=new["id"])
+        assert done.get("applied") == ["two.py"], (done, new["checks"])
+        assert (await call("fixes", repo=repo))["total"] == 0 and "# seconda" in (project / "two.py").read_text()
+
+        await call("search_start", repo=repo, what="orphans")
+        await follow()
+        assert all(o["answer"]["verdict"] == "never_connected" for o in (await call("orphans", repo=repo))["orphans"])
+
+        assert await call("coverage", repo=repo) == {}
+        await call("coverage_start", repo=repo)
+        await follow()
+        cov = await call("coverage", repo=repo)
+        worst = cov["functions"][0]
+        assert worst["symbol"] == "load_a" and worst["never_run"] >= 8 and cov["percent"] < 70
+        await call("tests_start", repo=repo, scope="all", limit=1)
+        seen, state = await follow()
+        t = seen[0]["test"]
+        assert t["symbol"] == "load_a" and t["status"] == "verified", t
+        assert (await call("tests", repo=repo))["tests"][0]["id"] == t["id"] and not (project / t["path"]).exists()
+        assert (project / (await call("accept_test", repo=repo, test_id=t["id"]))["path"]).is_file()
+        again = await call("accept_test", repo=repo, test_id=t["id"])
+        assert again["ok"] is False
+    talk(work)
 
 
 def test_errors_say_what_is_wrong(project, tmp_path):
@@ -154,10 +238,10 @@ def test_errors_say_what_is_wrong(project, tmp_path):
                            ({"repo": str(project), "settings": {"llm.boh": 1}}, "llm.boh")):
             r = await call("review_start", **args)
             assert r[0] == "error" and said in r[1]
-        r = await call("review_progress", repo=str(project))
-        assert r[0] == "error" and "nessuna review" in r[1]
+        r = await call("progress", repo=str(project))
+        assert r[0] == "error" and "nessun lavoro" in r[1]
         await call("review_start", repo=str(project), scope="range:nonesiste..HEAD", deps=False)
-        state = await call("review_progress", repo=str(project), wait_s=50)
+        state = await call("progress", repo=str(project), wait_s=50)
         assert state["state"] == "failed" and "nonesiste" in state["error"]
     talk(work)
 

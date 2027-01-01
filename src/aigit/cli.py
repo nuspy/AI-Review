@@ -112,25 +112,26 @@ def cmd_review(args) -> int:
     except ValueError as e:
         print(e, file=sys.stderr)
         return 2
+    try:
+        sc = _parse_scope(repo, args.scope, cfg)
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 2
     store = Store(repo)
-    sc = _parse_scope(repo, args.scope, cfg)
     if args.llm:
         cfg["gate"]["llm_mode"] = args.llm
-    live = open(args.live, "a", encoding="utf-8") if args.live else None
-
-    def on_event(e: dict) -> None:
-        live.write(json.dumps({"at": round(time.time(), 1), **e}, ensure_ascii=False) + "\n")
-        live.flush()
+    if "tests" in (args.steps or "").split(","):            # chiesto per nome: vale anche se la misura e' spenta nelle impostazioni
+        cfg["analyzers"]["coverage"]["enabled"] = True
+    write, close = _writer(args.live)
     try:
         outcome = run_review(store, sc, cfg, recheck_deps=args.recheck_deps, with_deps=not args.no_deps,
-                             dep_mode=args.deps_mode, on_event=on_event if live else None,
+                             dep_mode=args.deps_mode, on_event=write,
                              steps=args.steps.split(",") if args.steps else STEPS)
     except ValueError as e:
         print(e, file=sys.stderr)
         return 2
     finally:
-        if live:
-            live.close()
+        close()
     rows = finding_rows(store, outcome.review_id)
     if args.json:
         broken = {r.name: r.error for r in outcome.runs if r.error}
@@ -195,7 +196,7 @@ def _gateway(args):
 
 
 def cmd_llm(args) -> int:
-    from .llm.gateway import ROLES, FALLBACK, LlmUnavailable
+    from .llm.gateway import ROLES, LlmUnavailable
     from .llm.lenses import load_lenses
     repo, gw = _gateway(args)
     if args.llm_cmd == "status":
@@ -416,24 +417,119 @@ def _print_fix(row) -> None:
         print(f"  [{mark}] {ck['name']}: {ck['detail']}")
 
 
-def _fix_dict(row, with_diff: bool = True) -> dict:
-    d = {"id": row["id"], "fingerprint": row["fingerprint"], "file": row["file"], "line": row["line"], "status": row["status"],
-         "verification": row["verification"], "model": row["model"], "explanation": row["explanation"],
-         "files": json.loads(row["files"]), "applied_files": json.loads(row["applied_files"] or "[]"),
-         "checks": json.loads(row["checks"] or "[]")}
-    if with_diff:
-        d["diff"] = row["diff"]
-    return d
+def _fix_dict(row, store: Store) -> dict:
+    from . import changes
+    return {**changes.view(store, row), "fingerprint": row["fingerprint"], "file": row["file"], "line": row["line"], "diff": row["diff"]}
+
+
+def _writer(path: str | None):
+    """(funzione che scrive un evento in `path`, chiusura); (None, niente) senza percorso."""
+    if not path:
+        return None, lambda: None
+    live = open(path, "a", encoding="utf-8")
+
+    def write(e: dict) -> None:
+        live.write(json.dumps({"at": round(time.time(), 1), **e}, ensure_ascii=False) + "\n")
+        live.flush()
+    return write, live.close
+
+
+def _print_structure(r: dict, topic: str) -> None:
+    fx = f"  modifica #{r['fix']['id']} ({r['fix']['verification']})" if r["fix"] else ""
+    print(f"  #{r['fingerprint'][:8]} {r['file']}:{r['line']}  {r['symbol']}  [{r.get('verdict') or r.get('title') or 'non ancora spiegata'}]{fx}")
+    print(f"      {r['message']}")
+
+
+def cmd_structure(args) -> int:
+    """`aigit patterns` e `aigit orphans`: cerca (una review che guarda solo questo) o elenca quello che si sa."""
+    from . import structure
+    repo, topic = _repo(args), args.cmd
+    store = Store(repo)
+    try:
+        if args.what == "find":
+            try:
+                cfg = cfgmod.override(cfgmod.load(repo), args.set or [])
+                sc = _parse_scope(repo, args.scope, cfg)
+            except ValueError as e:
+                print(json.dumps({"error": str(e)}) if args.json else e, file=sys.stdout if args.json else sys.stderr)
+                return 2
+            write, close = _writer(args.live)
+            try:
+                out = run_review(store, sc, structure.only(cfg, topic, getattr(args, "deep", False)), on_event=write, with_llm=not args.no_model,
+                                 progress=None if args.json or args.live else lambda m: print(m, file=sys.stderr), steps=("static",) if args.no_model else ("static", "model"))
+            finally:
+                close()
+            if args.live:                                  # chi segue dal vivo vuole la risposta di una review
+                print(json.dumps({"review_id": out.review_id, "blocked": out.blocked, "not_run": {r.name: r.error for r in out.runs if r.error}, "findings": finding_rows(store, out.review_id)}))
+                return 0
+        rows = structure.listing(store, repo, topic, args.file or "", args.all)
+        if args.json:
+            print(json.dumps(rows, indent=2, ensure_ascii=False))
+        else:
+            for r in rows:
+                _print_structure(r, topic)
+            print(f"{len(rows)} " + ("strutture ripetute" if topic == "patterns" else "funzioni che nessuno chiama") + ". La modifica che le sistema: `aigit fix propose ID --say \"come la vuoi\"`")
+        return 0
+    finally:
+        store.close()
+
+
+def cmd_coverage(args) -> int:
+    from . import coverage_gaps
+    repo = _repo(args)
+    if args.run:
+        cfg = cfgmod.load(repo)
+        cfg["analyzers"]["coverage"]["enabled"] = True
+        store = Store(repo)
+        write, close = _writer(args.live)
+        try:
+            out = run_review(store, _parse_scope(repo, "all", cfg), cfg, steps=("tests",), on_event=write)
+            broken = {r.name: r.error or r.skipped_reason for r in out.runs if r.error or not r.available}
+            failing = [f.message for f in out.findings if f.source == "coverage" and f.rule_id == "tests-failed"]
+            if args.live:
+                print(json.dumps({"review_id": out.review_id, "blocked": out.blocked, "not_run": broken, "findings": finding_rows(store, out.review_id)}))
+                return 0
+            for name, why in [*broken.items(), *(("test", m) for m in failing)]:
+                print(f"{name}: {why}", file=sys.stderr)
+        finally:
+            close()
+            store.close()
+    o = coverage_gaps.overview(repo, args.top, args.file or "")
+    if args.json:
+        print(json.dumps(o, indent=2))
+    elif not o:
+        print("la copertura non e' mai stata misurata: aigit coverage --run")
+    else:
+        print(f"copertura {o['percent']}% (misurata il {time.strftime('%d/%m/%Y %H:%M', time.localtime(o['measured']))})")
+        for r in o["folders"]:
+            print(f"  {r['percent']:>5}%  {r['name']}  ({r['never_run']} righe mai eseguite)")
+        print("funzioni piu' scoperte:")
+        for f in o["functions"]:
+            print(f"  {f['never_run']:>4} di {f['of']:<4} {f['symbol']}  {f['file']}:{f['start']}")
+        if o["changed_since"]:
+            print(f"{len(o['changed_since'])} file sono cambiati dopo la misura")
+        print("Per far scrivere i test che mancano: aigit tests generate --scope all --uncovered")
+    return 0 if o else 1
+
+
+def _redo(repo: Path, cfg: dict, store: Store) -> dict | None:
+    """Dopo una modifica scritta nel progetto: le proposte che ha superato si rifanno da sole, in un lavoro a parte."""
+    from . import runs
+    try:
+        return runs.redo_stale(repo, cfg, store)
+    except runs.RunError:
+        return None
 
 
 def cmd_fix(args) -> int:
-    from . import fixes
+    from . import changes, fixes
     from .llm import LlmGateway
     from .llm.gateway import LlmUnavailable
     repo = _repo(args)
     cfg = cfgmod.load(repo)
     store = Store(repo)
     js = getattr(args, "json", False)
+    cfg = cfgmod.override(cfg, args.set or []) if getattr(args, "set", None) else cfg
 
     def fail(msg: str, code: int = 1) -> int:
         print(json.dumps({"ok": False, "error": msg}) if js else msg)
@@ -441,20 +537,52 @@ def cmd_fix(args) -> int:
 
     try:
         if args.fix_cmd == "list":
-            rows = store.fixes(args.fingerprint and _resolve_fp(store, args.fingerprint))
+            every = ("proposed", "partial", "stale", "applied", "discarded", "replaced", "obsolete")
+            rows = changes.listing(store, repo, every if args.all else changes.OPEN, args.file or "", args.problem or "")
             if js:
-                print(json.dumps([_fix_dict(r, with_diff=False) for r in rows], indent=2))
+                print(json.dumps(rows, indent=2))
                 return 0
             for r in rows:
-                print(f"  #{r['id']:<4} {r['status']:<9} {r['verification']:<10} {r['file']}:{r['line']} "
-                      f"[{r['fingerprint'][:8]}] {', '.join(json.loads(r['files']))}")
+                print(f"  #{r['id']:<4} {changes.STATUS_IT[r['status']]:<14} {r['verification']:<10} {len(r['problems'])} problemi  {', '.join(r['files'])}"
+                      + (f"  ({r['reason']})" if r["reason"] else "") + (f"  stesso codice di {', '.join('#%d' % n for n in r['same_code_as'])}" if r["same_code_as"] else ""))
+            return 0
+        if args.fix_cmd == "all":
+            write, close = _writer(args.live)
+
+            def on_event(e: dict) -> None:
+                if write:
+                    write(e)
+                elif not js and e["event"] == "fix":
+                    fx = e.get("fix")
+                    print(f"  {e['done']}/{e['total']} " + (f"#{fx['id']} {fx['verification']} {', '.join(fx['files'])}" if fx else f"non fatta: {e['problem'].get('why', '') if isinstance(e['problem'], dict) else ''}"), flush=True)
+            try:
+                out = changes.solve(store, LlmGateway(cfg, store), cfg, repo, min_severity=args.min_severity, fingerprints=args.problem or None,
+                                    again=args.again, redo=not args.no_redo, new=not args.only_redo, on_event=on_event)
+            except LlmUnavailable as e:
+                return fail(str(e))
+            finally:
+                close()
+            print(json.dumps(out, indent=2) if js else f"{len(out['proposed'])} proposte nuove, {len(out['redone'])} rifatte, {len(out['nothing_left'])} gia' a posto, {len(out['failed'])} non riuscite")
+            return 0
+        if args.fix_cmd == "revise":
+            try:
+                p = changes.revise(store, LlmGateway(cfg, store), cfg, repo, args.id, args.say or "", args.without)
+            except (ValueError, LlmUnavailable) as e:
+                return fail(f"non rifatta: {e}")
+            row = store.get_fix(p.fix_id if p else args.id)
+            if js:
+                print(json.dumps(_fix_dict(row, store), indent=2))
+                return 0
+            _print_fix(row)
+            print("\n" + row["diff"] if p else row["reason"])
             return 0
         if args.fix_cmd == "show":
+            changes.sync(store, repo)
             row = store.get_fix(args.id)
             if row is None:
                 return fail(f"correzione #{args.id} inesistente")
             if js:
-                print(json.dumps(_fix_dict(row), indent=2))
+                print(json.dumps(_fix_dict(row, store), indent=2))
                 return 0
             _print_fix(row)
             print("\n" + row["diff"])
@@ -462,18 +590,22 @@ def cmd_fix(args) -> int:
         if args.fix_cmd == "apply":
             try:
                 bname = fixes.branch_name(store, args.id, args.branch) if args.branch is not None else None
-                files = fixes.apply_fix(store, repo, args.id, cfg, force=args.force, files=args.file or None, branch=bname)
+                files = fixes.apply_fix(store, repo, args.id, cfg, force=args.force, files=args.file or None, branch=bname, gw=LlmGateway(cfg, store))
             except ValueError as e:
                 return fail(f"non applicata: {e}")
             if js:
-                print(json.dumps({"ok": True, "id": args.id, "applied": files, "branch": bname, "committed": False}))
+                print(json.dumps({"ok": True, "id": args.id, "applied": files, "branch": bname, "committed": False, "redo": _redo(repo, cfg, store)}))
                 return 0
             print(f"applicata nei file: {', '.join(files)}\n"
                   + (f"sul ramo nuovo «{bname}» (creato ora; il ramo di prima non e' stato toccato)\n" if bname else "")
+                  + ("le proposte che questa ha superato si stanno rifacendo: `aigit fix list`\n" if _redo(repo, cfg, store) else "")
                   + "(nessun commit fatto: guarda `git diff`, poi rilancia `aigit review` per confermare)")
             return 0
         if args.fix_cmd == "discard":
-            store.set_fix_status(args.id, "discarded")
+            try:
+                changes.reject(store, args.id, args.why or "")
+            except ValueError as e:
+                return fail(str(e))
             print(json.dumps({"ok": True, "id": args.id, "status": "discarded"}) if js else f"correzione #{args.id} scartata")
             return 0
         # propose
@@ -481,17 +613,22 @@ def cmd_fix(args) -> int:
         rid = args.review or (last["id"] if last else None)
         if rid is None:
             return fail("nessuna review: lancia prima `aigit review`")
-        rows = [r for r in finding_rows(store, rid) if r["fingerprint"].startswith(args.fingerprint)]
-        if len(rows) != 1:
-            return fail(f"finding «{args.fingerprint}» nella review #{rid}: {'nessuno' if not rows else 'ambiguo'}")
+        rows = []
+        for fp in args.fingerprint:
+            hit = [r for r in finding_rows(store, rid) if r["fingerprint"].startswith(fp)]
+            if not hit and args.review is None:                # trovato da una review precedente, e ancora li'
+                hit = [store.finding_by_fp(p["fingerprint"]) for p in store.problems() if p["fingerprint"].startswith(fp)]
+            if len(hit) != 1:
+                return fail(f"finding «{fp}» nella review #{rid}: {'nessuno' if not hit else 'ambiguo'}")
+            rows += hit
         gw = LlmGateway(cfg, store)
         try:
-            p = fixes.propose_fix(store, gw, cfg, repo, rows[0], verify=False if args.no_verify else None,
-                                  mode=args.mode, depth=args.depth, review_id=rid)
-        except LlmUnavailable as e:
+            p = fixes.propose_fix(store, gw, cfg, repo, rows, verify=False if args.no_verify else None,
+                                  mode=args.mode, depth=args.depth, review_id=rid, guidance=[args.say] if args.say else None)
+        except (LlmUnavailable, fixes.NoProblem) as e:
             return fail(f"nessuna correzione: {e}")
         if js:
-            print(json.dumps(_fix_dict(store.get_fix(p.fix_id)), indent=2))
+            print(json.dumps(_fix_dict(store.get_fix(p.fix_id), store), indent=2))
             return 0
         _print_fix(store.get_fix(p.fix_id))
         print("\n" + p.diff)
@@ -791,12 +928,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_plan)
     s = sub.add_parser("fix", help="correzioni proposte dal modello (anche su piu' file), provate prima di applicarle")
     fs = s.add_subparsers(dest="fix_cmd", required=True)
-    a = fs.add_parser("propose", help="genera e verifica la correzione di un finding")
-    a.add_argument("fingerprint", help="inizio del fingerprint mostrato come #xxxxxxxx")
+    a = fs.add_parser("propose", help="genera e verifica la correzione di un finding, o di piu' finding insieme")
+    a.add_argument("fingerprint", nargs="+", help="inizio del fingerprint mostrato come #xxxxxxxx; piu' d'uno: una modifica sola per tutti")
     a.add_argument("--review", type=int, help="numero della review (predefinito: l'ultima)")
     a.add_argument("--mode", choices=["auto", "depth"], help="contesto: per coesione o numero fisso di salti")
     a.add_argument("--depth", type=int, help="salti del grafo con --mode depth")
     a.add_argument("--no-verify", action="store_true", help="non provarla nella copia temporanea")
+    a.add_argument("--say", help="come la vuoi (un'indicazione per il modello)")
     a = fs.add_parser("show", help="dettagli e diff di una correzione")
     a.add_argument("id", type=int)
     a = fs.add_parser("apply", help="scrive la correzione nel progetto (approvazione); non committa")
@@ -805,10 +943,25 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--force", action="store_true", help="anche se la verifica e' fallita o non e' stata fatta")
     a.add_argument("--branch", nargs="?", const="auto", metavar="NOME",
                    help="crea questo ramo e applica li' (senza nome: CHIAVE-titolo per le implementazioni dei ticket); non committa")
-    a = fs.add_parser("discard", help="scarta una correzione")
+    a = fs.add_parser("discard", help="rifiuta una correzione")
     a.add_argument("id", type=int)
-    a = fs.add_parser("list", help="correzioni salvate")
-    a.add_argument("fingerprint", nargs="?")
+    a.add_argument("--why", help="il motivo, tenuto con la correzione")
+    a = fs.add_parser("all", help="una modifica proposta per ogni problema aperto: insieme quelli che toccano lo stesso codice; rifa' quelle superate")
+    a.add_argument("--min-severity", default="low", choices=["info", "low", "medium", "high", "critical"])
+    a.add_argument("--problem", action="append", help="solo questo finding (inizio del fingerprint, ripetibile)")
+    a.add_argument("--again", action="store_true", help="anche i problemi la cui correzione e' stata rifiutata")
+    a.add_argument("--no-redo", action="store_true", help="non rifare quelle superate da un cambiamento del codice")
+    a.add_argument("--only-redo", action="store_true", help="solo quelle superate")
+    a.add_argument("--live", metavar="FILE", help="scrive qui ogni correzione appena pronta, una riga JSON per volta")
+    a.add_argument("--set", action="append", metavar="CHIAVE=VALORE", help="una voce della configurazione solo per questa volta")
+    a = fs.add_parser("revise", help="rifa' una correzione con le tue indicazioni, sul codice di adesso")
+    a.add_argument("id", type=int)
+    a.add_argument("--say", help="cosa cambiare (si aggiunge alle indicazioni gia' date)")
+    a.add_argument("--without", action="append", metavar="FINGERPRINT", help="lascia fuori questo problema (ripetibile)")
+    a = fs.add_parser("list", help="correzioni aperte, confrontate con il codice di adesso")
+    a.add_argument("--all", action="store_true", help="anche applicate, rifiutate e sostituite")
+    a.add_argument("--file", help="solo quelle che toccano un file con questo testo nel percorso")
+    a.add_argument("--problem", help="solo quelle di questo problema (numero o inizio del fingerprint)")
     for a in fs.choices.values():
         a.add_argument("--json", action="store_true", help="risposta in JSON (per agenti)")
     s.set_defaults(fn=cmd_fix)
@@ -816,6 +969,29 @@ def build_parser() -> argparse.ArgumentParser:
     _add_ticket(sub)
     from .tests_cli import add_parser as _add_tests
     _add_tests(sub)
+    for name, text, where in (("patterns", "strutture ripetute e pattern che le riuniscono: trovale, guardale", "strutture"), ("orphans", "funzioni che nessuno chiama: chi fa gia' lo stesso, cosa si perde", "funzioni")):
+        s = sub.add_parser(name, help=text)
+        ws = s.add_subparsers(dest="what", required=True)
+        a = ws.add_parser("find", help=f"cerca le {where} (legge tutto il progetto), poi il modello le giudica")
+        a.add_argument("--scope", default="all", help="solo quelle che toccano questi file, come in `aigit review`")
+        a.add_argument("--no-model", action="store_true", help="solo la ricerca, senza il giudizio del modello")
+        if name == "patterns":
+            a.add_argument("--deep", action="store_true", help="il modello legge anche ogni pezzo di codice con il catalogo dei pattern (lungo)")
+        a.add_argument("--set", action="append", metavar="VOCE=VALORE")
+        a.add_argument("--live", metavar="FILE", help="scrive qui i giudizi appena arrivano, una riga JSON per volta")
+        ws.add_parser("list", help="quelle gia' trovate e ancora nel codice")
+        for a in ws.choices.values():
+            a.add_argument("--file", help="solo quelle con questo testo nel percorso")
+            a.add_argument("--all", action="store_true", help="anche quelle che e' meglio lasciare come sono e quelle chiuse")
+            a.add_argument("--json", action="store_true")
+        s.set_defaults(fn=cmd_structure)
+    s = sub.add_parser("coverage", help="cosa i test non eseguono: per cartella, per file, per funzione (Python)")
+    s.add_argument("--run", action="store_true", help="esegue prima i test del progetto e rimisura")
+    s.add_argument("--file", help="solo i file con questo testo nel percorso")
+    s.add_argument("--top", type=int, default=30, help="quanti file e quante funzioni elencare")
+    s.add_argument("--live", metavar="FILE", help=argparse.SUPPRESS)
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_coverage)
     s = sub.add_parser("skill", help="skill per agenti (Claude Code e simili): installa, mostra, percorso")
     ks = s.add_subparsers(dest="skill_cmd", required=True)
     a = ks.add_parser("install", help="copia SKILL.md in ~/.claude/skills/aigit-review (o nella cartella data)")
