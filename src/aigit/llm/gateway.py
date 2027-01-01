@@ -9,8 +9,7 @@ import json
 import re
 import threading
 import time
-from dataclasses import dataclass, field
-from pathlib import Path
+from dataclasses import dataclass
 from urllib.parse import urlparse
 
 ROLES = ("triage", "review", "judge", "fix", "study")
@@ -135,7 +134,8 @@ class LlmGateway:
 
     # --- chiamata ---------------------------------------------------------------
     def complete(self, role: str, system: str, user: str, *, lens: str = "", level: str | None = None,
-                 max_tokens: int | None = None, use_cache: bool = True, version: str = "1", as_json: bool = False) -> LlmResult:
+                 max_tokens: int | None = None, use_cache: bool = True, version: str = "1", as_json: bool = False,
+                 timeout_s: float | None = None) -> LlmResult:
         res = self.resolve(role)
         key = hashlib.sha256(json.dumps([res.model, role, lens, version, system, user]).encode()).hexdigest()
         if use_cache and self.store:
@@ -147,7 +147,7 @@ class LlmGateway:
                 return LlmResult(row["response"], row["model"], res.provider_id, 0, 0, True, 0.0)
         t0 = time.time()
         try:
-            text, pt, ct, model = self._ask(res, system, user, level, max_tokens, as_json)
+            text, pt, ct, model = self._ask(res, system, user, level, max_tokens, as_json, timeout_s or float(self.lcfg.get("timeout_s", 180)))
         except LlmUnavailable as e:
             with self._lock:
                 self.stats["errors"] += 1
@@ -161,12 +161,12 @@ class LlmGateway:
         self._log(role, lens, res, False, pt, ct, dt, True)
         return LlmResult(text, model, res.provider_id, pt, ct, False, dt)
 
-    def _ask(self, res: Resolved, system: str, user: str, level, max_tokens, as_json: bool = False):
+    def _ask(self, res: Resolved, system: str, user: str, level, max_tokens, as_json: bool, timeout_s: float):
         if res.cli:
             from llmswitch import agents
             try:
                 out = agents.genera(res.provider_type, f"{system}\n\n{user}", model=res.model,
-                                    timeout_s=float(self.lcfg.get("timeout_s", 180)))
+                                    timeout_s=timeout_s)
             except Exception as e:  # noqa: BLE001
                 raise LlmUnavailable(f"agente {res.provider_type}: {e}") from e
             return _strip_thinking(out), 0, 0, res.model
@@ -182,8 +182,7 @@ class LlmGateway:
         if as_json and self.lcfg.get("json_mode", False):
             body["response_format"] = {"type": "json_object"}
         try:
-            data = self.transport(res.base_url.rstrip("/") + "/chat/completions", headers, body,
-                                  float(self.lcfg.get("timeout_s", 180)))
+            data = self.transport(res.base_url.rstrip("/") + "/chat/completions", headers, body, timeout_s)
         except LlmUnavailable:
             raise
         except Exception as e:  # noqa: BLE001  (rete, timeout, JSON)

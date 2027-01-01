@@ -11,7 +11,6 @@ import re
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from ..models import Finding, Severity
 from ..scope import Scope
@@ -258,7 +257,7 @@ def run_stage(store, gw: LlmGateway, cfg: dict, scope: Scope, static: list[Findi
     # --- triage dei risultati statici ------------------------------------------------------
     if lcfg.get("triage", True):
         min_sev = Severity.parse(lcfg.get("triage_min_severity", "medium"))
-        cand = [f for f in static if not f.source.startswith(("llm:", "deps", "gitleaks")) and f.file and f.line_start
+        cand = [f for f in static if not f.source.startswith(("llm:", "deps", "gitleaks", "orphans", "patterns")) and f.file and f.line_start
                 and f.on_changed_line and f.severity >= min_sev and not is_sensitive_file(f.file)
                 and (repo / f.file).is_file()]
         for f in cand:

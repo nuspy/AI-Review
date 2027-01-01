@@ -99,6 +99,10 @@ class FakeLlm:
                    "suggestion": "usa subprocess senza shell"}
         elif "verify a code-review finding" in system:
             out = {"verdict": self.judge, "confidence": 0.9, "reason": "il codice lo conferma"}
+        elif "called by nobody" in system:
+            out = [{"n": int(n), "what": "prova", "same_as": 0, "difference": "", "verdict": "leftover", "why": "si cancella"} for n in re.findall(r"^Function (\d+): ", user, re.M)]
+        elif "software architect" in system:
+            out = [{"n": int(n), "worth": False, "pattern": "", "what": "prova", "plan": "", "why": "simili solo nella forma"} for n in re.findall(r"^Group (\d+) ", user, re.M)]
         else:
             lens = "security" if "APPLICATION SECURITY" in system else \
                 "simplicity" if "SIMPLICITY" in system else "architecture"
@@ -360,6 +364,7 @@ def test_findings_arrive_while_the_review_runs_with_the_judge_already_in(repo, t
     cfg, fake, seen = configure(repo, tmp_path), FakeLlm(), []
     scope = _many(repo)
     out = run_review(Store(repo), scope, cfg, with_deps=False, llm_transport=fake, on_event=lambda e: seen.append((e, len(fake.calls))))
+    seen = [(e, n) for e, n in seen if e["event"] not in ("note", "tool")]
     assert seen[0][0]["event"] == "start" and seen[0][0]["units"] >= 8
     units = [e for e, _ in seen if e["event"] == "unit"]
     assert [u["done"] for u in units] == list(range(1, seen[0][0]["units"] + 1)) and units[-1]["total"] == len(units)
@@ -476,6 +481,6 @@ def test_the_three_levels_run_on_their_own_and_the_model_knows_the_last_static_o
     assert [r.name for r in go("tests").runs] == ["coverage"] and not fake.calls
     last = go("model")
     assert not last.runs and fake.calls and all("F841" in c["user"] for c in fake.calls if "senior code reviewer" in c["system"] and "y = 1" in c["user"].split("<code>")[1])
-    assert last.findings and all(f.source.startswith("llm:") for f in last.findings)
+    assert last.findings and all(f.source.startswith(("llm:", "orphans")) for f in last.findings)
     with pytest.raises(ValueError, match="boh"):
         go("boh")

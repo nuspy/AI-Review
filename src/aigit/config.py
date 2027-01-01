@@ -22,6 +22,11 @@ DEFAULTS: dict[str, Any] = {
         "eslint": {"enabled": True},                         # JS/TS: ESLint e configurazione del progetto
         "pmd": {"enabled": True, "ruleset": "rulesets/java/quickstart.xml"},
         "semgrep": {"enabled": False, "config": "p/default"},  # scarica le regole dal registro
+        "orphans": {"enabled": True, "candidates": 4,        # funzioni che nessuno chiama, e chi fa gia' lo stesso lavoro
+                    "history": True, "history_timeout_s": 300},   # cerca nella storia di git quando e perche' la chiamata e' sparita
+        "patterns": {"enabled": True, "similarity": 0.7, "min_lines": 8,     # lo stesso lavoro scritto in piu' posti: funzioni quasi uguali,
+                     "min_branches": 8, "family_methods": 3,                # lunghe catene di confronti, classi senza base comune,
+                     "clump_params": 5, "clump_functions": 5},              # parametri che viaggiano sempre insieme
         "coverage": {"enabled": False, "min_total": 0, "min_changed": 0,
                      "report": ""},   # un JSON di `coverage json` gia' pronto: i test non si rieseguono
     },
@@ -77,14 +82,19 @@ DEFAULTS: dict[str, Any] = {
         "max_chars": 20000,            # oltre questo il file viene troncato
     },
     "fixes": {
-        "auto": "off",                 # off | blocking: genera da solo la correzione dei finding bloccanti a fine review
-        "max_auto": 3,
+        "min_severity": "low",         # il livello `fixes` della review propone una modifica per i problemi da questa gravita'
+        "redo": True,                  # dopo che una modifica e' scritta nel progetto rifa' da solo le proposte che ha superato
+        "join_gap": 0,                 # righe in mezzo fino a cui due problemi si risolvono con una modifica sola (stessa funzione: sempre)
+        "join_max_lines": 400,         # tetto di righe di codice di una modifica unita: oltre, resta divisa e le parti vanno in fila
+        "join_max_problems": 12,
+        "max_tokens": 16000, "timeout_s": 900,      # una modifica grande ha una risposta lunga
+        "max_rounds": 4,               # quante volte il modello puo' chiedere altro codice prima di scrivere la modifica
         "verify": True,                # prova la correzione in una copia temporanea (sintassi, strumenti, test)
         "run_tests": "auto",           # auto = comando rilevato o `test_command` | never
         "test_command": "",            # es. "pytest -x -q"; vuoto = rilevamento automatico (Python, Go, Rust)
         "test_timeout_s": 300,
         "llm_recheck": True,           # per i finding da LLM: un secondo parere sul fatto che la patch li risolva
-        "max_files": 6,                # file toccabili da una sola correzione
+        "max_files": 20,               # file toccabili da una sola correzione
         "copy_limit_mb": 300,          # oltre questo la copia temporanea non si fa e la correzione resta «non verificata»
         "context": {"mode": "auto", "depth": 1},
     },

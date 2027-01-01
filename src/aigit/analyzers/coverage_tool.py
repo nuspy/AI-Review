@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
 
+from .. import coverage_gaps
 from ..models import Finding, Severity
 from .base import Analyzer
 
@@ -70,6 +72,18 @@ def uncovered_lines(data: dict) -> dict[str, set[int]]:
     return {k.replace("\\", "/"): set(v.get("missing_lines") or []) for k, v in (data.get("files") or {}).items() if v.get("missing_lines")}
 
 
+def _rules(repo: Path, tmp: Path, exclude: list[str]) -> list[str]:
+    """Le opzioni di `coverage run`: quelle del progetto se le ha, altrimenti tutti i suoi file Python, anche quelli che nessun test importa."""
+    own = [f for f in (".coveragerc", "setup.cfg", "tox.ini", "pyproject.toml") if (repo / f).is_file() and
+           re.search(r"^\[(tool\.)?(coverage:|coverage\.)?(run|report)\]", (repo / f).read_text(encoding="utf-8", errors="replace"), re.M)]
+    if own:
+        return [f"--rcfile={own[0]}", f"--omit={_OMIT}"]
+    rc = tmp / "coveragerc"
+    omit = [*_OMIT.split(","), *(f"*/{x}/*" for x in exclude)]
+    rc.write_text("[run]\nsource = .\nomit =\n    " + "\n    ".join(omit) + "\n[report]\ninclude_namespace_packages = true\n", encoding="utf-8")
+    return [f"--rcfile={rc}"]
+
+
 class Coverage(Analyzer):
     name = "coverage"
     languages = {"python"}
@@ -81,13 +95,14 @@ class Coverage(Analyzer):
         ready = str(self.options.get("report") or "")
         if ready:
             data = json.loads((scope.repo / ready).read_text(encoding="utf-8"))
+            coverage_gaps.save(scope.repo, data)
             scope.uncovered = uncovered_lines(data)
             return evaluate(data, scope, min_total, min_changed)
         timeout = int(self.options.get("timeout_s", 1200))
         out: list[Finding] = []
         with tempfile.TemporaryDirectory() as tmp:
             env = {**os.environ, "COVERAGE_FILE": str(Path(tmp) / ".coverage")}
-            r = subprocess.run([*cmd, "run", f"--omit={_OMIT}", "-m", "pytest", "-q", "-p", "no:cacheprovider",
+            r = subprocess.run([*cmd, "run", *_rules(scope.repo, Path(tmp), self.options.get("exclude", [])), "-m", "pytest", "-q", "-p", "no:cacheprovider",
                                 *self.options.get("pytest_args", [])], cwd=scope.repo, env=env, capture_output=True, text=True,
                                encoding="utf-8", errors="replace", timeout=timeout)
             if r.returncode not in (0, 5):                      # 5 = nessun test raccolto
@@ -95,10 +110,11 @@ class Coverage(Analyzer):
                 out.append(Finding("coverage", "tests-failed", "tests", Severity.HIGH, f"i test falliscono: {tail[0][:200]}", "", 0, 0,
                                    extra={"project_level": True}))
             report = Path(tmp) / "cov.json"
-            subprocess.run([*cmd, "json", "-o", str(report), "-q"], cwd=scope.repo, env=env, capture_output=True, timeout=120)
+            subprocess.run([*cmd, "json", *_rules(scope.repo, Path(tmp), self.options.get("exclude", []))[:1], "-o", str(report), "-q"], cwd=scope.repo, env=env, capture_output=True, timeout=120)
             if not report.exists():
                 return out
             data = json.loads(report.read_text(encoding="utf-8"))
+            coverage_gaps.save(scope.repo, data)
             scope.uncovered = uncovered_lines(data)
             out += evaluate(data, scope, min_total, min_changed)
         return out
