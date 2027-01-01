@@ -1749,6 +1749,7 @@
 "{0} correzioni scritte in {1} file,": "{0} corrections written in {1} files,",
 "{0} correzioni, {1} con la spunta. Prova: {2} ({3}).": "{0} fixes, {1} ticked. Try: {2} ({3}).",
 "{0} criteri in piu' non considerati": "{0} extra criteria not considered",
+"{0} dei suoi {1} problemi sono falsi allarmi": "{0} of its {1} problems are false alarms",
 "{0} di {1} {2}  {3}:{4}": "{0} of {1} {2}  {3}:{4}",
 "{0} e' in «{1}» e da li' non si arriva a «{2}» (transizioni possibili: {3})": "{0} is in «{1}» and from there you can't get to «{2}» (possible transitions: {3})",
 "{0} e' una pull request, non una issue": "{0} is a pull request, not an issue",

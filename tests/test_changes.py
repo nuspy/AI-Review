@@ -324,3 +324,18 @@ def test_a_proposal_made_before_a_check_existed_is_tried_again_and_written_again
     assert "perde un valore" in model.prompts[0]
     assert store.get_fix(made[0])["status"] == "replaced"
     assert not changes.solve(store, gw, cfg, w)["redone"]
+
+
+def test_a_problem_recognised_as_false_takes_its_part_out_of_the_proposal(work):
+    w, cfg, store, model, gw = work
+    _review(w, cfg, store, model)
+    changes.solve(store, gw, cfg, w)
+    both, alone = (next(v for v in changes.listing(store, w) if _names(v) == n) for n in (["u1", "u2"], ["u3"]))
+    fp = {re.search(r"`(u\d)`", p["message"]).group(1): p["fingerprint"] for v in (both, alone) for p in v["problems"]}
+    for name in ("u1", "u3"):
+        store.mark(fp[name], "false_positive", "falso allarme: serve altrove")
+    changes.sync(store, w)
+    assert store.get_fix(alone["id"])["status"] == "obsolete" and "serve altrove" in store.get_fix(alone["id"])["reason"]
+    assert store.get_fix(both["id"])["status"] == "stale" and "1 dei suoi 2" in store.get_fix(both["id"])["reason"]
+    redone = changes.solve(store, gw, cfg, w)["redone"]
+    assert len(redone) == 1 and json.loads(store.get_fix(redone[0])["members"]) == [fp["u2"]]

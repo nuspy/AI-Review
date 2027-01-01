@@ -19,7 +19,7 @@ from pathlib import Path
 
 from . import fixes, index
 from .llm.gateway import LlmBadResponse, LlmGateway, LlmUnavailable
-from .models import STATUS_OPEN, Severity
+from .models import STATUS_FALSE_POSITIVE, STATUS_OPEN, Severity
 from .places import GONE, SAME, Finder, Place, changed_spans, digest, follow, merge
 
 STATUS_IT = {"proposed": "proposta", "partial": "in parte", "stale": "da rifare", "applied": "applicata", "discarded": "rifiutata", "replaced": "sostituita", "obsolete": "non serve piu'"}
@@ -101,6 +101,17 @@ def _check(store, finder: Finder, row) -> dict:
     return {**back, "base": new_base, "result": new_result, "overrides": new_over, "seen": moved_seen, "recheck": 1}
 
 
+def _false_alarms(store, row) -> dict | None:
+    """Una proposta per un problema poi riconosciuto falso non serve piu'; se ne resta qualcuno vero, si riscrive per quelli. Una scritta dalla persona resta."""
+    if row["status"] == "partial" or row["overrides"] != "{}":
+        return None
+    fps = json.loads(row["members"]) or [row["fingerprint"]]
+    false = [s["note"] for fp in fps if (s := store.finding_state(fp)) and s["status"] == STATUS_FALSE_POSITIVE]
+    if not false:
+        return None
+    return {"status": "obsolete", "reason": false[0][:300]} if len(false) == len(fps) else {"status": "stale", "reason": f"{len(false)} dei suoi {len(fps)} problemi sono falsi allarmi"}
+
+
 def sync(store, repo: Path) -> dict[int, str]:
     """Confronta le proposte aperte con il codice di oggi. Torna ciò che è cambiato: id -> nuovo stato («moved» = riportata sul codice nuovo).
     Nessun modello: costa la lettura dei file."""
@@ -110,6 +121,7 @@ def sync(store, repo: Path) -> dict[int, str]:
             cols = _check(store, finder, row)
         except ValueError as e:
             cols = {"status": "stale", "reason": str(e)}
+        cols = _false_alarms(store, row) or cols
         if not cols or all(k in row.keys() and row[k] == v for k, v in cols.items()):
             continue
         store.update_fix(row["id"], **cols)
