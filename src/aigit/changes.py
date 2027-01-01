@@ -313,18 +313,19 @@ def reject(store, fix_id: int, why: str = "") -> None:
 
 def solve(store, gw: LlmGateway, cfg: dict, repo: Path, *, min_severity: str = "low", fingerprints: list[str] | None = None, again: bool = False,
           redo: bool = True, new: bool = True, wide: bool = False, progress=None, on_event=None, review_id: int | None = None) -> dict:
-    """Rifà le proposte superate (`redo`) e ne fa una per ogni gruppo di problemi che non ne ha (`new`). Un gruppo che non riesce non ferma gli altri.
+    """Rifà le proposte superate e riprova quelle fatte prima di un controllo nuovo, riscrivendo quelle che non passano (`redo`), e ne fa una per ogni gruppo di problemi che non ne ha (`new`). Un gruppo che non riesce non ferma gli altri.
     Restano fuori, contati in `left`, quelli incerti, quelli che si basano su un fatto fuori dal progetto e quelli che chiedono un lavoro largo (`wide` li prende): si fanno nominandoli."""
     def tell(event: dict) -> None:
         if on_event:
             on_event(event)
 
-    out = {"proposed": [], "redone": [], "nothing_left": [], "failed": []}
+    out = {"proposed": [], "redone": [], "checked": [], "nothing_left": [], "failed": []}
     ok, why = gw.available("fix")
     if not ok:
         raise LlmUnavailable(why)
     sync(store, repo)
     stale = [r["id"] for r in store.fixes() if r["status"] == "stale"] if redo else []
+    old = {r["id"] for r in store.fixes() if fixes.outdated(r, cfg)} if redo and gw.available("judge")[0] else set()
     rows = pending(store, cfg, min_severity=min_severity, fingerprints=fingerprints, again=again) if new else []
     checks = bool(cfg["llm"].get("focus", True)) and gw.available("judge")[0]
     if checks and not fingerprints and cfg["fixes"].get("read_first", True):
@@ -337,7 +338,7 @@ def solve(store, gw: LlmGateway, cfg: dict, repo: Path, *, min_severity: str = "
     out["left"] = left
     todo = group(store, repo, rows, cfg)
     graph, head, lock = None, None, threading.Lock()
-    total, silent, done = len(stale) + len(todo), 0, 0
+    total, silent, done = len(stale) + len(old) + len(todo), 0, 0
     tell({"event": "fix_start", "changes": total, "problems": sum(len(g.members) for g in todo), **({"left": left} if any(left.values()) else {})})
 
     def map_of_today():
@@ -352,6 +353,10 @@ def solve(store, gw: LlmGateway, cfg: dict, repo: Path, *, min_severity: str = "
                 head = [(rel, (repo / rel).stat().st_mtime_ns) for rel in graph.info]
             return graph
 
+    def still_good(fix_id: int) -> bool:
+        """La proposta passa anche i controlli di oggi, o l'ha scritta la persona: resta com'e'."""
+        return fixes.reverify(store, gw, repo, fix_id, cfg, graph=map_of_today()) != "failed" or store.get_fix(fix_id)["overrides"] != "{}"
+
     def one(job) -> None:
         nonlocal silent, done
         if silent >= 3:                                            # il modello non risponde: inutile provare con gli altri
@@ -359,12 +364,13 @@ def solve(store, gw: LlmGateway, cfg: dict, repo: Path, *, min_severity: str = "
         t0, row, lost, quiet = time.time(), None, None, False
         name = {"fix": job} if isinstance(job, int) else {"problems": [m["fingerprint"] for m in job.members], "file": job.places[0].file}
         try:
-            if isinstance(job, int):
-                p = revise(store, gw, cfg, repo, job, graph=map_of_today())
+            if isinstance(job, int) and job in old and still_good(job):
+                row, where, what = store.get_fix(job), "checked", job
             else:
-                p = fixes.propose_fix(store, gw, cfg, repo, job.members, graph=map_of_today(), review_id=review_id)
-            row = store.get_fix(p.fix_id) if p else None
-            where, what = ("redone" if isinstance(job, int) else "proposed") if p else "nothing_left", p.fix_id if p else job
+                p = (revise(store, gw, cfg, repo, job, graph=map_of_today()) if isinstance(job, int)
+                     else fixes.propose_fix(store, gw, cfg, repo, job.members, graph=map_of_today(), review_id=review_id))
+                row = store.get_fix(p.fix_id) if p else None
+                where, what = ("redone" if isinstance(job, int) else "proposed") if p else "nothing_left", p.fix_id if p else job
         except fixes.NoProblem as e:
             where = "nothing_left"
             what = lost = {"problems": name.get("problems", []), "why": str(e)}
@@ -380,7 +386,7 @@ def solve(store, gw: LlmGateway, cfg: dict, repo: Path, *, min_severity: str = "
             tell({"event": "fix", "done": done, "total": total, "seconds": round(time.time() - t0, 1),
                   **({"fix": {**view(store, row), "diff": row["diff"]}} if row else {"problem": lost or ""})})
 
-    jobs, workers = [*stale, *todo], max(1, int(cfg["fixes"].get("workers") or cfg["llm"].get("workers", 1)))
+    jobs, workers = [*stale, *sorted(old), *todo], max(1, int(cfg["fixes"].get("workers") or cfg["llm"].get("workers", 1)))
     if workers == 1:
         for job in jobs:
             one(job)

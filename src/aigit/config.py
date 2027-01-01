@@ -94,6 +94,7 @@ DEFAULTS: dict[str, Any] = {
         "systems": [],                 # i sistemi su cui gira il programma, es. ["Windows 11", "Linux"]; vuoto = questo computer
         "blind": True,                 # chi non sa della modifica spiega le righe vecchie; se la modifica ne toglie lo scopo non passa
         "blind_lines": 16,             # righe per domanda
+        "worse": True,                 # cerca che cosa peggiora per chi usa il codice: valori persi, lavoro doppio o senza fine, limiti nuovi, lucchetti lasciati, chi legge un valore cambiato
         "read_first": True,            # prima di correggere ricontrolla da sola ogni segnalazione del modello mai ricontrollata; spento = quelle restano fuori
         "redo": True,                  # dopo che una modifica e' scritta nel progetto rifa' da solo le proposte che ha superato
         "join_gap": 0,                 # righe in mezzo fino a cui due problemi si risolvono con una modifica sola (stessa funzione: sempre)

@@ -39,6 +39,8 @@ class Model:
         if lens == "explain":                                  # chi spiega le righe vecchie, poi il confronto
             said = {"points": self.blind.pop(0), "verdict": "bad"} if "<patch>" in user and self.blind else {"points": [], "verdict": "good"}
             return validate({"lines": [], **said}), self
+        if lens == "worse":
+            return validate({"kinds": []}), self
         if lens == "fixcheck":
             return validate({"verdict": "resolved", "reason": "ok"}), self
         return validate((self.proofs if lens == "proof" else self.fixes).pop(0)), self
@@ -125,3 +127,9 @@ def test_a_change_that_takes_away_what_the_old_line_was_for_is_written_again(pro
     p, gw, store = run(project, [edit("    return (n / 2) + 0\n"), edit(GOOD)], [{"content": PROOF}], blind=[lost])
     redo = [user for lens, user in gw.asked if lens == "fix"][1]
     assert "riceve 1.5" in redo and "+ 0" not in p.diff and p.verification == "verified"
+
+
+def test_a_changed_value_brings_the_tests_of_the_functions_that_read_it():
+    old = "KINDS = ('a',)\n\n\ndef kinds():\n    return KINDS\n\n\ndef other():\n    return 1\n"
+    assert set(bench.touched(old, old.replace("('a',)", "('a', 'b')"))) == {"KINDS", "kinds"}
+    assert bench.touched(old, old.replace("return 1", "return 2")) == ["other"]

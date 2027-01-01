@@ -27,7 +27,7 @@ What the check found goes to who writes the correction and to who verifies it. `
 
 ## Fixes that are tested before you see them
 
-`aigit fix all` writes one for every open problem, several at a time (`fixes.workers`). What the model reported and nobody has checked alone yet is checked first (`fixes.read_first`), so that false alarms do not get a correction. Three kinds are left to you and counted: the uncertain ones, those that rest on a fact outside the project, and those that need a wide work, such as splitting a function (`--wide` takes them too). A fix that passes every check joins the corrections in bulk, already ticked.
+`aigit fix all` writes one for every open problem, several at a time (`fixes.workers`). When aigit learns a new check, the proposals made before it are tried again and written again if they do not pass. What the model reported and nobody has checked alone yet is checked first (`fixes.read_first`), so that false alarms do not get a correction. Three kinds are left to you and counted: the uncertain ones, those that rest on a fact outside the project, and those that need a wide work, such as splitting a function (`--wide` takes them too). A fix that passes every check joins the corrections in bulk, already ticked.
 
 ```
 aigit fix propose <fingerprint>     # the model proposes a change, possibly across several files
@@ -47,8 +47,10 @@ The model answers with search-and-replace edits (`old` → `new`) that must matc
 | no new problems | the analyzers find nothing new of medium severity or more |
 | new functions | the system and library functions the change starts to use: do they work there, with that argument, on the systems the program runs on (`fixes.systems`; empty = this computer)? Tests with fake parts do not see it. Python only (`fixes.new_calls`) |
 | purpose of the old lines | somebody who knows neither the problem nor the change explains what the lines it replaces are there for, with the code of the libraries they call and the other files, in any language, that name the same values. A change that takes that purpose away does not pass (`fixes.blind`) |
+| what gets worse | one question on the ways a change that solves its problem does harm elsewhere: a value no longer kept, work done twice or without end, a limit or a refusal nobody asked for, a lock let go, a reader that gets another value, an answer thrown away. Whoever answers sees the functions the changed lines call and who reads the values, and must bring a concrete case; a second question, with the problem in front, tells the harm from the repair itself. When the old code seems to want the old outcome the change is not "proved": a person looks at it (`fixes.worse`) |
+| tidy | read from the code, without the model (Python): a condition that always picks the same branch, an import in a loop or in the middle of the file, a value kept through `globals()` |
 | names still in use | read from the code, without the model: a name the change takes away and that the same file or another one still uses stops it |
-| tests | the test files that concern the changed files (`fixes.related_tests`) run with the Python of the project; a failure counts only if they passed before |
+| tests | the test files that concern the changed files, first those that name the changed functions or the functions that read a changed value (`fixes.related_tests`) run with the Python of the project; a failure counts only if they passed before |
 | who uses it | the places that use what changed. First without the model: calls that no longer fit the parameters. Then the model looks at each place with the change in front of it and says what goes wrong there (`fixes.impact`, `fixes.impact_places`) |
 | problem shown | for a wrong result (Python): the model writes a test that must fail on the code of today and pass with the change; it waits among the proposed tests |
 

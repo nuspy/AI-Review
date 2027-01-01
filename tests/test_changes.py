@@ -307,3 +307,20 @@ def test_what_nobody_read_again_is_read_before_it_is_corrected(work):
     finally:
         reread.reread = real
     assert sorted(seen) == sorted(f["fingerprint"] for f in rows) and out["left"]["uncertain"] == 1 and out["left"]["unread"] == 0 and out["proposed"]
+
+
+def test_a_proposal_made_before_a_check_existed_is_tried_again_and_written_again_if_it_fails(work, monkeypatch):
+    from aigit import fixes, worse
+    w, cfg, store, model, gw = work
+    _review(w, cfg, store, model)
+    made = changes.solve(store, gw, cfg, w)["proposed"]
+    for i in made:                                          # come se il modello avesse trovato il problema, prima del controllo nuovo
+        store.update_fix(i, verification="partial", checks=[{"name": "problema risolto", "ok": True, "detail": "secondo parere del modello: resolved"}])
+    monkeypatch.setattr(fixes, "reverify", lambda store, gw, repo, i, cfg, graph=None: (
+        store.update_fix(i, verification=(v := "failed" if i == made[0] else "verified"), checks=[{"name": worse.NAME, "ok": v != "failed", "detail": "perde un valore"}]), v)[1])
+    model.prompts.clear()
+    out = changes.solve(store, gw, cfg, w)
+    assert out["checked"] == made[1:] and len(out["redone"]) == 1 and not out["proposed"]
+    assert "perde un valore" in model.prompts[0]
+    assert store.get_fix(made[0])["status"] == "replaced"
+    assert not changes.solve(store, gw, cfg, w)["redone"]

@@ -78,7 +78,7 @@ def search_start(repo: str, what: str, scope: str = "all", deep: bool = False) -
 
 
 def fixes_start(repo: str, min_severity: str = "low", fingerprints: list[str] | None = None, again: bool = False, only_redo: bool = False, wide: bool = False) -> dict:
-    """Write in the background a proposed change for every open problem that has none (or only for `fingerprints`), and write again those the code has overtaken.
+    """Write in the background a proposed change for every open problem that has none (or only for `fingerprints`), and write again those the code has overtaken; the proposals made before a check was added are tried again, and written again when they do not pass.
     Problems that touch the same code get ONE change. Nothing is written in the project: each proposal waits for the person. `again`: also problems whose
     change was refused. `only_redo`: only the overtaken ones. Left out and counted in `left`: uncertain findings, those that
     rest on a fact outside the project (`outside`: check `judge.fact` yourself in its documentation or on the machine) and those that need a wide work (`wide`: take them too); naming one in `fingerprints` always takes it. Follow it with progress: each change comes as soon as it is ready and tried."""

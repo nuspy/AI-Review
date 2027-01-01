@@ -41,6 +41,8 @@ class Model:
         return True, ""
 
     def complete_json(self, role, system, user, validate, *, lens="", **kw):
+        if lens == "worse":
+            return validate({"kinds": []}), self
         self.asked.append((lens, user))
         return validate(self.by[lens].pop(0)), self
 

@@ -24,7 +24,7 @@ from pathlib import Path
 
 from . import bench, blind, commits, proof, reach, testgen
 from . import context as ctxmod
-from . import diffview, gitutil, installed, lostnames, newcalls, places
+from . import diffview, gitutil, installed, lostnames, newcalls, places, tidy, worse
 from .graph import CodeGraph
 from .llm.gateway import LlmGateway, LlmUnavailable
 from .llm.redact import MASK, is_sensitive_file, redact
@@ -307,6 +307,8 @@ def propose_fix(store, gw: LlmGateway, cfg: dict, repo: Path, f: dict | list[dic
     libraries = list(dict.fromkeys(s for p in at if (s := installed.source(repo, cfg, p.file, p.start, p.end))))[:3]
     notes: list[str] = []
     tried: list[str] = []                                      # com'e' andata la versione precedente di questa stessa correzione
+    if previous is not None and (bad := [c for c in json.loads(previous["checks"]) if c["ok"] is False]):
+        tried = ["What was wrong with that earlier version, not to be done again:\n<error>\n" + "\n".join(f"{c['name']}: {c['detail'][:1500]}" for c in bad) + "\n</error>"]
     max_files = int(fcfg.get("max_files", 20))
     box: dict = {}
 
@@ -517,6 +519,10 @@ def verify_fix(repo: Path, cfg: dict, members: list[dict], new: dict[str, str], 
     if lost:
         add("nomi ancora usati", False, f"la modifica toglie nomi che qualcuno usa ancora: {', '.join(lost[:8])}")
         return "failed", checks
+    messy = [f"{rel}: {what}" for rel, text in new.items() if rel.endswith(".py") for what in tidy.left(was[rel], text)]
+    if messy:
+        add("in ordine", False, f"la modifica lascia {'; '.join(messy[:6])}")
+        return "failed", checks
     if members and all(str(f["source"]) in ("llm:simplicity", "llm:patterns") for f in members):
         more = sum(_weight(text) - _weight(was[rel] or "") for rel, text in new.items())
         if more > int(fcfg.get("simpler_within", 8)):                   # l'unico motivo della modifica e' la semplicita'
@@ -592,6 +598,16 @@ def verify_fix(repo: Path, cfg: dict, members: list[dict], new: dict[str, str], 
             add("scopo delle righe vecchie", kept, said)
             if kept is False:
                 return "failed", checks
+        doubt = False
+        if gw is not None and graph is not None and fcfg.get("worse", True) and any(str(f["source"]).startswith("llm:") for f in members):
+            try:
+                fine, said = worse.look(gw, cfg, graph, repo, was, new, diff, [f["message"] for f in members], lambda t: redact(t)[0])
+            except LlmUnavailable as e:
+                fine, said = None, f"non si è potuto guardare: {e}"
+            add(worse.NAME, fine, said)
+            if fine is False:
+                return "failed", checks
+            doubt = fine is None
 
         wrong = [f for f in members if f["source"].startswith("llm:") and (f.get("extra") or {}).get("lens") not in NO_WRONG_RESULT]
         shown: proof.Proof | None = None
@@ -615,7 +631,7 @@ def verify_fix(repo: Path, cfg: dict, members: list[dict], new: dict[str, str], 
 
     if shown is not None and shown.ok is False or False in answers and True not in answers:
         return "failed", checks
-    if arrives is not False and answers and all(answers) and (shown.ok is True if shown is not None else tests_ok is True and not wrong):
+    if not doubt and arrives is not False and answers and all(answers) and (shown.ok is True if shown is not None else tests_ok is True and not wrong):
         return "verified", checks
     return "partial", checks
 
@@ -759,7 +775,16 @@ def members_of(store, row) -> list[dict]:
                                         "line_end": row["line"], "severity": 0, "message": row["explanation"], "extra": {}} for fp in fps]
 
 
-def reverify(store, gw, repo: Path, fix_id: int, cfg: dict) -> str:
+def outdated(row, cfg: dict) -> bool:
+    """Una proposta provata prima che ci fosse un controllo di oggi sul danno che puo' fare."""
+    fcfg = cfg.get("fixes", {})
+    if row["status"] != "proposed" or row["verification"] not in ("verified", "partial") or not (fcfg.get("worse", True) and fcfg.get("impact", True) and fcfg.get("verify", True)):
+        return False
+    checks = {c["name"] for c in json.loads(row["checks"])}
+    return "secondo parere" in row["checks"] and worse.NAME not in checks
+
+
+def reverify(store, gw, repo: Path, fix_id: int, cfg: dict, graph=None) -> str:
     """Rifa la verifica in copia temporanea sul testo attuale (modifiche a mano comprese)."""
     row = store.get_fix(fix_id)
     new, _, crlf = materialize(store, repo, row)
@@ -771,7 +796,7 @@ def reverify(store, gw, repo: Path, fix_id: int, cfg: dict) -> str:
             focus.setdefault(file, set()).add(start)
     units, _ = build_units(repo, list(focus), focus, max_lines=int(cfg["llm"].get("max_unit_lines", 150)), max_units=10 ** 6)
     status, checks = verify_fix(repo, cfg, members_of(store, row), new, crlf, make_diff(repo, new), gw, units,
-                                CodeGraph.build(repo, gitutil.tracked_files(repo), cfg["paths"]["exclude"]) if cfg.get("fixes", {}).get("impact", True) else None)
+                                (graph or CodeGraph.build(repo, gitutil.tracked_files(repo), cfg["paths"]["exclude"])) if cfg.get("fixes", {}).get("impact", True) else None)
     store.update_fix(fix_id, verification=status, checks=checks, recheck=0)
     return status
 

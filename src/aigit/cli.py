@@ -713,7 +713,7 @@ def cmd_fix(args) -> int:
                 return fail(str(e))
             finally:
                 close()
-            print(json.dumps(out, indent=2) if js else f"{len(out['proposed'])} proposte nuove, {len(out['redone'])} rifatte, {len(out['nothing_left'])} gia' a posto, {len(out['failed'])} non riuscite"
+            print(json.dumps(out, indent=2) if js else f"{len(out['proposed'])} proposte nuove, {len(out['redone'])} rifatte, {len(out['checked'])} riprovate, {len(out['nothing_left'])} gia' a posto, {len(out['failed'])} non riuscite"
                   + "".join(f", {n} {say}" for n, say in ((out["left"]["wide"], "lavori larghi lasciati a te (--wide li prende)"), (out["left"]["unread"], "mai ricontrollate: prima `aigit reread`"), (out["left"]["uncertain"], "incerte lasciate a te"), (out["left"]["outside"], "che si basano su un fatto fuori dal progetto: controllale tu")) if n))
             return 0
         if args.fix_cmd == "revise":
@@ -1106,7 +1106,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--again", action="store_true", help="anche i problemi la cui correzione e' stata rifiutata")
     a.add_argument("--wide", action="store_true", help="anche i problemi che chiedono un lavoro largo (dividere una funzione, cambiare molti punti)")
     a.add_argument("--no-redo", action="store_true", help="non rifare quelle superate da un cambiamento del codice")
-    a.add_argument("--only-redo", action="store_true", help="solo quelle superate")
+    a.add_argument("--only-redo", action="store_true", help="solo quelle superate e quelle da riprovare con i controlli nuovi")
     a.add_argument("--live", metavar="FILE", help="scrive qui ogni correzione appena pronta, una riga JSON per volta")
     a.add_argument("--set", action="append", metavar="CHIAVE=VALORE", help="una voce della configurazione solo per questa volta")
     a = fs.add_parser("revise", help="rifa' una correzione con le tue indicazioni, sul codice di adesso")
