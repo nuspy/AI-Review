@@ -9,23 +9,9 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-# estensione -> (modulo grammatica, nome della funzione che restituisce il linguaggio, tipi di nodo «definizione»)
-_LANGS = {
-    ".py": ("tree_sitter_python", "language", {"function_definition", "class_definition"}),
-    ".java": ("tree_sitter_java", "language", {"class_declaration", "interface_declaration", "enum_declaration",
-                                               "record_declaration", "method_declaration", "constructor_declaration"}),
-    ".js": ("tree_sitter_javascript", "language", {"function_declaration", "class_declaration", "method_definition"}),
-    ".jsx": ("tree_sitter_javascript", "language", {"function_declaration", "class_declaration", "method_definition"}),
-    ".mjs": ("tree_sitter_javascript", "language", {"function_declaration", "class_declaration", "method_definition"}),
-    ".ts": ("tree_sitter_typescript", "language_typescript",
-            {"function_declaration", "class_declaration", "method_definition", "interface_declaration"}),
-    ".tsx": ("tree_sitter_typescript", "language_tsx",
-             {"function_declaration", "class_declaration", "method_definition", "interface_declaration"}),
-    ".rs": ("tree_sitter_rust", "language", {"function_item", "impl_item", "struct_item", "trait_item", "enum_item"}),
-    ".cs": ("tree_sitter_c_sharp", "language", {"class_declaration", "interface_declaration", "struct_declaration",
-                                                "method_declaration", "constructor_declaration"}),
-    ".go": ("tree_sitter_go", "language", {"function_declaration", "method_declaration", "type_declaration"}),
-}
+from .. import languages
+
+_LANGS = languages.grammars()             # estensione -> (modulo della grammatica, funzione che la da', nodi che definiscono qualcosa)
 # dati: una modifica si guarda (un valore sbagliato e' un difetto), un file intero no
 _DATA = {".json", ".jsonl", ".txt", ".csv", ".tsv", ".xml", ".svg", ".map", ".lock", ".po", ".srt"}
 _PARSERS: dict[str, object] = {}
@@ -49,9 +35,8 @@ class Unit:
 
     @property
     def language(self) -> str:
-        return {".py": "python", ".java": "java", ".rs": "rust", ".cs": "csharp", ".go": "go"}.get(
-            Path(self.file).suffix, "typescript" if Path(self.file).suffix in (".ts", ".tsx") else "javascript"
-            if Path(self.file).suffix in (".js", ".jsx", ".mjs") else "")
+        known = languages.of(self.file)
+        return known.name if known else ""
 
     def numbered(self) -> str:
         return "\n".join(f"{self.start + i:>5}| {l}" for i, l in enumerate(self.lines))

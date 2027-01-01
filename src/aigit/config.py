@@ -90,7 +90,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "fixes": {
         "min_severity": "low",         # il livello `fixes` della review propone una modifica per i problemi da questa gravita'
-        "new_calls": True,             # le funzioni di sistema o di libreria che la correzione comincia a usare: vanno bene li' e su quei sistemi? (Python)
+        "new_calls": True,             # le funzioni di sistema o di libreria che la correzione comincia a usare: vanno bene li' e su quei sistemi?
         "systems": [],                 # i sistemi su cui gira il programma, es. ["Windows 11", "Linux"]; vuoto = questo computer
         "blind": True,                 # chi non sa della modifica spiega le righe vecchie; se la modifica ne toglie lo scopo non passa
         "blind_lines": 16,             # righe per domanda
@@ -109,7 +109,7 @@ DEFAULTS: dict[str, Any] = {
         "commit_footer": "",           # righe da mettere in fondo a quei commit
         "verify": True,                # prova la correzione in una copia temporanea (sintassi, strumenti, test)
         "repairs": 2,                  # quante volte il modello rifa' da solo una correzione che non supera i controlli
-        "proof": True,                 # per un errore scrive un test che fallisce prima della correzione e passa dopo (Python)
+        "proof": True,                 # per un errore scrive un test che fallisce prima della correzione e passa dopo
         "proof_retries": 2,            # quante volte rifa' un test che non riesce a mostrare il problema
         "impact": True,                # dopo la correzione guarda uno per uno i punti del progetto che usano cio' che cambia
         "impact_places": 60,
@@ -155,7 +155,7 @@ DEFAULTS: dict[str, Any] = {
         "max_units": 5,                # funzioni per volta
         "timeout": 120,                # secondi per l'esecuzione di un test generato
         "tests_dir": "tests",
-        "languages": ["python", "go", "javascript", "typescript", "rust", "java", "csharp"],   # linguaggi in cui si generano test (servono i loro strumenti per provarli)
+        "languages": ["python", "go", "javascript", "typescript", "rust", "java", "csharp", "kotlin", "c", "cpp", "php", "ruby"],   # linguaggi in cui si generano test (servono i loro strumenti per provarli)
     },
     "report": {"enabled": True, "auto_export": [], "browser": "", "dir": ".aigit/reports", "max_nodes": 30, "depth": 1, "snippet_lines": 3},
     "paths": {"exclude": [".git", ".venv", "venv", "node_modules", "target", "build", "dist", "__pycache__", ".aigit"]},

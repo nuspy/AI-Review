@@ -7,7 +7,7 @@ import json
 import re
 from pathlib import Path
 
-from . import gitutil, installed
+from . import gitutil, languages
 from .llm.redact import is_sensitive_file
 
 AROUND = 50                                                    # righe di codice attorno a quelle da spiegare
@@ -63,7 +63,7 @@ def look(gw, cfg: dict, repo: Path, was: dict[str, str | None], new: dict[str, s
             if n > last:
                 first, last = max(last + 1, n - AROUND), min(len(code), n + AROUND)
                 context.append(f"File: {rel}\n<code>\n" + "\n".join(f"{k}| {code[k - 1]}" for k in range(first, last + 1)) + "\n</code>")
-                if (said := installed.source(repo, cfg, rel, n, n)):
+                if (said := languages.library_code(repo, cfg, rel, n, n)):
                     context.append(said)
         if (others := _elsewhere(repo, rel, [t for _, t in lines])):
             context.append("The same names in other files:\n<related>\n" + "\n".join(others) + "\n</related>")

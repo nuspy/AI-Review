@@ -3,12 +3,11 @@ una richiesta, un campo, un evento), anche fra linguaggi diversi. Serve a chi ce
 `impact` confronta prima e dopo e guarda uno per uno i punti che dipendono da cio' che e' cambiato."""
 from __future__ import annotations
 
-import ast
 import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import lostnames
+from . import languages, lostnames
 from .graph import CodeGraph, Symbol
 from .llm.redact import is_sensitive_file
 
@@ -107,7 +106,7 @@ def _meant(graph: CodeGraph, sym: Symbol, house: Symbol | None, f: str, line: in
     """Vero se la riga parla proprio di `sym` e non di un altro con lo stesso nome (`list(...)`, `urllib.request`, un metodo di un'altra classe)."""
     rows = _text(graph, f)
     row = rows[line - 1] if line <= len(rows) else ""
-    hits = re.findall(rf"([\w\])]*)(\(\))?(\??\.)?(?<![\w$]){re.escape(sym.name)}(?![\w$])", row)
+    hits = re.findall(rf"([\w\])]*)(\(\))?(\??\.|->|::)?(?<![\w$]){re.escape(sym.name)}(?![\w$])", row)
     if house is not None and house.kind not in _TYPES:
         return f == sym.file and house.start <= line <= house.end                     # definita dentro una funzione: fuori non si vede
     stem = Path(sym.file).parent.name if Path(sym.file).stem in ("__init__", "index", "mod") else Path(sym.file).stem
@@ -116,7 +115,7 @@ def _meant(graph: CodeGraph, sym: Symbol, house: Symbol | None, f: str, line: in
             if not dot and f.endswith(".py"):
                 if _takes(graph, f, stem, sym.name) if f != sym.file else not _parameter(graph, f, line, sym.name):
                     return True
-            elif not dot or who == stem or who and any(re.search(rf"\b{re.escape(stem)}\s+as\s+{re.escape(who)}\b", r) for r in _text(graph, f)):
+            elif not dot or dot == "::" or who == stem or who and any(re.search(rf"\b{re.escape(stem)}\s+as\s+{re.escape(who)}\b", r) for r in _text(graph, f)):
                 return True
         elif not dot:
             if f == sym.file and not f.endswith((".py", *_WEB)):                       # in C# e Java un metodo si chiama anche senza `this`
@@ -138,7 +137,7 @@ _COMMON = {"list", "get", "set", "add", "pop", "load", "save", "open", "close", 
 def _callers(graph: CodeGraph, sym: Symbol) -> list[tuple[str, int, Symbol | None]]:
     if not graph._usable(sym.name):
         return []
-    house = min((s for s in graph.symbols(sym.file) if s != sym and s.start <= sym.start and sym.end <= s.end and (s.start, s.end) != (sym.start, sym.end)), key=lambda s: s.end - s.start, default=None)
+    house = min((s for s in graph.symbols(sym.file) if s != sym and s.kind != "namespace" and s.start <= sym.start and sym.end <= s.end and (s.start, s.end) != (sym.start, sym.end)), key=lambda s: s.end - s.start, default=None)
     out = []
     for f, line in dict.fromkeys(graph.refs_by_name.get(sym.name, ())):
         if f == sym.file and sym.start <= line <= sym.end or graph._resolve(f, sym.name).get(sym, 0.0) <= 0 or not _meant(graph, sym, house, f, line):
@@ -217,96 +216,39 @@ def rows(repo: Path, uses: Reach) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------- dopo una correzione
-def _functions(text: str) -> dict[str, ast.FunctionDef]:
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError):
-        return {}
-    out: dict[str, ast.FunctionDef] = {}
-
-    def walk(node, parent: str) -> None:
-        for c in ast.iter_child_nodes(node):
-            if isinstance(c, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                out[f"{parent}{c.name}"] = c
-                walk(c, f"{parent}{c.name}.")
-            elif isinstance(c, ast.ClassDef):
-                walk(c, f"{parent}{c.name}.")
-            else:
-                walk(c, parent)
-    walk(tree, "")
-    return out
-
-
-def _gives(fn) -> dict[str, list[str]]:
-    """Cio' che chi chiama puo' vedere di una funzione."""
-    own = [n for n in ast.walk(fn)]
-    return {"parameters": [ast.unparse(fn.args)], "returns": sorted({ast.unparse(n.value) if n.value else "None" for n in own if isinstance(n, ast.Return)}),
-            "yields": sorted({ast.unparse(n) for n in own if isinstance(n, (ast.Yield, ast.YieldFrom))}), "raises": sorted({ast.unparse(n.exc)[:80] for n in own if isinstance(n, ast.Raise) and n.exc})}
+def _functions(rel: str, text: str) -> dict:
+    lang = languages.of(rel)
+    return lang.functions(text, Path(rel).suffix.lower()) if lang else {}
 
 
 def changes(rel: str, old: str, new: str) -> list[str]:
-    """Cosa vede di diverso chi usa il file, detto in parole per il modello (Python)."""
-    was, now = (_functions(old), _functions(new)) if rel.endswith(".py") else ({}, {})
+    """Cosa vede di diverso chi usa il file, detto in parole per il modello."""
+    was, now = _functions(rel, old), _functions(rel, new)
     out = []
     for name, fn in was.items():
         if name not in now:
             out.append(f"{name}: no longer there")
             continue
-        a, b = _gives(fn), _gives(now[name])
+        a, b = fn.seen(), now[name].seen()
         out += [f"{name}: {k} were {a[k]} and are now {b[k]}"[:600] for k in a if a[k] != b[k]]
     gone = {w.strip("/") for w in _QUOTED.findall(old)} - {w.strip("/") for w in _QUOTED.findall(new)}
     out += [f"the name \"{w}\" is no longer written in {rel}" for w in sorted(gone) if _agreed(w)]
     return out
 
 
-def _fits(call: ast.Call, fn, method: bool) -> str:
-    """Perche' una chiamata non va d'accordo con i parametri di oggi; vuoto se va bene o non si puo' dire."""
-    if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
-        return ""
-    a = fn.args
-    names = [x.arg for x in [*a.posonlyargs, *a.args]]
-    if method and names:
-        names = names[1:]
-    need = names[:len(names) - len(a.defaults)] if len(a.defaults) <= len(names) else []
-    given = {k.arg for k in call.keywords}
-    if len(call.args) > len(names) and a.vararg is None:
-        return f"passa {len(call.args)} valori, ne accetta {len(names)}"
-    odd = given - set(names) - {x.arg for x in a.kwonlyargs}
-    if odd and a.kwarg is None:
-        return f"passa {', '.join(sorted(odd))}, che non c'e'"
-    missing = [n for n in need[len(call.args):] if n not in given] + [x.arg for x, d in zip(a.kwonlyargs, a.kw_defaults, strict=True) if d is None and x.arg not in given]
-    return f"non passa {', '.join(missing)}" if missing else ""
-
-
 def broken_calls(repo: Path, graph: CodeGraph, old: dict[str, str | None], new: dict[str, str]) -> list[str]:
-    """Le chiamate che non vanno piu' d'accordo con i parametri cambiati (Python). Si leggono, senza il modello."""
+    """Le chiamate che non vanno piu' d'accordo con i parametri cambiati. Si leggono, senza il modello."""
     out = []
     for rel, text in new.items():
-        if not rel.endswith(".py") or not old.get(rel):
-            continue
-        was, now = _functions(old[rel]), _functions(text)
+        was, now = _functions(rel, old.get(rel) or ""), _functions(rel, text)
         for name, fn in now.items():
-            if name not in was or ast.unparse(was[name].args) == ast.unparse(fn.args) or name.count(".") > 1:
+            if name not in was or was[name].parameters == fn.parameters:
                 continue
-            short, method = name.split(".")[-1], "." in name
-            decorated = {ast.unparse(d) for d in fn.decorator_list}
-            bound = method and "staticmethod" not in decorated
-            sym = next((s for s in graph.by_name.get(short, []) if s.file == rel and s.qualified == name), None)
-            files = {f for f, _, _ in _callers(graph, sym)} | {rel} if sym else {rel}
-            for f in sorted(files):
-                code = new.get(f) or "\n".join(_rows(repo, f))
-                try:
-                    calls = [n for n in ast.walk(ast.parse(code)) if isinstance(n, ast.Call)]
-                except (SyntaxError, ValueError):
-                    continue
-                for c in calls:
-                    target = c.func.attr if isinstance(c.func, ast.Attribute) else c.func.id if isinstance(c.func, ast.Name) else ""
-                    if target != short or method and not isinstance(c.func, ast.Attribute) or method and len(graph.by_name.get(short, [])) > 1 and not ast.unparse(c.func).startswith(("self.", "cls.")):
-                        continue
-                    on_class = isinstance(c.func, ast.Attribute) and ast.unparse(c.func.value) == name.split(".")[0] and "classmethod" not in decorated
-                    why = _fits(c, fn, bound and not on_class)
-                    if why and not _fits(c, was[name], bound and not on_class):           # una che non andava gia' prima non e' colpa sua
-                        out.append(f"{f}:{c.lineno} chiama {name} e {why}")
+            same = graph.by_name.get(name.split(".")[-1], [])
+            sym = next((s for s in same if s.file == rel and s.qualified == name), None) or next((s for s in same if s.file == rel), None)
+            for f in sorted({f for f, _, _ in _callers(graph, sym)} | {rel} if sym else {rel}):
+                if (lang := languages.of(f)) is not None and f.endswith(languages.same_family(rel)):
+                    out += [f"{f}:{line} chiama {name} e {why}" for line, why in lang.misfits(name, was[name], fn, new.get(f) or "\n".join(_rows(repo, f)), len(same) > 1, Path(f).suffix.lower())]
     return out
 
 

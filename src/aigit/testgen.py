@@ -14,6 +14,7 @@ error | unsafe (rifiutato, mai eseguito) | skipped (il modello dice che non e' t
 from __future__ import annotations
 
 import ast
+import functools
 import importlib.util
 import json
 import os
@@ -28,6 +29,7 @@ from typing import Callable
 from . import coverage_gaps, fixes, gitutil
 from . import testlangs as tl
 from . import testlangs_more as tm
+from . import testlangs_rest as tr
 from .llm import LlmGateway
 from .llm.gateway import LlmUnavailable
 from .llm.redact import is_sensitive_file, redact
@@ -109,7 +111,7 @@ class Lang:
     modules_hint: Callable[[Path, str, str], str]          # (repo, percorso del test, file sorgente) -> come importarlo
     available: Callable[[Path], str | None]                # (repo) -> perche' non si puo' provare (None = si puo')
     pickable: Callable[[Path, Unit], bool]                 # l'unita' si puo' testare da fuori?
-    ext_note: str = ""
+    craft: str = ""                        # come si scrive un test in questo linguaggio, detto a chi deve dimostrare un problema
 
 
 def _style_sample_for(repo: Path, test_ok: Callable[[str], bool]) -> str:
@@ -315,6 +317,39 @@ def _cs_available(repo: Path) -> str | None:
     return None
 
 
+CRAFT = {
+    "python": "one pytest module; pytest and the standard library only, plus what the project imports; fakes with monkeypatch, SimpleNamespace, tmp_path; import the code as said in \"how to reach it\"",
+    "go": "one Go test file in the SAME package as the code: first line `package <package given>`, standard library only, functions TestXxx with t.Errorf / t.Fatalf, t.TempDir() for files",
+    "javascript": "one module for node's own runner: `test` from 'node:test' and `assert` from 'node:assert/strict', nothing else; import the code as said in \"how to reach it\"",
+    "typescript": "one TypeScript module for node's own runner, types erased and never checked: `test` from 'node:test' and `assert` from 'node:assert/strict'; no enum, namespace or parameter properties; import the code, with its .ts extension, as said in \"how to reach it\"",
+    "rust": "one integration test file of the crate (folder tests/): only its public API, `use <crate>::…`, functions with #[test] and assert!/assert_eq!; a private function cannot be reached: answer skip if nothing public shows the problem",
+    "java": "one JUnit test class in the SAME package as the code, with the class name and the JUnit version said in \"how to reach it\", nothing else (no Mockito unless the sample uses it)",
+    "csharp": "one C# test class, with the class name and the test framework said in \"how to reach it\"; only the public members of the project",
+    **{x.name: x.craft for x in tr.ALL},
+}
+
+
+def _plain(x: tr.Plain) -> Lang:
+    """L'adattatore di un linguaggio in cui il test e' un file solo."""
+    def dest(repo: Path, cfg: dict, stem: str, src: str) -> str:
+        d = cfg.get("testgen", {}).get("tests_dir", "tests")
+        if x.name == "kotlin":
+            d = Path(src).parent.as_posix().replace("src/main/", "src/test/", 1)
+            return _free_name(repo, lambda n: f"{d}/{_safe(stem)}Aigit{'' if n == 1 else n}Test.kt")
+        return _free_name(repo, lambda n: f"{d}/test_{_safe(stem)}{'' if n == 1 else f'_{n}'}{x.ext}")
+
+    def hint(repo: Path, rel: str, src: str) -> str:
+        if x.name == "kotlin":
+            pkg = re.search(r"(?m)^\s*package\s+([\w.]+)", (repo / src).read_text(encoding="utf-8", errors="replace"))
+            return f"package {pkg.group(1) if pkg else '(default)'}; test_class {Path(rel).stem}"
+        return "include: " + (src if x.name in ("c", "cpp") else Path(os.path.relpath(repo / src, (repo / rel).parent)).as_posix())
+
+    def block(repo: Path, u: Unit, rel: str, sample: str) -> str:
+        return f"<unit>\nfile: {u.file}\n{hint(repo, rel, u.file)}\n\ncode:\n{redact(chr(10).join(u.lines))[0]}\n</unit>\n\n<sample>\n{sample}\n</sample>"
+    return Lang(x.name, x.exts, x.kinds, x.unit, x.scenario, x.unsafe, functools.partial(tr.run, x.name), x.is_infra, x.empty, lambda *a: "", lambda out: False, dest,
+                lambda repo: _style_sample_for(repo, lambda f: f.endswith(x.ext)), block, hint, functools.partial(tr.available, x.name), lambda repo, u: u.symbol != "main", craft=x.craft)
+
+
 _LANGS: dict[str, Lang] | None = None
 
 
@@ -325,29 +360,30 @@ def langs() -> dict[str, Lang]:
             "python": Lang("python", (".py",), ("function_definition", "class_definition"), SYSTEM_UNIT, SYSTEM_SCENARIO, unsafe_reasons, _pytest, _is_infra_error,
                            _stub_function_any, _coverage, lambda out: False, lambda repo, cfg, stem, src: _dest(repo, cfg, stem),
                            lambda repo: _style_sample_for(repo, lambda f: f.endswith(".py")), _py_unit_block, lambda repo, rel, src: module_of(src),
-                           _py_available, lambda repo, u: True),
+                           _py_available, lambda repo, u: True, craft=CRAFT["python"]),
             "go": Lang("go", (".go",), ("function_declaration",), tl.GO_UNIT, tl.GO_SCENARIO, tl.go_unsafe, tl.go_run, tl.go_infra,
                        lambda text, symbol, line: tl.go_stub(text, symbol, line), tl.go_coverage, tl.go_inconclusive, _go_dest,
                        lambda repo: _style_sample_for(repo, lambda f: f.endswith("_test.go")), _go_unit_block, _go_hint,
-                       lambda repo: tl.tool_missing("go") and "go non e' nel PATH", lambda repo, u: u.kind == "function_declaration" and u.symbol != "main" and u.symbol != "init"),
+                       lambda repo: tl.tool_missing("go") and "go non e' nel PATH", lambda repo, u: u.kind == "function_declaration" and u.symbol != "main" and u.symbol != "init", craft=CRAFT["go"]),
             "javascript": Lang("javascript", tl.JS_EXTS, ("function_declaration",), tl.JS_UNIT, tl.JS_SCENARIO, tl.js_unsafe, tl.js_run, tl.js_infra,
                                lambda text, symbol, line: tl.js_stub(text, symbol, line), lambda *a: "", lambda out: False, _js_dest,
                                lambda repo: _style_sample_for(repo, lambda f: bool(re.search(r"\.(test|spec)\.(js|mjs|cjs)$", f))), _js_unit_block, _js_hint,
-                               lambda repo: tl.tool_missing("node") and "node non e' nel PATH", _js_pickable),
+                               lambda repo: tl.tool_missing("node") and "node non e' nel PATH", _js_pickable, craft=CRAFT["javascript"]),
             "typescript": Lang("typescript", tm.TS_EXTS, ("function_declaration",), tm.TS_UNIT, tm.TS_SCENARIO, tm.ts_unsafe, tm.ts_run, tm.ts_infra,
                                lambda text, symbol, line: tm.ts_stub(text, symbol, line), lambda *a: "", lambda out: False, _ts_dest,
                                lambda repo: _node_test_sample(repo, r"\.(test|spec)\.m?ts$"), _ts_unit_block, _ts_hint,
-                               lambda repo: tm.ts_available(), _ts_pickable),
+                               lambda repo: tm.ts_available(), _ts_pickable, craft=CRAFT["typescript"]),
             "rust": Lang("rust", (".rs",), ("function_item",), tm.RS_UNIT, tm.RS_SCENARIO, tm.rs_unsafe, tm.rs_run, tm.rs_infra,
                          lambda text, symbol, line: tm.rs_stub(text, symbol, line), lambda *a: "", tm.rs_inconclusive, _rs_dest,
                          lambda repo: _style_sample_for(repo, lambda f: f.endswith(".rs") and "/tests/" in "/" + f), _rs_unit_block, _rs_hint,
-                         lambda repo: tl.tool_missing("cargo") and "cargo non e' nel PATH", _rs_pickable),
+                         lambda repo: tl.tool_missing("cargo") and "cargo non e' nel PATH", _rs_pickable, craft=CRAFT["rust"]),
             "java": Lang("java", (".java",), ("class_declaration", "method_declaration"), tm.JAVA_UNIT, tm.JAVA_SCENARIO, tm.java_unsafe, tm.java_run, tm.java_infra,
                          lambda text, symbol, line: tm.java_stub(text, symbol, line), lambda *a: "", tm.java_inconclusive, _java_dest,
-                         lambda repo: _style_sample_for(repo, lambda f: f.endswith(".java")), _java_unit_block, _java_hint, _java_available, _java_pickable),
+                         lambda repo: _style_sample_for(repo, lambda f: f.endswith(".java")), _java_unit_block, _java_hint, _java_available, _java_pickable, craft=CRAFT["java"]),
             "csharp": Lang("csharp", (".cs",), ("class_declaration", "method_declaration"), tm.CS_UNIT, tm.CS_SCENARIO, tm.cs_unsafe, tm.cs_run, tm.cs_infra,
                            lambda text, symbol, line: tm.cs_stub(text, symbol, line), lambda *a: "", tm.cs_inconclusive, _cs_dest,
-                           lambda repo: _style_sample_for(repo, lambda f: f.endswith(".cs")), _cs_unit_block, _cs_hint, _cs_available, _cs_pickable),
+                           lambda repo: _style_sample_for(repo, lambda f: f.endswith(".cs")), _cs_unit_block, _cs_hint, _cs_available, _cs_pickable, craft=CRAFT["csharp"]),
+            **{x.name: _plain(x) for x in tr.ALL},
         }
     return _LANGS
 
@@ -372,7 +408,7 @@ def pick_units(repo: Path, scope, cfg: dict, *, include_tested: bool = False, un
             continue
         L = lang_of(f)
         if L is None:
-            if Path(f).suffix in (".tsx", ".kt", ".php", ".rb", ".swift", ".c", ".cpp", ".h"):
+            if Path(f).suffix in (".tsx", ".swift", ".scala", ".lua", ".dart", ".cu", ".m"):
                 unsupported.add(Path(f).suffix)
             continue
         if L.name not in enabled:
@@ -384,7 +420,7 @@ def pick_units(repo: Path, scope, cfg: dict, *, include_tested: bool = False, un
             continue
         by_lang.setdefault(L.name, []).append(f)
     if unsupported and not by_lang:
-        notes.append(f"i test si generano per Python, Go, JavaScript, TypeScript, Rust, Java e C#: nessun file di questi linguaggi nello scope ({', '.join(sorted(unsupported))} non supportati)")
+        notes.append(f"i test si generano per {', '.join(langs())}: nessun file di questi linguaggi nello scope ({', '.join(sorted(unsupported))} non supportati)")
     out: list[Unit] = []
     for name, files in by_lang.items():
         L = langs()[name]
@@ -501,7 +537,7 @@ def _validate(obj):
     if obj.get("skip"):
         return {"skip": str(obj["skip"])[:300]}
     c = obj.get("content")
-    if not isinstance(c, str) or not re.search(r"def test|func Test|\b(test|it)\s*\(|#\[test\]|@Test\b|\[(Fact|Theory|Test|TestMethod)\b", c):
+    if not isinstance(c, str) or not re.search(r"def test|func Test|\b(test|it)\s*\(|#\[test\]|@Test\b|\[(Fact|Theory|Test|TestMethod)\b|\bassert\s*\(", c):
         raise ValueError("serve «content» con il modulo di test (funzioni test)")
     cov = [str(x)[:200] for x in (obj.get("covers") or []) if isinstance(x, (str, int, float))][:10]
     return {"content": c.replace("\r\n", "\n").strip() + "\n", "covers": cov}

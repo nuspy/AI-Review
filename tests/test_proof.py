@@ -3,7 +3,7 @@ import subprocess
 
 import pytest
 
-from aigit import bench, fixes, lostnames, testgen
+from aigit import fixes, languages, lostnames, testgen, bench
 from aigit.config import load
 from aigit.graph import CodeGraph
 from aigit.store import Store
@@ -131,5 +131,5 @@ def test_a_change_that_takes_away_what_the_old_line_was_for_is_written_again(pro
 
 def test_a_changed_value_brings_the_tests_of_the_functions_that_read_it():
     old = "KINDS = ('a',)\n\n\ndef kinds():\n    return KINDS\n\n\ndef other():\n    return 1\n"
-    assert set(bench.touched(old, old.replace("('a',)", "('a', 'b')"))) == {"KINDS", "kinds"}
-    assert bench.touched(old, old.replace("return 1", "return 2")) == ["other"]
+    assert set(languages.of("x.py").touched(old, old.replace("('a',)", "('a', 'b')"))) == {"KINDS", "kinds"}
+    assert languages.of("x.py").touched(old, old.replace("return 1", "return 2")) == ["other"]

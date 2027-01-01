@@ -9,7 +9,6 @@ riporta sul codice di oggi oppure la dichiara da rifare.
 """
 from __future__ import annotations
 
-import ast
 import contextlib
 import difflib
 import json
@@ -24,11 +23,11 @@ from pathlib import Path
 
 from . import bench, blind, commits, proof, reach, testgen
 from . import context as ctxmod
-from . import called, diffview, gitutil, installed, lostnames, newcalls, places, tidy, worse
+from . import called, diffview, gitutil, languages, lostnames, newcalls, places, worse
 from .graph import CodeGraph
 from .llm.gateway import LlmGateway, LlmUnavailable
 from .llm.redact import MASK, is_sensitive_file, redact
-from .llm.units import _parser, build_units
+from .llm.units import build_units
 from .models import STATUS_FIXED, Severity
 from .places import GONE, Finder, Place
 from .scope import Scope
@@ -142,14 +141,10 @@ def apply_edits(repo: Path, edits: list[dict], allowed: set[str], exclude: list[
 
 
 def _only_comments(repo: Path, new: dict[str, str]) -> bool:
-    """Vero se nei file Python toccati cambiano solo commenti e impaginazione."""
+    """Vero se nei file toccati cambiano solo commenti e impaginazione."""
     for rel, text in new.items():
-        if not rel.endswith((".py", ".pyi")) or not (repo / rel).is_file():
-            return False
-        try:
-            if ast.dump(ast.parse(_read(repo, rel)[0])) != ast.dump(ast.parse(text)):
-                return False
-        except (SyntaxError, ValueError):
+        lang, ext = languages.of(rel), Path(rel).suffix.lower()
+        if lang is None or not (repo / rel).is_file() or (was := lang.bare(_read(repo, rel)[0], ext)) is None or was != lang.bare(text, ext):
             return False
     return bool(new)
 
@@ -304,7 +299,7 @@ def propose_fix(store, gw: LlmGateway, cfg: dict, repo: Path, f: dict | list[dic
         return redact("\n\n".join([*parts, *extra_blocks, *notes, *tried]))[0]
 
     style = commits.recent(repo)
-    libraries = list(dict.fromkeys(s for p in at for s in (called.around(repo, graph, p.file, p.start, p.end), installed.source(repo, cfg, p.file, p.start, p.end)) if s))[:5]
+    libraries = list(dict.fromkeys(s for p in at for s in (called.around(repo, graph, p.file, p.start, p.end), languages.library_code(repo, cfg, p.file, p.start, p.end)) if s))[:5]
     notes: list[str] = []
     tried: list[str] = []                                      # com'e' andata la versione precedente di questa stessa correzione
     if previous is not None and (bad := [c for c in json.loads(previous["checks"]) if c["ok"] is False]):
@@ -443,16 +438,8 @@ def _copy_project(repo: Path, exclude: list[str], limit_mb: int, only: list[str]
 
 def _syntax_errors(rel: str, text: str) -> bool | None:
     """True se il testo ha errori di sintassi, None se non c'e' una grammatica per quel file."""
-    parser = _parser(Path(rel).suffix.lower())
-    if rel.endswith(".py"):
-        try:
-            compile(text, rel, "exec")
-        except (SyntaxError, ValueError):
-            return True
-        return False
-    if parser is None:
-        return None
-    return bool(parser.parse(text.encode("utf-8")).root_node.has_error)
+    lang = languages.of(rel)
+    return lang.broken(text, Path(rel).suffix.lower()) if lang else None
 
 
 def _analyzer_counts(tmp: Path, cfg: dict, files: list[str]) -> tuple[dict[tuple, int], dict[tuple, Severity]]:
@@ -519,7 +506,7 @@ def verify_fix(repo: Path, cfg: dict, members: list[dict], new: dict[str, str], 
     if lost:
         add("nomi ancora usati", False, f"la modifica toglie nomi che qualcuno usa ancora: {', '.join(lost[:8])}")
         return "failed", checks
-    messy = [f"{rel}: {what}" for rel, text in new.items() if rel.endswith(".py") for what in tidy.left(was[rel], text)]
+    messy = [f"{rel}: {what}" for rel, text in new.items() if (lang := languages.of(rel)) for what in lang.left(was[rel], text, Path(rel).suffix.lower())]
     if messy:
         add("in ordine", False, f"la modifica lascia {'; '.join(messy[:6])}")
         return "failed", checks
@@ -612,7 +599,7 @@ def verify_fix(repo: Path, cfg: dict, members: list[dict], new: dict[str, str], 
         wrong = [f for f in members if f["source"].startswith("llm:") and (f.get("extra") or {}).get("lens") not in NO_WRONG_RESULT]
         shown: proof.Proof | None = None
         if wrong and gw is not None and wants_tests and fcfg.get("proof", True):
-            shown = proof.prove(gw, cfg, repo, b, wrong, units, new, crlf, diff)
+            shown = proof.prove(gw, cfg, repo, b, wrong, units, new, crlf, diff, graph)
             checks.append({"name": "problema dimostrato", "ok": shown.ok, "detail": shown.why, **({"test": shown.content} if shown.content else {}),
                            **({"path": shown.path} if shown.path else {}), **({"absent": True} if shown.absent else {})})
             if shown.absent:
@@ -775,13 +762,14 @@ def members_of(store, row) -> list[dict]:
                                         "line_end": row["line"], "severity": 0, "message": row["explanation"], "extra": {}} for fp in fps]
 
 
-def outdated(row, cfg: dict) -> bool:
+def outdated(row, cfg: dict, repo: Path) -> bool:
     """Una proposta provata prima che ci fosse un controllo di oggi sul danno che puo' fare."""
     fcfg = cfg.get("fixes", {})
     if row["status"] != "proposed" or row["verification"] not in ("verified", "partial") or not (fcfg.get("worse", True) and fcfg.get("impact", True) and fcfg.get("verify", True)):
         return False
     checks = {c["name"] for c in json.loads(row["checks"])}
-    return "secondo parere" in row["checks"] and worse.NAME not in checks
+    unproved = any(c["name"] == "problema dimostrato" and "per il codice Python" in c["detail"] for c in json.loads(row["checks"])) and not proof.how(repo, cfg, {f: _read(repo, f)[0] for f in json.loads(row["files"]) if (repo / f).is_file()}).why
+    return "secondo parere" in row["checks"] and worse.NAME not in checks or unproved
 
 
 def reverify(store, gw, repo: Path, fix_id: int, cfg: dict, graph=None) -> str:

@@ -1,4 +1,6 @@
-from aigit import tidy
+from aigit import languages
+
+tidy = languages.of("x.py")
 
 OLD = "import os\n\nX = 1\n\n\ndef f(rows):\n    for r in rows:\n        print(r, os.name)\n"
 

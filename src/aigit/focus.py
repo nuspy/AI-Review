@@ -6,7 +6,7 @@ import re
 from dataclasses import replace
 from pathlib import Path
 
-from . import called, gitutil, installed
+from . import called, gitutil, languages
 from .llm.redact import is_sensitive_file
 from .models import Severity
 
@@ -156,7 +156,7 @@ def check(gw, cfg: dict, repo: Path, graph, about: About | None, unit, claim: di
     near = replace(unit, start=first, end=min(size, first + most - 1))
     others = [f"{s.start}: {s.qualified}" for s in graph.symbols(unit.file) if s.kind != "module"][:150] if graph is not None and size > most else []
     base = [f"File: {unit.file} ({size} lines)", f"<code>\n{stage._wide(repo, near, most)}\n</code>", "What else the file holds, to ask for by name:\n" + "\n".join(others) if others else "", related, known,
-            called.around(repo, graph, unit.file, claim["start"], claim["end"]), installed.source(repo, cfg, unit.file, claim["start"], claim["end"])]     # quello che cambia da un errore all'altro sta in fondo: il resto il motore lo ha gia' letto
+            called.around(repo, graph, unit.file, claim["start"], claim["end"]), languages.library_code(repo, cfg, unit.file, claim["start"], claim["end"])]     # quello che cambia da un errore all'altro sta in fondo: il resto il motore lo ha gia' letto
     asked = f"The finding to check: topic {claim['topic']}, {unit.file} lines {claim['start']}-{claim['end']}, severity claimed {claim['severity']}.\n{claim['message'][:1200]}\nLine quoted: {claim['evidence'][:500]}"
     extra: list[str] = []
     asked_more, fact, pressed, shown, question = False, None, False, False, ""

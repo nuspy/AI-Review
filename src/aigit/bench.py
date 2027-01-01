@@ -4,10 +4,8 @@ I test girano con il Python del progetto (il suo ambiente virtuale, se c'e') e c
 tiene nei dati dell'utente non si tocca."""
 from __future__ import annotations
 
-import ast
 import atexit
 import contextlib
-import difflib
 import functools
 import os
 import re
@@ -18,7 +16,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-from . import gitutil
+from . import gitutil, languages
 from .runtime import python_exe
 
 _FREE: dict[str, list[Bench]] = {}
@@ -128,56 +126,35 @@ def interpreter(repo: Path, cfg: dict) -> str | None:
     return None
 
 
-def _is_py_test(rel: str) -> bool:
-    n = rel.rsplit("/", 1)[-1]
-    return n.endswith(".py") and (n.startswith("test_") or n.endswith("_test.py"))
+def _ext(rel: str) -> str:
+    return Path(rel).suffix.lower()
 
 
-def touched(old: str, new: str) -> list[str]:
-    """I nomi che una modifica Python tocca: le funzioni delle righe cambiate e, per un valore del modulo, le funzioni dello stesso file che lo leggono (i test nominano quelle)."""
-    names: dict[str, None] = {}
-    ops = [o for o in difflib.SequenceMatcher(None, old.splitlines(), new.splitlines(), autojunk=False).get_opcodes() if o[0] != "equal"]
-    for text, a, b in ((old, 1, 2), (new, 3, 4)):
-        try:
-            tree = ast.parse(text)
-        except (SyntaxError, ValueError, RecursionError):
-            continue
-        lines = {n for o in ops for n in range(o[a] + 1, o[b] + 1)}
-        defs = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
-        names.update(dict.fromkeys(d.name for d in defs if any(d.lineno <= n <= d.end_lineno for n in lines)))
-        for stmt in tree.body:
-            if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and any(stmt.lineno <= n <= stmt.end_lineno for n in lines):
-                held = {t.id for t in ast.walk(stmt) if isinstance(t, ast.Name) and isinstance(t.ctx, ast.Store)}
-                names.update(dict.fromkeys(held))
-                names.update(dict.fromkeys(d.name for d in defs if any(isinstance(x, ast.Name) and x.id in held for x in ast.walk(d))))
-    return list(names)
+def is_test(rel: str) -> bool:
+    return bool((lang := languages.of(rel)) and lang.is_test(rel))
 
 
 def related_tests(repo: Path, files: list[str], symbols: list[str], most: int) -> list[str]:
-    """I file di test Python che riguardano questi file: prima quelli che nominano i pezzi cambiati, poi quelli che importano il modulo."""
+    """I file di test che riguardano questi file, in qualunque linguaggio: prima quelli che nominano i pezzi cambiati, poi quelli che prendono il file."""
     score: dict[str, int] = {}
 
-    def add(pattern: str, points: int) -> None:
-        for f in gitutil.git(repo, "grep", "-l", "-E", "-e", pattern, "--", "*.py", check=False).split("\n"):
-            if _is_py_test(f):
+    def add(pattern: str, points: int, where: tuple[str, ...]) -> None:
+        for f in gitutil.git(repo, "grep", "-l", "-E", "-e", pattern, "--", *(f"*{e}" for e in where), check=False).split("\n"):
+            if is_test(f):
                 score[f] = score.get(f, 0) + points
     for rel in files:
-        p = Path(rel)
-        if p.suffix != ".py":
-            add(re.escape(p.name), 2)                       # le prove di una pagina o di uno script nominano il file
-            continue
-        parts = [x for x in p.with_suffix("").parts if x not in ("src", "lib", "__init__")]
-        if not parts:
-            continue
-        add(rf"(from|import) +{re.escape('.'.join(parts))}\b", 3)
-        if len(parts) > 1:
-            add(rf"from +{re.escape('.'.join(parts[:-1]))} +import .*\b{re.escape(parts[-1])}\b", 3)
+        p, lang = Path(rel), languages.of(rel)
+        mine = languages.same_family(rel)
+        others = tuple(e for x in languages.all_languages() for e in x.exts if e not in mine)
+        add(re.escape(p.name), 2, others)                   # le prove di una pagina o di uno script lo nominano, anche da un altro linguaggio
+        for pattern, points in lang.named_by_tests(rel) if lang else ():
+            add(pattern, points, mine)
         for f in list(score):
-            score[f] += 4 * (Path(f).stem.removeprefix("test_") == parts[-1])
+            score[f] += 4 * (re.sub(r"^test_|[._-]?(test|tests|spec)$", "", re.sub(r"\.\w+$", "", f.rsplit("/", 1)[-1]), flags=re.I) == p.stem)
     near = dict(score)
     for s in {s.split(".")[-1] for s in symbols if s}:
-        if len(s) > 4 and not s.startswith("__"):
-            for f in gitutil.git(repo, "grep", "-l", "-w", "-e", s, "--", "*.py", check=False).split("\n"):
+        if len(s) > 4 and not s.startswith("__") and near:
+            for f in gitutil.git(repo, "grep", "-l", "-w", "-e", s, check=False).split("\n"):
                 if f in near:
                     score[f] += 5
     return [f for f, _ in sorted(score.items(), key=lambda x: (-x[1], x[0]))[:most]]
@@ -199,26 +176,48 @@ def pytest(b: Bench, py: str, rels: list[str], timeout: int, args: list[str] = (
     return (None if r.returncode == 5 else r.returncode == 0), set(_FAILED.findall(out)), out[-2500:]
 
 
+def run_tests(b: Bench, cfg: dict, rels: list[str], timeout: int) -> tuple[bool | None, set[str], str]:
+    """Come `pytest`, per file di test di qualunque linguaggio: ognuno con il suo strumento."""
+    from . import testgen
+    mine, rest = [r for r in rels if _ext(r.split("::")[0]) == ".py"], [r for r in rels if _ext(r.split("::")[0]) != ".py"]
+    ok, bad, said = None, set(), []
+    if mine:
+        py = interpreter(b.repo, cfg)
+        if py is None:
+            said.append("pytest non c'e' ne' nell'ambiente del progetto ne' in quello di aigit")
+        else:
+            ok, bad, out = pytest(b, py, mine, timeout)
+            said.append(out)
+    for rel in rest:
+        lang = testgen.lang_of(rel)
+        why = "nessuno strumento per eseguirlo" if lang is None else lang.available(b.repo)
+        good, out = (None, why) if why else lang.run(b.tmp, rel, timeout)
+        if good is False and lang.infra(out) and re.search(r"tests 0|No test", out):
+            good = None                                     # il file non contiene prove che questo strumento sappia avviare
+        said.append(f"{rel}: {out}")
+        if good is False:
+            bad.add(rel)
+        ok = False if good is False or ok is False else True if good or ok else None
+    return ok, bad, "\n".join(said)[-2500:]
+
+
 def check_tests(b: Bench, cfg: dict, new: dict[str, str], crlf: dict[str, bool], symbols: list[str]) -> tuple[bool | None, str]:
     """I test che riguardano i file di una correzione, sulla copia dove e' gia' scritta. Cio' che falliva gia' prima non e' colpa sua."""
     fcfg = cfg.get("fixes", {})
-    was = {rel: (b.repo / rel).read_bytes().decode("utf-8", errors="replace").replace("\r\n", "\n") for rel in new if rel.endswith(".py") and (b.repo / rel).is_file()}
-    symbols = [*symbols, *(n for rel, text in was.items() for n in touched(text, new[rel]))]
+    was = {rel: (b.repo / rel).read_bytes().decode("utf-8", errors="replace").replace("\r\n", "\n") for rel in new if (b.repo / rel).is_file()}
+    symbols = [*symbols, *(n for rel, text in was.items() if (lang := languages.of(rel)) for n in lang.touched(text, new[rel], _ext(rel)))]
     rels = related_tests(b.repo, sorted(new), symbols, int(fcfg.get("related_tests", 6)))
     if not rels:
         return None, "nessun test nomina questi file"
-    py = interpreter(b.repo, cfg)
-    if py is None:
-        return None, "pytest non c'e' ne' nell'ambiente del progetto ne' in quello di aigit"
     timeout = int(fcfg.get("test_timeout_s", 300))
-    ok, bad, out = pytest(b, py, rels, timeout)
+    ok, bad, out = run_tests(b, cfg, rels, timeout)
     names = ", ".join(rels)
     if ok is None:
         return None, f"{names}: {out.splitlines()[-1] if out else 'niente da eseguire'}"
     if ok:
         return True, f"passano: {names}"
     if bad:                                                 # da soli, una seconda volta: un test che a volte fallisce non accusa la correzione
-        again, bad_again, out_again = pytest(b, py, sorted(bad), timeout)
+        again, bad_again, out_again = run_tests(b, cfg, sorted(bad), timeout)
         if again:
             return True, f"passano: {names} (al secondo tentativo: {', '.join(sorted(bad)[:5])})"
         if bad_again:
@@ -227,7 +226,7 @@ def check_tests(b: Bench, cfg: dict, new: dict[str, str], crlf: dict[str, bool],
     for rel in new:                                         # gli stessi test sul codice di prima
         text = (b.repo / rel).read_bytes().decode("utf-8", errors="replace").replace("\r\n", "\n") if (b.repo / rel).is_file() else None
         b.put(rel, text, crlf.get(rel, False))
-    was_ok, was_bad, _ = pytest(b, py, sorted(bad) or rels, timeout)
+    was_ok, was_bad, _ = run_tests(b, cfg, sorted(bad) or rels, timeout)
     for rel, data in after.items():
         (b.tmp / rel).parent.mkdir(parents=True, exist_ok=True)
         (b.tmp / rel).write_bytes(data)

@@ -5,16 +5,19 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
+from . import languages
+
 _CALL = re.compile(r"(\.?)((?:\w+\.)*\w+)\s*\(")
-_BUILTIN = {n for t in (str, list, dict, set, bytes) for n in dir(t) if n[0] != "_"} | set(
-    "append appendChild before after catch click close closest every filter find finally flat focus forEach includes map match matches push reduce remove replace replaceAll replaceChildren slice some splice test then toString trim".split())
 _ALIAS = re.compile(r"^\s*(?:(?:const|let|var)\s+)?(\w+)\s*=\s*((?:\w+\.)*[A-Za-z_]\w*)\s*(?:;.*|#.*)?$", re.M)
-SAME = ({".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx"},)
 
 
 def _suffixes(files) -> set[str]:
-    mine = {Path(f).suffix for f in files}
-    return mine.union(*(s for s in SAME if s & mine))
+    return {e for f in files for e in languages.same_family(f)}
+
+
+def _common(files) -> frozenset[str]:
+    """I nomi che nel linguaggio di questi file sono metodi dei tipi di base."""
+    return frozenset().union(*(lang.own_words for f in files if (lang := languages.of(f))))
 
 
 def names(text: str, whole: str) -> list[tuple[str, str]]:
@@ -42,7 +45,7 @@ def _read(repo: Path, rel: str) -> str:
 
 def _handed(graph, repo: Path, name: str, files: dict[str, str]) -> list:
     """Una pagina riceve le funzioni da quella che la apre (`Card.mount(ctx)`): si risale a chi la usa, e al nome che la funzione ha la'."""
-    pages, seen, here = sorted({s.file for v in graph.by_name.values() for s in v if Path(s.file).suffix in SAME[0]}), set(files), dict(files)
+    pages, seen, here = sorted({s.file for v in graph.by_name.values() for s in v if Path(s.file).suffix in languages.same_family("x.js")}), set(files), dict(files)
     for _ in range(2):
         shown = {n for t in here.values() for n in re.findall(r"(?:window|globalThis)\.(\w+)\s*=(?!=)", t)}
         if not shown:
@@ -54,7 +57,7 @@ def _handed(graph, repo: Path, name: str, files: dict[str, str]) -> list:
         for f, t in here.items():
             other = dict(_ALIAS.findall(t))
             owner, _, real = other.get(name, name).rpartition(".")
-            got += [s for s in graph.by_name.get(real, []) if s.kind not in ("module", "class") and s not in got and (_makes(repo, s.file, owner) if owner else s.file == f)]
+            got += [s for s in graph.by_name.get(real, []) if s.kind not in ("module", "namespace", "class") and s not in got and (_makes(repo, s.file, owner) if owner else s.file == f)]
         if got:
             return got
     return []
@@ -70,20 +73,21 @@ def _makes(repo: Path, rel: str, owner: str) -> bool:
 
 def find(graph, repo: Path, text: str, files: dict[str, str], deep: int = 2) -> list:
     """Le funzioni del progetto chiamate in `text`. `files`: i file in cui sta, con il loro contenuto. Un nome di cui non si sa di chi sia si lascia fuori."""
-    whole, kinds, out = "\n".join(files.values()), _suffixes(files), []
+    whole, kinds, common, out = "\n".join(files.values()), _suffixes(files), _common(files), []
+    web = any(x.family == "web" for f in files if (x := languages.of(f)))
     for owner, name in names(text, whole):
-        found = [s for s in graph.by_name.get(name, []) if s.kind not in ("module", "class") and Path(s.file).suffix in kinds]
+        found = [s for s in graph.by_name.get(name, []) if s.kind not in ("module", "namespace", "class") and Path(s.file).suffix in kinds]
         if owner in ("", "self", "this", "cls"):
             found = [s for s in found if s.file in files] or ([s for s in found if owner or s.kind != "method"] if len(found) == 1 else [])
         elif found:
             made = [s for s in found if _makes(repo, s.file, owner)]
-            if not made and name not in _BUILTIN:                                       # quale dei tanti «update»? Quello del file che ha anche le altre funzioni chiamate sullo stesso oggetto
+            if not made and name not in common:                                       # quale dei tanti «update»? Quello del file che ha anche le altre funzioni chiamate sullo stesso oggetto
                 others = set(re.findall(rf"(?<![\w.]){re.escape(owner)}\.(\w+)\s*\(", whole)) - {name}
                 rank = {f: sum(any(s.file == f for s in graph.by_name.get(o, [])) for o in others) for f in {s.file for s in found}}
                 best = max(rank.values())
                 made = [s for s in found if best and rank[s.file] == best]
             found = made
-        if kinds & SAME[0] and not (0 < len(found) <= 2) and name not in _BUILTIN:
+        if web and not (0 < len(found) <= 2) and name not in common:
             found = _handed(graph, repo, name, files)
         for s in found if len(found) <= 2 else ():
             for x in [*(_inside(graph, repo, s, deep) if deep and s.end == s.start else ()), s]:

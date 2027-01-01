@@ -337,7 +337,7 @@ def solve(store, gw: LlmGateway, cfg: dict, repo: Path, *, min_severity: str = "
         raise LlmUnavailable(why)
     sync(store, repo)
     stale = [r["id"] for r in store.fixes() if r["status"] == "stale"] if redo else []
-    old = {r["id"] for r in store.fixes() if fixes.outdated(r, cfg)} if redo and gw.available("judge")[0] else set()
+    old = {r["id"] for r in store.fixes() if fixes.outdated(r, cfg, repo)} if redo and gw.available("judge")[0] else set()
     rows = pending(store, cfg, min_severity=min_severity, fingerprints=fingerprints, again=again) if new else []
     checks = bool(cfg["llm"].get("focus", True)) and gw.available("judge")[0]
     if checks and not fingerprints and cfg["fixes"].get("read_first", True):

@@ -1,12 +1,15 @@
-"""Grafo degli import tra file del repository: Python (ast); JS/TS, Java, Rust, C# e Go (regex sulle dichiarazioni)."""
+"""Grafo degli import tra file del repository: Python (ast); JS/TS, Java, Rust, C#, Go, C/C++, PHP, Ruby e Kotlin (regex sulle dichiarazioni)."""
 from __future__ import annotations
 
 import ast
 import re
 from pathlib import Path
 
+from .. import languages
+
 PY, JS, JAVA, RS, CS, GO = ".py", (".js", ".jsx", ".ts", ".tsx", ".mjs"), ".java", ".rs", ".cs", ".go"
-SUPPORTED = (PY, *JS, JAVA, RS, CS, GO)
+PATHS = tuple(e for x in languages.all_languages() if x.name in ("c", "cpp", "php", "ruby", "kotlin") for e in x.exts)          # importano un file, o un tipo che ne porta il nome
+SUPPORTED = (PY, *JS, JAVA, RS, CS, GO, *PATHS)
 MAX_FILES = 5000
 
 
@@ -207,6 +210,41 @@ def _go_imports(repo: Path, rel: str, files: set[str], mods: dict[str, str], by_
     return out
 
 
+# --- C, C++, CUDA: `#include "x.h"`; PHP e Ruby: il file richiesto; PHP e Kotlin: il tipo importato -------------
+_INCLUDE = re.compile(r'^\s*#\s*include\s*["<]([^">]+)[">]', re.M)
+_REQUIRE = re.compile(r"""\b(?:require|include|require_relative)(?:_once)?\b[^"'\n]{0,40}["']([^"'\n]+)["']""")
+_TYPE_IMP = re.compile(r"^\s*(?:use|import)\s+(?:function\s+)?([\w.\\]+)", re.M)
+
+
+def _by_tail(files: list[str]) -> dict[str, list[str]]:
+    """fine del percorso -> i file che finiscono cosi'."""
+    out: dict[str, list[str]] = {}
+    for f in files:
+        parts = f.split("/")
+        for i in range(len(parts)):
+            out.setdefault("/".join(parts[i:]), []).append(f)
+    return out
+
+
+def _path_imports(repo: Path, rel: str, tails: dict[str, list[str]]) -> set[str]:
+    text, ext, out = _read(repo, rel), Path(rel).suffix.lower(), set()
+    here = rel.rsplit("/", 1)[0] + "/" if "/" in rel else ""
+    wanted = _INCLUDE.findall(text) if ext not in (".php", ".rb", ".kt", ".kts") else [w if w.endswith(ext) else w + ext for w in _REQUIRE.findall(text)] if ext in (".php", ".rb") else []
+    if ext in (".php", ".kt", ".kts"):
+        wanted += [re.sub(r"[.\\]", "/", w).strip("/") + ext for w in _TYPE_IMP.findall(text)]
+    for w in wanted:
+        parts = [x for x in w.split("/") if x not in ("", ".")]
+        while parts and parts[0] == "..":
+            parts.pop(0)
+        for i in range(len(parts) if ext in (".php", ".kt") else 1):          # un tipo importato sta in un file con il suo nome, sotto una parte del suo percorso
+            found = [f for f in tails.get("/".join(parts[i:]), []) if f != rel]
+            if found:
+                near = [f for f in found if f == here + "/".join(parts[i:])]
+                out.update(near or found[:3])
+                break
+    return out
+
+
 def build_graph(repo: Path, tracked: list[str], exclude: list[str]) -> dict[str, set[str]]:
     """file -> file importati (solo file del repo). Vuoto per i linguaggi non ancora supportati."""
     excl = set(exclude)
@@ -225,8 +263,12 @@ def build_graph(repo: Path, tracked: list[str], exclude: list[str]) -> dict[str,
     for f in files:
         if f.endswith(GO):
             by_dir.setdefault(f.rsplit("/", 1)[0] if "/" in f else "", []).append(f)
+    tails = _by_tail([f for f in files if f.endswith(PATHS)])
     graph: dict[str, set[str]] = {}
     for f in files:
+        if f.endswith(PATHS):
+            graph[f] = _path_imports(repo, f, tails)
+            continue
         if f.endswith(PY):
             graph[f] = _py_imports(repo, f, fset)
         elif f.endswith(JS):

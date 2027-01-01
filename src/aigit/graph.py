@@ -13,6 +13,7 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import languages
 from .llm.units import _LANGS, _parser
 from .report import imports as imp
 
@@ -31,7 +32,7 @@ _STOP = {
 }
 _STOP = {s.lower() for s in _STOP}
 
-_KIND = (("interface", "interface"), ("trait", "trait"), ("enum", "enum"), ("struct", "struct"), ("record", "class"),
+_KIND = (("namespace", "namespace"), ("module", "namespace"), ("interface", "interface"), ("trait", "trait"), ("enum", "enum"), ("struct", "struct"), ("record", "class"),
          ("class", "class"), ("impl", "impl"), ("method", "method"), ("constructor", "method"),
          ("function", "function"), ("type", "type"))
 
@@ -94,6 +95,8 @@ def _def_name(node, src: bytes) -> str:
     if n is None and node.type == "type_declaration":                # Go: type X struct{...}
         spec = next((c for c in node.named_children if c.type == "type_spec"), None)
         n = spec.child_by_field_name("name") if spec is not None else None
+    if n is None and node.child_by_field_name("declarator") is not None:          # C e C++: il nome sta dentro i dichiaratori
+        return languages.of("x.cpp")._title(node).split(".")[-1]
     return _text(n, src) if n is not None else ""
 
 
@@ -142,7 +145,7 @@ def _scan(path: str, text: str) -> _FileInfo:
                 renamed.append((re.split(r"\W+", _text(whole, src))[-1], _text(alias, src)))
         in_import = in_import or "import" in node.type or node.type in _IMPORT_NODES
         if node.child_count == 0:
-            if node.type.endswith("identifier") and len(node.text or b"") >= MIN_NAME and not in_import:
+            if (node.type.endswith("identifier") or node.type in ("name", "constant")) and len(node.text or b"") >= MIN_NAME and not in_import:
                 info.refs.append((node.start_point[0] + 1, _text(node, src)))
             continue
         child_parent = symbol_name or parent
@@ -156,7 +159,7 @@ def _scan(path: str, text: str) -> _FileInfo:
 
 
 # --- la lettura di ogni file si tiene: un progetto grande si rilegge solo dove e' cambiato
-SCAN_VERSION = 1
+SCAN_VERSION = 2
 
 
 def _pack(i: _FileInfo) -> list:
