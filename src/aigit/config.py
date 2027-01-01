@@ -100,6 +100,7 @@ DEFAULTS: dict[str, Any] = {
         "proof_retries": 2,            # quante volte rifa' un test che non riesce a mostrare il problema
         "impact": True,                # dopo la correzione guarda uno per uno i punti del progetto che usano cio' che cambia
         "impact_places": 60,
+        "simpler_within": 8,           # una correzione fatta solo per la semplicita' non puo' aggiungere piu' righe di queste
         "related_tests": 6,            # file di test del progetto, fra quelli che riguardano i file toccati, eseguiti a ogni correzione
         "python": "",                  # il Python con cui provare i test; vuoto = l'ambiente virtuale del progetto, poi quello di aigit
         "run_tests": "auto",           # auto = i test che riguardano i file toccati, o `test_command` | never

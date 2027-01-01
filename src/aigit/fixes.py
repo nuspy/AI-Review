@@ -511,6 +511,11 @@ def verify_fix(repo: Path, cfg: dict, members: list[dict], new: dict[str, str], 
     if lost:
         add("nomi ancora usati", False, f"la modifica toglie nomi che qualcuno usa ancora: {', '.join(lost[:8])}")
         return "failed", checks
+    if members and all(str(f["source"]) in ("llm:simplicity", "llm:patterns") for f in members):
+        more = sum(_weight(text) - _weight(was[rel] or "") for rel, text in new.items())
+        if more > int(fcfg.get("simpler_within", 8)):                   # l'unico motivo della modifica e' la semplicita'
+            add("più semplice", False, f"la modifica aggiunge {more} righe di codice per rendere il codice più semplice: se non c'è un modo più corto, il problema non vale la modifica (not_solved)")
+            return "failed", checks
     looks = graph is not None and fcfg.get("impact", True)
     arrives: bool | None = None
     calls = reach.broken_calls(repo, graph, was, new) if looks else []
@@ -589,6 +594,11 @@ def verify_fix(repo: Path, cfg: dict, members: list[dict], new: dict[str, str], 
     if arrives is not False and answers and all(answers) and (shown.ok is True if shown is not None else tests_ok is True and not wrong):
         return "verified", checks
     return "partial", checks
+
+
+def _weight(text: str) -> int:
+    """Le righe di codice, senza quelle vuote e i commenti."""
+    return sum(1 for r in text.split("\n") if (s := r.strip()) and not s.startswith(("#", "//", "*", "/*")))
 
 
 def _changed(was: dict[str, str | None], new: dict[str, str]) -> list[tuple[str, int, int]]:

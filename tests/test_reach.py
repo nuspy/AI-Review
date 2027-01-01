@@ -127,3 +127,10 @@ def test_many_answers_write_in_the_registry_at_the_same_time(repo):
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(lambda n: store.mark(f"x{n}", "false_positive", "y"), range(400)))
     assert store.db.execute("SELECT count(*) FROM finding_state").fetchone()[0] == 400
+
+
+def test_a_change_made_to_simplify_that_makes_the_code_longer_fails(repo):
+    cfg, f = load(repo), {"source": "llm:simplicity", "fingerprint": "f1", "message": "m", "file": "core.py", "line_start": 1}
+    new = FILES["core.py"] + "".join(f"\n\ndef helper{i}():\n    return {i}\n" for i in range(8))
+    how, checks = fixes.verify_fix(repo, cfg, [f], {"core.py": new}, {"core.py": False}, "", None, [])
+    assert how == "failed" and checks[-1]["name"] == "più semplice"
