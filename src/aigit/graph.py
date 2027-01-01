@@ -6,6 +6,7 @@ Non e' un type-checker: e' una mappa abbastanza buona da decidere quale codice v
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -60,6 +61,9 @@ class Edge:
 class _FileInfo:
     symbols: list[Symbol] = field(default_factory=list)
     refs: list[tuple[int, str]] = field(default_factory=list)       # (riga, nome)
+    strings: set[str] = field(default_factory=set)                  # testi fatti di un solo nome: una funzione si chiama anche cosi' (tabelle, getattr)
+    prefixes: set[str] = field(default_factory=set)                 # inizi di nomi completati al momento: getattr(self, "_do_" + x)
+    decorated: set[int] = field(default_factory=set)                # righe di definizioni con un decoratore
     parsed: bool = False
 
 
@@ -72,6 +76,12 @@ def _kind(node_type: str) -> str:
 
 def _text(node, src: bytes) -> str:
     return src[node.start_byte:node.end_byte].decode("utf-8", "replace")
+
+
+_WORD = re.compile(r"[A-Za-z_]\w*")
+_QUOTES = re.compile(r"""^[rbfuRBFU]{0,2}["'`]+""")
+_CALLED = re.compile(r"([A-Za-z_]\w*)\s*\(")
+_BUILT = re.compile(r"""(?:getattr|globals|vars|window|self|this|handlers?)\b[^\n]{0,60}?f?["'`]([A-Za-z_]\w*_|_)(?:["']\s*\+|\$?\{)""")
 
 
 def _def_name(node, src: bytes) -> str:
@@ -95,6 +105,7 @@ def _scan(path: str, text: str) -> _FileInfo:
     js_like = ext in (".js", ".jsx", ".mjs", ".ts", ".tsx")
     tree = parser.parse(src)
     info.parsed = True
+    info.prefixes = set(_BUILT.findall(text))
     stack = [(tree.root_node, "", False)]
     while stack:                                                     # visita iterativa: niente limite di ricorsione
         node, parent, in_import = stack.pop()
@@ -111,6 +122,16 @@ def _scan(path: str, text: str) -> _FileInfo:
                 symbol_name = _text(nm, src)
                 info.symbols.append(Symbol(path, symbol_name, "function", node.start_point[0] + 1,
                                            node.end_point[0] + 1, parent))
+        if node.type == "decorated_definition":
+            info.decorated.update(c.start_point[0] + 1 for c in node.children if c.type in defs)
+        elif node.type in ("string", "string_literal", "template_string", "interpreted_string_literal"):
+            raw = _QUOTES.sub("", _text(node, src)).rstrip("\"'`")
+            if len(raw) < 200:
+                names = _WORD.findall(raw)
+                if names and (len(names) == 1 and len(raw) == len(names[0]) or js_like or not any(c.isspace() for c in raw)):
+                    info.strings.update(names)
+            elif js_like:
+                info.strings.update(_CALLED.findall(raw))
         in_import = in_import or "import" in node.type or node.type in _IMPORT_NODES
         if node.child_count == 0:
             if node.type.endswith("identifier") and len(node.text or b"") >= MIN_NAME and not in_import:

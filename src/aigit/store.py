@@ -1,9 +1,11 @@
 """Archivio SQLite per repository (`.aigit/aigit.db`): review, finding, stato delle librerie."""
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import time
+import zlib
 from pathlib import Path
 
 from .models import STATUS_OPEN, Finding, Severity
@@ -36,15 +38,23 @@ CREATE TABLE IF NOT EXISTS llm_call(
 CREATE TABLE IF NOT EXISTS finding_state(
   fingerprint TEXT PRIMARY KEY, status TEXT NOT NULL, note TEXT, expires REAL, updated REAL
 );
--- Correzioni proposte (anche su piu' file): `edits` e `base_hashes` bastano per riapplicarle; nulla tocca il progetto
+-- Correzioni proposte (anche su piu' file): `base` e `result` dicono i file prima e dopo; nulla tocca il progetto
 -- finche' non e' `applied`.
 CREATE TABLE IF NOT EXISTS fix(
   id INTEGER PRIMARY KEY AUTOINCREMENT, review_id INTEGER, fingerprint TEXT, file TEXT, line INTEGER,
   model TEXT, created REAL, status TEXT DEFAULT 'proposed', verification TEXT, explanation TEXT,
-  files TEXT, edits TEXT, base_hashes TEXT, diff TEXT, checks TEXT,
+  files TEXT, edits TEXT, diff TEXT, checks TEXT,
   overrides TEXT DEFAULT '{}', applied_files TEXT DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS ix_fix_fp ON fix(fingerprint);
+-- Il testo dei file com'era quando un problema e' stato visto o una correzione calcolata, indicizzato per contenuto.
+CREATE TABLE IF NOT EXISTS source(sha TEXT PRIMARY KEY, text BLOB);
+-- Ogni problema una volta sola, con il posto in cui sta: righe di QUELLA versione del file (places.py calcola dove sono oggi).
+CREATE TABLE IF NOT EXISTS problem(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, fingerprint TEXT UNIQUE, source TEXT, rule_id TEXT, file TEXT, sha TEXT,
+  line_start INTEGER, line_end INTEGER, symbol TEXT, evidence TEXT, first_review INTEGER, last_review INTEGER, alive INTEGER DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS ix_problem_file ON problem(file);
 -- Piano di review ricavato da reviews.md: l'LLM divide le richieste in sessioni separate; si rifa quando il file cambia.
 CREATE TABLE IF NOT EXISTS review_plan(
   id INTEGER PRIMARY KEY AUTOINCREMENT, spec_hash TEXT, created REAL, model TEXT, source TEXT, steps TEXT, ignored TEXT
@@ -58,6 +68,14 @@ CREATE TABLE IF NOT EXISTS dep_check(
 );
 """
 
+# overrides: testo a mano per file. members: i fingerprint che risolve. base/result: file -> versione (tabella source) prima e dopo; None = file nuovo.
+# seen: il codice su cui si basa, [file, versione, inizio, fine, 1 se e' quello da correggere]. guidance: le indicazioni della persona, in ordine.
+# replaces: la versione precedente. recheck: riadattata a un codice diverso da quello su cui e' stata provata.
+FIX_COLUMNS = {"overrides": "TEXT DEFAULT '{}'", "applied_files": "TEXT DEFAULT '[]'", "members": "TEXT DEFAULT '[]'", "base": "TEXT DEFAULT '{}'",
+               "result": "TEXT DEFAULT '{}'", "seen": "TEXT DEFAULT '[]'", "guidance": "TEXT DEFAULT '[]'", "replaces": "INTEGER DEFAULT 0",
+               "reason": "TEXT DEFAULT ''", "recheck": "INTEGER DEFAULT 0"}
+_JSON = ("overrides", "applied_files", "files", "checks", "members", "base", "result", "seen", "guidance")
+
 
 class Store:
     def __init__(self, repo: Path):
@@ -69,14 +87,13 @@ class Store:
             gi.write_text("aigit.db*\nreports/\ncache/\nruns/\n", encoding="utf-8")
         # il server della GUI crea lo Store in un thread e lo usa/chiude in altri: ogni richiesta ha il SUO Store e lo usa una cosa alla volta,
         # quindi la condivisione tra thread e' sicura; senza questo meta' delle richieste parallele del browser rispondevano 500
-        self.db = sqlite3.connect(d / "aigit.db", check_same_thread=False)
+        self.db = sqlite3.connect(d / "aigit.db", check_same_thread=False, timeout=30)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
         cols = {r["name"] for r in self.db.execute("PRAGMA table_info(fix)")}
-        for col in ("overrides", "applied_files"):                # archivi creati prima delle modifiche inline
+        for col, kind in FIX_COLUMNS.items():                     # archivi creati prima di queste colonne
             if col not in cols:
-                self.db.execute(f"ALTER TABLE fix ADD COLUMN {col} TEXT DEFAULT '{{}}'" if col == "overrides"
-                                else f"ALTER TABLE fix ADD COLUMN {col} TEXT DEFAULT '[]'")
+                self.db.execute(f"ALTER TABLE fix ADD COLUMN {col} {kind}")
         self.db.commit()
 
     def close(self) -> None:
@@ -116,7 +133,7 @@ class Store:
             if "static" in json.loads(r["summary"] or "{}").get("steps", ()):
                 rows = self.db.execute("SELECT * FROM finding WHERE review_id=? AND source NOT LIKE 'llm:%' AND source != 'deps'", (r["id"],))
                 return [Finding(x["source"], x["rule_id"], x["category"], Severity(x["severity"]), x["message"], x["file"], x["line_start"], x["line_end"],
-                                on_changed_line=bool(x["on_changed_line"])) for x in rows if x["file"] in want and x["status"] == STATUS_OPEN]
+                                on_changed_line=bool(x["on_changed_line"]), fingerprint=x["fingerprint"], extra=json.loads(x["extra"] or "{}")) for x in rows if x["file"] in want and x["status"] == STATUS_OPEN]
         return []
 
     def findings(self, review_id: int, status: str | None = None) -> list[sqlite3.Row]:
@@ -152,11 +169,11 @@ class Store:
 
     # --- correzioni proposte -------------------------------------------------
     def add_fix(self, review_id, fingerprint: str, file: str, line: int, p) -> int:
-        cur = self.db.execute(
-            "INSERT INTO fix(review_id,fingerprint,file,line,model,created,verification,explanation,files,edits,"
-            "base_hashes,diff,checks) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (review_id, fingerprint, file, line, p.model, time.time(), p.verification, p.explanation,
-             json.dumps(p.files), json.dumps(p.edits), json.dumps(p.base_hashes), p.diff, json.dumps(p.checks)))
+        """`p`: fixes.FixProposal."""
+        row = {"review_id": review_id, "fingerprint": fingerprint, "file": file, "line": line, "model": p.model, "created": time.time(),
+               "verification": p.verification, "explanation": p.explanation, "edits": json.dumps(p.edits), "diff": p.diff,
+               "replaces": p.replaces, **{k: json.dumps(getattr(p, k)) for k in ("files", "checks", "members", "base", "result", "seen", "guidance")}}
+        cur = self.db.execute(f"INSERT INTO fix({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
         self.db.commit()
         return int(cur.lastrowid)
 
@@ -169,15 +186,36 @@ class Store:
         return self.db.execute("SELECT * FROM fix ORDER BY id DESC").fetchall()
 
     def latest_fix(self, fingerprint: str) -> sqlite3.Row | None:
-        return self.db.execute("SELECT * FROM fix WHERE fingerprint=? AND status!='discarded' ORDER BY id DESC LIMIT 1",
-                               (fingerprint,)).fetchone()
+        """La correzione in vigore di un problema, da sola o insieme ad altri."""
+        return next((r for r in self.fixes_of(fingerprint) if r["status"] not in ("discarded", "replaced")), None)
+
+    def fixes_of(self, fingerprint: str) -> list[sqlite3.Row]:
+        return self.db.execute("SELECT * FROM fix WHERE fingerprint=? OR members LIKE ? ORDER BY id DESC", (fingerprint, f'%"{fingerprint}"%')).fetchall()
 
     def update_fix(self, fix_id: int, **cols) -> None:
-        allowed = {"overrides", "applied_files", "diff", "checks", "verification", "status", "files"}
+        allowed = {*_JSON, "diff", "verification", "status", "reason", "recheck", "explanation"}
         assert set(cols) <= allowed, set(cols) - allowed
         self.db.execute(f"UPDATE fix SET {', '.join(k + '=?' for k in cols)} WHERE id=?",
-                        (*[v if isinstance(v, str) else json.dumps(v) for v in cols.values()], fix_id))
+                        (*[json.dumps(v) if k in _JSON else v for k, v in cols.items()], fix_id))
         self.db.commit()
+
+    # --- versioni dei file e indice dei problemi ------------------------------
+    def keep_source(self, text: str) -> str:
+        sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        self.db.execute("INSERT OR IGNORE INTO source VALUES(?,?)", (sha, zlib.compress(text.encode("utf-8"))))
+        return sha
+
+    def source(self, sha: str) -> str:
+        r = self.db.execute("SELECT text FROM source WHERE sha=?", (sha,)).fetchone()
+        if r is None:
+            raise ValueError("manca la versione del file su cui questa voce si basa")
+        return zlib.decompress(r["text"]).decode("utf-8")
+
+    def problem(self, fingerprint: str) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM problem WHERE fingerprint=?", (fingerprint,)).fetchone()
+
+    def problems(self, alive: bool = True) -> list[sqlite3.Row]:
+        return self.db.execute("SELECT * FROM problem" + (" WHERE alive=1" if alive else "") + " ORDER BY id").fetchall()
 
     def get_finding(self, finding_id: int) -> dict | None:
         r = self.db.execute("SELECT * FROM finding WHERE id=?", (finding_id,)).fetchone()
