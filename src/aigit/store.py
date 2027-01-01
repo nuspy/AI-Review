@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import contextlib
 import json
 import sqlite3
 import threading
@@ -107,7 +108,9 @@ class Store:
             gi.write_text("aigit.db*\nreports/\ncache/\nruns/\n", encoding="utf-8")
         # il server della GUI crea lo Store in un thread e lo usa/chiude in altri: ogni richiesta ha il SUO Store e lo usa una cosa alla volta,
         # senza questo meta' delle richieste parallele del browser rispondevano 500. Dentro un lavoro piu' domande al modello scrivono insieme: _Shared le mette in fila
-        self.db = sqlite3.connect(d / "aigit.db", check_same_thread=False, timeout=30, factory=_Shared)
+        self.db = sqlite3.connect(d / "aigit.db", check_same_thread=False, timeout=120, factory=_Shared)
+        with contextlib.suppress(sqlite3.OperationalError):           # chi legge non ferma chi scrive, anche fra due processi; se un altro ha l'archivio aperto cambia la prossima volta
+            self.db.execute("PRAGMA journal_mode=WAL").fetchone()
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
         cols = {r["name"] for r in self.db.execute("PRAGMA table_info(fix)")}

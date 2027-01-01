@@ -1,6 +1,8 @@
 """Modifiche unite, rifiutate, rifatte con indicazioni; proposte che restano giuste mentre il codice cambia."""
 import json
 import re
+import subprocess
+import sys
 
 import pytest
 
@@ -252,3 +254,19 @@ def test_uncertain_and_wide_ones_are_left_to_the_person_and_several_are_written_
     assert out["left"] == {"uncertain": 1, "wide": 1} and len({*out["proposed"]}) == len(out["proposed"]) and not out["failed"]
     assert {r["fingerprint"] for r in changes.pending(store, cfg)} == {r["fingerprint"] for r in rows[:2]}
     assert changes.solve(store, gw, cfg, w, wide=True)["left"]["wide"] == 0
+
+
+def test_who_reads_the_registry_does_not_stop_who_writes_it_from_another_process(tmp_path):
+    for n in ("a", "b"):
+        (tmp_path / n).mkdir()
+    one = Store(tmp_path / "a")
+    for _ in range(3):
+        one.start_review("all")
+    half_read = one.db.execute("SELECT * FROM review")
+    half_read.fetchone()
+    code = ("import sys; from pathlib import Path; from aigit.store import Store; s = Store(Path(sys.argv[1])); s.db.execute('PRAGMA busy_timeout=500'); "
+            "print(s.start_review('all'))")
+    got = subprocess.run([sys.executable, "-c", code, str(tmp_path / "a")], capture_output=True, text=True, timeout=60)
+    assert got.stdout.strip() == "4", got.stderr[-500:]
+    half_read.close()
+    one.close()
