@@ -86,7 +86,7 @@ class Orphans(Analyzer):
         want = {f for f in scope.files if Path(f).suffix.lower() in _LANGS and not is_test(f)}
         if not want:
             return []
-        graph = CodeGraph.build(scope.repo, tracked, exclude, max_files=10 ** 6)
+        graph = CodeGraph.build(scope.repo, tracked, exclude)
         orphans = [s for s in find(graph, scope.repo, tracked, exclude) if s[0].file in want]
         if not orphans:
             return []

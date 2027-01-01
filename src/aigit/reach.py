@@ -274,6 +274,9 @@ def _around(graph: CodeGraph, repo: Path, u: Use, room: int = 14) -> tuple[int, 
     return a, b
 
 
+VERSION = 2                                                      # cresce quando si vedono piu' punti: le proposte di prima si riguardano
+
+
 def impact(gw, cfg: dict, repo: Path, graph: CodeGraph, old: dict[str, str | None], new: dict[str, str], diff: str, spans: list[tuple[str, int, int]], protect) -> tuple[bool | None, str, list[Use]]:
     """(chi usa il codice cambiato va ancora bene?, cosa dire, i punti che si rompono). None se non si e' potuto sapere.
     `spans`: i pezzi cambiati, con le righe di prima."""

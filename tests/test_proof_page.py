@@ -81,3 +81,48 @@ def test_who_writes_the_test_is_told_which_script_defines_a_name(tmp_path):
     (tmp_path / "a.js").write_text("function open() { UI.request($('#x')); }\n", encoding="utf-8")
     said = proof._elsewhere(CodeGraph.build(tmp_path, ["ui.js", "a.js"], []), tmp_path, {"a.js": (tmp_path / "a.js").read_text(encoding="utf-8")})
     assert said == "ui.js: $, UI"
+
+
+def test_a_whole_page_of_the_project_is_opened_with_all_its_scripts(project):
+    (project / "web").mkdir()
+    (project / "web" / "index.html").write_text('<html lang="it"><body><div id="host"></div><script src="assets/base.js?v=1"></script><script src="assets/bad.js"></script><script src="page.js"></script></body></html>')
+    (project / "assets").mkdir()
+    (project / "assets" / "base.js").write_text("const word = () => 'Crea';\n")
+    (project / "assets" / "bad.js").write_text("nothing.at.all;\n")
+    (project / "page.js").write_text(PAGE.replace('"Crea"', "word()"))
+    from types import SimpleNamespace
+    asked = ('test("intera", async () => {\n  const p = page({ whole: "web/index.html", answers: {} });\n  assert.strictEqual(p.find("#host button").textContent, "Crea");\n'
+             '  assert.strictEqual(p.document.documentElement.getAttribute("lang"), "it");\n  assert.ok(p.broken.length === 1 && p.broken[0].startsWith("assets/bad.js"));\n});\n')
+    here = SimpleNamespace(tmp=project, env=lambda: None, put=lambda rel, t: (project / rel).write_text(t) if t is not None else (project / rel).unlink())
+    assert proof.run_page(here, "prova.cjs", asked, 60)[0] is True
+    subprocess.run(["git", "add", "-N", "."], cwd=project, check=True)
+    assert proof._pages_of(project, ["page.js"]) == ["web/index.html"]
+    assert 'id="host"' in proof._inside(project, "web/index.html", {"page.js": PAGE})
+
+
+def test_an_error_is_told_without_the_inner_lines_of_node(project):
+    from types import SimpleNamespace
+    here = SimpleNamespace(tmp=project, env=lambda: None, put=lambda rel, t: (project / rel).write_text(t) if t is not None else (project / rel).unlink())
+    good, said, _ = proof.run_page(here, "prova.cjs", 'page({ files: ["page.js"] });', 60)
+    assert good is False and "TypeError" in said and "page.js:6" in said and "node:" not in said
+
+
+def test_a_failed_test_says_what_the_page_showed_and_what_had_no_answer(project):
+    from types import SimpleNamespace
+    here = SimpleNamespace(tmp=project, env=lambda: None, put=lambda rel, t: (project / rel).write_text(t) if t is not None else (project / rel).unlink())
+    asked = 'test("a", async () => { const p = page({ files: ["page.js"], html: \'<div id="host"></div>\' }); p.find("button").click(); await p.settle(); assert.ok(false, "no"); });'
+    good, said, _ = proof.run_page(here, "prova.cjs", asked, 60)
+    assert good is False and "POST api/make" in said and 'button "Crea"' in said
+
+
+def test_the_recorded_answers_of_the_server_fill_a_whole_page(project):
+    import gzip
+    import json
+    from types import SimpleNamespace
+    kept = project / "answers.json.gz"
+    kept.write_bytes(gzip.compress(json.dumps({"answers": {"at": 5, "answers": {"api/a?all=1": {"status": 200, "type": "application/json", "body": {"n": 7}}}}}).encode()))
+    (project / "index.html").write_text('<body><p id="n"></p><script>fetch("api/a?all=1").then(r => r.json()).then(d => { document.getElementById("n").textContent = d.n + "/" + Date.now(); });</script></body>')
+    here = SimpleNamespace(tmp=project, env=lambda: None, put=lambda rel, t: (project / rel).write_text(t) if t is not None else (project / rel).unlink())
+    asked = 'test("a", async () => { const p = page({ whole: "index.html" }); await p.settle(); assert.strictEqual(p.find("#n").textContent, "7/5"); });'
+    assert proof.run_page(here, "prova.cjs", asked, 60, kept)[0] is True
+    assert proof._answers(kept, {"a.js": 'get("api/a?all=1")'}).startswith("GET api/a?all=1: {") and proof._answers(kept, {"a.js": "api/b"}) == ""

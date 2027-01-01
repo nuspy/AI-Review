@@ -592,6 +592,7 @@ def verify_fix(repo: Path, cfg: dict, members: list[dict], new: dict[str, str], 
             except LlmUnavailable as e:
                 fine, said = None, f"non si è potuto guardare: {e}"
             add(worse.NAME, fine, said)
+            checks[-1]["v"] = worse.VERSION
             if fine is False:
                 return "failed", checks
             doubt = fine is None
@@ -607,6 +608,7 @@ def verify_fix(repo: Path, cfg: dict, members: list[dict], new: dict[str, str], 
         if looks:
             arrives, said, places_ = reach.impact(gw, cfg, repo, graph, was, new, diff, _changed(was, new), lambda t: redact(t)[0])
             add("chi lo usa", arrives, said)
+            checks[-1]["v"] = reach.VERSION
             if places_:
                 checks[-1]["uses"] = _asks(graph, [(u.file, u.line) for u in places_])
         for f in members:
@@ -769,15 +771,43 @@ def outdated(row, cfg: dict, repo: Path) -> bool:
         return False
     checks = {c["name"] for c in json.loads(row["checks"])}
     unproved = any(c["name"] == "problema dimostrato" and "per il codice Python" in c["detail"] for c in json.loads(row["checks"])) and not proof.how(repo, cfg, {f: _read(repo, f)[0] for f in json.loads(row["files"]) if (repo / f).is_file()}).why
-    return "secondo parere" in row["checks"] and worse.NAME not in checks or unproved
+    return "secondo parere" in row["checks"] and worse.NAME not in checks or unproved or _harm_is_old(row) or _reach_is_old(row)
 
 
-def reverify(store, gw, repo: Path, fix_id: int, cfg: dict, graph=None) -> str:
-    """Rifa la verifica in copia temporanea sul testo attuale (modifiche a mano comprese)."""
+def _reach_is_old(row) -> bool:
+    return any(c["name"] == "chi lo usa" and c.get("v", 1) < reach.VERSION for c in json.loads(row["checks"]))
+
+
+def _harm_is_old(row) -> bool:
+    return any(c["name"] == worse.NAME and c.get("v", 1) < worse.VERSION for c in json.loads(row["checks"]))
+
+
+def _look_again(store, gw, repo: Path, row, cfg: dict, new: dict[str, str], graph) -> str | None:
+    """Solo la domanda sul danno, per una proposta a cui manca solo quella; None se va rifatto tutto."""
+    checks, was = json.loads(row["checks"]), {f: _read(repo, f)[0] if (repo / f).is_file() else None for f in new}
+    if row["recheck"] or not _harm_is_old(row) or _reach_is_old(row) or any(c["name"] == "problema dimostrato" and c["ok"] is None for c in checks):
+        return None
+    graph = graph or CodeGraph.build(repo, gitutil.tracked_files(repo), cfg["paths"]["exclude"])
+    try:
+        fine, said = worse.look(gw, cfg, graph, repo, was, new, make_diff(repo, new), [f["message"] for f in members_of(store, row)], lambda t: redact(t)[0])
+    except LlmUnavailable:
+        return None
+    for c in checks:
+        if c["name"] == worse.NAME:
+            c.update(ok=fine, detail=said, v=worse.VERSION)
+    status = "failed" if fine is False else "partial" if fine is None else row["verification"]
+    store.update_fix(row["id"], verification=status, checks=checks)
+    return status
+
+
+def reverify(store, gw, repo: Path, fix_id: int, cfg: dict, graph=None, missing: bool = False) -> str:
+    """Rifa la verifica in copia temporanea sul testo attuale (modifiche a mano comprese). `missing`: solo quello che manca a una proposta di prima, se basta."""
     row = store.get_fix(fix_id)
     new, _, crlf = materialize(store, repo, row)
     applied = set(json.loads(row["applied_files"]))
     new = {k: v for k, v in new.items() if k not in applied}
+    if missing and (again := _look_again(store, gw, repo, row, cfg, new, graph)) is not None:
+        return again
     focus: dict[str, set[int]] = {}
     for file, _sha, start, _end, mine in json.loads(row["seen"]):
         if mine and (repo / file).is_file():

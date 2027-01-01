@@ -111,6 +111,7 @@ DEFAULTS: dict[str, Any] = {
         "repairs": 2,                  # quante volte il modello rifa' da solo una correzione che non supera i controlli
         "proof": True,                 # per un errore scrive un test che fallisce prima della correzione e passa dopo
         "proof_retries": 2,            # quante volte rifa' un test che non riesce a mostrare il problema
+        "page_answers": "",            # file JSON (anche .gz) con le risposte registrate del server, per le prove sulle pagine: {"GET api/x": corpo} o {"answers": {"api/x": {"status": 200, "body": ...}}}
         "impact": True,                # dopo la correzione guarda uno per uno i punti del progetto che usano cio' che cambia
         "impact_places": 60,
         "simpler_within": 8,           # una correzione fatta solo per la semplicita' non puo' aggiungere piu' righe di queste

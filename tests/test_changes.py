@@ -316,7 +316,7 @@ def test_a_proposal_made_before_a_check_existed_is_tried_again_and_written_again
     made = changes.solve(store, gw, cfg, w)["proposed"]
     for i in made:                                          # come se il modello avesse trovato il problema, prima del controllo nuovo
         store.update_fix(i, verification="partial", checks=[{"name": "problema risolto", "ok": True, "detail": "secondo parere del modello: resolved"}])
-    monkeypatch.setattr(fixes, "reverify", lambda store, gw, repo, i, cfg, graph=None: (
+    monkeypatch.setattr(fixes, "reverify", lambda store, gw, repo, i, cfg, graph=None, missing=False: (
         store.update_fix(i, verification=(v := "failed" if i == made[0] else "verified"), checks=[{"name": worse.NAME, "ok": v != "failed", "detail": "perde un valore"}]), v)[1])
     model.prompts.clear()
     out = changes.solve(store, gw, cfg, w)

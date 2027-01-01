@@ -17,7 +17,6 @@ from . import languages
 from .llm.units import _LANGS, _parser
 from .report import imports as imp
 
-MAX_FILES = 3000
 MAX_BYTES = 1_500_000
 MIN_NAME = 3
 
@@ -203,13 +202,12 @@ class CodeGraph:
 
     # --- costruzione ----------------------------------------------------------------------
     @classmethod
-    def build(cls, repo: Path, tracked: list[str], exclude: list[str], max_files: int = MAX_FILES) -> CodeGraph:
+    def build(cls, repo: Path, tracked: list[str], exclude: list[str]) -> CodeGraph:
         g = cls(repo)
         skip = set(exclude)
         files = [f for f in tracked if Path(f).suffix.lower() in _LANGS and not (set(Path(f).parts) & skip)]
-        g.skipped = max(0, len(files) - max_files)
         kept, fresh = _load_scans(repo), False
-        for f in files[:max_files]:
+        for f in files:
             p = repo / f
             try:
                 st = p.stat()

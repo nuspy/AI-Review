@@ -10,7 +10,6 @@ from .. import languages
 PY, JS, JAVA, RS, CS, GO = ".py", (".js", ".jsx", ".ts", ".tsx", ".mjs"), ".java", ".rs", ".cs", ".go"
 PATHS = tuple(e for x in languages.all_languages() if x.name in ("c", "cpp", "php", "ruby", "kotlin") for e in x.exts)          # importano un file, o un tipo che ne porta il nome
 SUPPORTED = (PY, *JS, JAVA, RS, CS, GO, *PATHS)
-MAX_FILES = 5000
 
 
 def supported(path: str) -> bool:
@@ -248,7 +247,7 @@ def _path_imports(repo: Path, rel: str, tails: dict[str, list[str]]) -> set[str]
 def build_graph(repo: Path, tracked: list[str], exclude: list[str]) -> dict[str, set[str]]:
     """file -> file importati (solo file del repo). Vuoto per i linguaggi non ancora supportati."""
     excl = set(exclude)
-    files = [f for f in tracked if supported(f) and not (set(Path(f).parts) & excl)][:MAX_FILES]
+    files = [f for f in tracked if supported(f) and not (set(Path(f).parts) & excl)]
     fset = set(files)
     by_suffix: dict[str, str] = {}
     for f in files:

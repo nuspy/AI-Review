@@ -1,7 +1,10 @@
 "use strict";
 /* A small page for the tests aigit writes: elements, events, timers the test moves by hand, and a server that answers what the test says.
-   page({files, answers, html}) -> {window, document, calls, run(code), tick(ms), settle(), find(selector), all(selector)} */
-const fs = require("fs"), path = require("path"), vm = require("vm");
+   page({files, answers, html}), or page({whole: "the/page.html", answers}) for a page of the project with all its scripts -> {window, document, calls, run(code), tick(ms), settle(), find(selector), all(selector), broken} */
+const fs = require("fs"), path = require("path"), vm = require("vm"), zlib = require("zlib");
+/* what a real server answered, recorded by the project: a whole page gets it for everything the test does not answer itself */
+const kept = (() => { const f = process.env.AIGIT_PAGE_ANSWERS; if (!f) return {}; const raw = fs.readFileSync(f); return JSON.parse((f.endsWith(".gz") ? zlib.gunzipSync(raw) : raw).toString("utf8")); })();
+const recorded = kept.answers && typeof kept.answers.answers === "object" ? kept.answers : typeof kept.answers === "object" ? kept : { answers: kept };
 
 const VOID = new Set(["br", "img", "input", "hr", "meta", "link", "source", "wbr", "col", "area", "base", "embed", "track", "param"]);
 const unescape = s => s.replace(/&(amp|lt|gt|quot|#39|nbsp);/g, (_, n) => ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", nbsp: "\u00a0" })[n]);
@@ -117,6 +120,9 @@ class Element extends Node {
   get outerHTML() { return `<${this.localName}${Object.entries(this._a).map(([k, v]) => ` ${k}="${escape(v)}"`).join("")}>` + (VOID.has(this.localName) ? "" : `${this.innerHTML}</${this.localName}>`); }
   get innerText() { return this.textContent; }
   set innerText(t) { this.textContent = t; }
+  insertAdjacentElement(where, e) { ({ beforebegin: () => this.before(e), afterbegin: () => this.prepend(e), beforeend: () => this.append(e), afterend: () => this.after(e) })[where](); return e; }
+  insertAdjacentText(where, t) { this.insertAdjacentElement(where, new Text(this.ownerDocument, String(t))); }
+  cloneNode(deep) { const f = new Fragment(this.ownerDocument); parse(f, this.outerHTML); const e = f.firstChild; if (!deep) e.replaceChildren(); e.remove(); return e; }
   insertAdjacentHTML(where, html) { const f = new Fragment(this.ownerDocument); parse(f, html); ({ beforebegin: () => this.before(f), afterbegin: () => this.prepend(f), beforeend: () => this.append(f), afterend: () => this.after(f) })[where](); }
   matches(sel) { return split(sel, ",").some(s => fits(this, s.trim())); }
   closest(sel) { for (let n = this; n instanceof Element; n = n.parentNode) if (n.matches(sel)) return n; return null; }
@@ -192,6 +198,7 @@ class Document extends Node {
     super(null); this.ownerDocument = this; this.nodeType = 9; this.documentElement = new Element(this, "html"); this.head = new Element(this, "head"); this.body = new Element(this, "body");
     this.append(this.documentElement); this.documentElement.append(this.head, this.body); this.activeElement = this.body; this.hidden = false; this.visibilityState = "visible"; this.readyState = "complete"; this.cookie = ""; this.title = "";
   }
+  get scrollingElement() { return this.documentElement; }
   createElement(tag) { return new Element(this, tag); }
   createElementNS(_, tag) { return new Element(this, tag); }
   createTextNode(t) { return new Text(this, String(t)); }
@@ -202,17 +209,20 @@ class Document extends Node {
 }
 
 /* answers: {"GET api/x": value | (body, url) => value | {status, body} | Error}; a promise is answered when the test settles it */
-function page({ files = [], answers = {}, html = "", globals = {} } = {}) {
-  const document = new Document(), calls = [], timers = new Map(); let now = 1_700_000_000_000, next = 1;
+function page({ files = [], whole = "", answers = {}, html = "", globals = {} } = {}) {
+  const document = new Document(), calls = [], silent = [], timers = new Map(); let now = whole && recorded.at || 1_700_000_000_000, next = 1;
   const at = (fn, ms, every, args) => { timers.set(next, { fn, at: now + Math.max(0, Number(ms) || 0), every, args }); return next++; };
   const store = () => { const d = new Map(); return { getItem: k => d.has(String(k)) ? d.get(String(k)) : null, setItem: (k, v) => d.set(String(k), String(v)), removeItem: k => d.delete(String(k)), clear: () => d.clear(), key: i => [...d.keys()][i] || null, get length() { return d.size; } }; };
   const fetch = async (url, o = {}) => {
     const method = (o.method || "GET").toUpperCase(), plain = String(url), body = typeof o.body === "string" && /^[[{"]/.test(o.body) ? JSON.parse(o.body) : o.body;
     calls.push({ method, url: plain, body });
     const key = [`${method} ${plain}`, `${method} ${plain.split("?")[0]}`, plain, plain.split("?")[0]].find(k => k in answers);
-    let got = key === undefined ? { status: 404, body: {} } : answers[key];
+    const real = key === undefined && whole && method === "GET" ? [`GET ${plain}`, plain, `GET ${plain.split("?")[0]}`, plain.split("?")[0]].find(k => k in recorded.answers) : undefined;
+    if (real !== undefined && recorded.answers[real] && recorded.answers[real].stream) return { ok: true, status: 200, headers: { get: () => "text/event-stream" }, body: { getReader: () => ({ read: () => new Promise(() => {}), cancel: async () => {} }) }, text: () => new Promise(() => {}), json: () => new Promise(() => {}) };
+    let got = real !== undefined ? structuredClone(recorded.answers[real]) : key === undefined ? { status: 404, body: {} } : answers[key];
     if (typeof got === "function") got = got(body, plain);
     got = await got;
+    if (key === undefined && real === undefined && !silent.some(x => x.url === plain)) silent.push({ method, url: plain });
     if (got instanceof Error) throw got;
     const full = got && typeof got === "object" && typeof got.status === "number" && "body" in got ? got : { status: 200, body: got }, text = typeof full.body === "string" ? full.body : JSON.stringify(full.body);
     return { ok: full.status >= 200 && full.status < 300, status: full.status, headers: { get: () => null }, json: async () => JSON.parse(text), text: async () => text, blob: async () => ({ size: text.length }), body: null };
@@ -243,6 +253,33 @@ function page({ files = [], answers = {}, html = "", globals = {} } = {}) {
   };
   const run = code => vm.runInContext(code, window);
   for (const f of files) vm.runInContext(fs.readFileSync(path.resolve(process.cwd(), f), "utf8"), window, { filename: f });
-  return { window, document, calls, answers, run, tick, settle, find: s => document.querySelector(s), all: s => document.querySelectorAll(s) };
+  const broken = [];                                            // the scripts of a whole page that stopped while loading, as a browser would leave them
+  if (whole) {
+    const text = fs.readFileSync(path.resolve(process.cwd(), whole), "utf8").replace(/<!--[\s\S]*?-->/g, ""), body = /<body([^>]*)>([\s\S]*)<\/body>/i.exec(text), scripts = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+    document.body.innerHTML = (body ? body[2] : text).replace(scripts, "");
+    for (const m of (/<html([^>]*)>/i.exec(text) || ["", ""])[1].matchAll(/([\w-]+)="([^"]*)"/g)) document.documentElement.setAttribute(m[1], m[2]);
+    for (const [, head, code] of text.matchAll(scripts)) {
+      const src = (/\bsrc\s*=\s*["']([^"']+)["']/.exec(head) || [])[1], kind = (/\btype\s*=\s*["']([^"']+)["']/.exec(head) || [])[1];
+      if (kind && !/javascript/.test(kind) || src && /^(?:\w+:)?\/\//.test(src)) continue;
+      const file = src ? found(path.dirname(whole), src.split(/[?#]/)[0].replace(/^\//, "")) : whole;
+      if (!file) { broken.push(`${src}: the file is not in the project`); continue; }
+      try { vm.runInContext(src ? fs.readFileSync(path.resolve(process.cwd(), file), "utf8") : code, window, { filename: file }); }
+      catch (e) { broken.push(`${file}: ${e && e.message}`); }
+    }
+    document.dispatchEvent(new Event("DOMContentLoaded", { bubbles: true })); window.dispatchEvent(new Event("load"));
+  }
+  opened.push({ broken, silent, document });
+  return { window, document, calls, answers, broken, run, tick, settle, find: s => document.querySelector(s), all: s => document.querySelectorAll(s) };
 }
-module.exports = { page };
+/* the file a page names: beside the page, or in one of the folders above it (a server may serve a folder under another name) */
+function found(dir, src) { for (let at = dir; ; at = path.dirname(at)) { const f = path.join(at, src); if (fs.existsSync(path.resolve(process.cwd(), f))) return f.split(path.sep).join("/"); if (at === "." || at === path.dirname(at)) return null; } }
+const opened = [];
+/* what a person would see if the page were on the screen now: for whoever has to understand why a test failed */
+function state() {
+  const last = opened[opened.length - 1]; if (!last) return "";
+  const seen = e => { for (let n = e; n instanceof Element; n = n.parentNode) if (n.hidden || n.style.display === "none" || n.localName === "template" || n.localName === "dialog" && !n.open) return false; return true; };
+  const label = e => `${e.localName}${e.id ? "#" + e.id : e.className ? "." + e.className.trim().split(/\s+/).join(".") : ""}${e.textContent.trim() ? ` "${e.textContent.trim().replace(/\s+/g, " ").slice(0, 40)}"` : ""}`;
+  return [last.broken.length ? "scripts that stopped while loading: " + last.broken.slice(0, 5).join("; ") : "", last.silent.length ? "requests that had no answer (404): " + last.silent.slice(0, 40).map(x => `${x.method} ${x.url}`).join(", ") : "",
+    "on the page now: " + last.document.querySelectorAll("button,select,input,h1,h2,h3").filter(seen).slice(0, 60).map(label).join(" | ")].filter(Boolean).join("\n").slice(0, 4500);
+}
+module.exports = { page, state };

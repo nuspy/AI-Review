@@ -367,7 +367,7 @@ def solve(store, gw: LlmGateway, cfg: dict, repo: Path, *, min_severity: str = "
 
     def still_good(fix_id: int) -> bool:
         """La proposta passa anche i controlli di oggi, o l'ha scritta la persona: resta com'e'."""
-        return fixes.reverify(store, gw, repo, fix_id, cfg, graph=map_of_today()) != "failed" or store.get_fix(fix_id)["overrides"] != "{}"
+        return fixes.reverify(store, gw, repo, fix_id, cfg, graph=map_of_today(), missing=True) != "failed" or store.get_fix(fix_id)["overrides"] != "{}"
 
     def one(job) -> None:
         nonlocal silent, done
