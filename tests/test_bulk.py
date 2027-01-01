@@ -99,7 +99,7 @@ def test_the_commands(project, capsys):
     code, d = run("find")
     assert code == 0 and d["found"] == 5 and d["ticked"] == 4 and len(d["unticked"]) == 1
     assert run("off", "F401")[1]["ticked"] == 2
-    code, r = run("apply")
+    code, r = run("apply", "--no-commit")
     assert code == 0 and r["applied"] == 2 and r["committed"] is False
     assert run("apply")[0] == 1
 

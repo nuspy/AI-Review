@@ -1,7 +1,7 @@
 /* aigit GUI: React (UMD) + htm, nessun passaggio di build: core.js (parti comuni), work.js (lavori, modifiche, struttura, test), questo file (il resto e la pagina).
    Percorsi: #/  #/review/N  #/finding/N  #/fix/N  #/fixes  #/patterns  #/orphans  #/tests  #/run/N  #/new  #/libs  #/tickets  #/settings  #/spec */
 (function () {
-  const { html, TOKEN, SEV_IT, SEV_N, STATUS_IT, VERD_IT, api, useRoute, useLoad, Sev, plural, SubNav, RunningElsewhere, RunPage, FixView, FixesPage, BulkPage, RereadCard, StructurePage, TestsPage, NewReviewPage, PatternBody, OrphanBody } = window.Aigit;
+  const { html, TOKEN, SEV_IT, SEV_N, STATUS_IT, VERD_IT, api, useRoute, useLoad, Sev, plural, SubNav, RunningElsewhere, RunPage, FixView, FixesPage, BulkPage, CommitsPage, RereadCard, StructurePage, TestsPage, NewReviewPage, PatternBody, OrphanBody } = window.Aigit;
   const { useState, useEffect, useMemo, useRef, useCallback } = React;
 
   // ---------------------------------------------------------------- finding
@@ -224,7 +224,7 @@
     ["Copertura e test", ["analyzers.coverage.min_total", "analyzers.coverage.min_changed", "testgen.max_units"]],
     ["Codice collegato mostrato al modello", ["llm.context.enabled", "llm.context.mode", "llm.context.depth", "llm.context.max_depth", "llm.context.min_score", "llm.context.reach"]],
     ["Librerie", ["deps.enabled", "deps.mode", "deps.ttl_days", "deps.block_from", "deps.block_if_kev"]],
-    ["Modifiche proposte", ["fixes.min_severity", "fixes.commit", "fixes.commit_footer", "fixes.redo", "fixes.join_max_lines", "fixes.join_max_problems", "fixes.max_files", "fixes.verify", "fixes.run_tests", "fixes.related_tests", "fixes.impact", "fixes.proof", "fixes.repairs"]],
+    ["Modifiche proposte", ["fixes.min_severity", "fixes.read_first", "fixes.commit", "fixes.commit_branch", "fixes.commit_files", "fixes.commit_footer", "fixes.redo", "fixes.join_max_lines", "fixes.join_max_problems", "fixes.max_files", "fixes.verify", "fixes.run_tests", "fixes.related_tests", "fixes.impact", "fixes.proof", "fixes.repairs"]],
     ["Correzioni in blocco", ["bulk.formal", "bulk.proved", "bulk.ruff_rules", "bulk.skip_rules", "bulk.tests", "bulk.tests_per_file"]],
     ["reviews.md", ["spec.enabled", "spec.max_steps"]],
   ];
@@ -675,7 +675,7 @@
   }
 
   // ---------------------------------------------------------------- app
-  const WORK = ["review", "finding", "fix", "fixes", "bulk", "patterns", "orphans", "tests"];
+  const WORK = ["review", "finding", "fix", "fixes", "bulk", "commits", "patterns", "orphans", "tests"];
   function Language({ toast }) {
     const { now, all } = window.AIGIT_LANG;
     const pick = (code) => api("POST", "/lang", { language: code }).then(() => location.reload()).catch((e) => toast(e.message, true));
@@ -707,6 +707,7 @@
         ${page === "fix" && route.id && html`<div><p><a href="#/fixes">← Tutte le modifiche proposte</a></p><${FixView} key=${route.id} fixId=${route.id} toast=${toast} /></div>`}
         ${page === "fixes" && html`<${FixesPage} toast=${toast} />`}
         ${page === "bulk" && html`<${BulkPage} toast=${toast} />`}
+        ${page === "commits" && html`<${CommitsPage} toast=${toast} />`}
         ${(page === "patterns" || page === "orphans") && html`<${StructurePage} key=${page} topic=${page} toast=${toast} />`}
         ${page === "run" && route.id && html`<${RunPage} id=${route.id} toast=${toast} />`}
         ${page === "spec" && html`<${SpecPage} toast=${toast} />`}

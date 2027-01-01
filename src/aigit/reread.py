@@ -18,7 +18,7 @@ from .models import STATUS_ACCEPTED, STATUS_FALSE_POSITIVE, STATUS_FIXED, STATUS
 from .places import GONE, Finder
 
 
-def _unread(f: dict) -> bool:
+def unread(f: dict) -> bool:
     judge = f["extra"].get("judge") or {}
     return judge.get("checked") != "one" or not judge.get("work")
 
@@ -30,7 +30,7 @@ def waiting(store, *, min_severity: str = "info", again: bool = False, fingerpri
         if not p["source"].startswith("llm:"):
             continue
         f = store.finding_by_fp(p["fingerprint"])
-        if f is None or f["status"] != STATUS_OPEN or f["severity"] < floor or not (again or fingerprints) and not _unread(f):
+        if f is None or f["status"] != STATUS_OPEN or f["severity"] < floor or not (again or fingerprints) and not unread(f):
             continue
         if fingerprints and not any(p["fingerprint"].startswith(x) for x in fingerprints):
             continue

@@ -50,6 +50,8 @@ CREATE TABLE IF NOT EXISTS fix(
 );
 CREATE INDEX IF NOT EXISTS ix_fix_fp ON fix(fingerprint);
 -- Il testo dei file com'era quando un problema e' stato visto o una correzione calcolata, indicizzato per contenuto.
+-- I commit fatti da aigit. undone: il commit che lo annulla.
+CREATE TABLE IF NOT EXISTS made_commit(sha TEXT PRIMARY KEY, created REAL, branch TEXT, subject TEXT, files TEXT, problems TEXT, fixes TEXT, undone TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS source(sha TEXT PRIMARY KEY, text BLOB);
 -- Ogni problema una volta sola, con il posto in cui sta: righe di QUELLA versione del file (places.py calcola dove sono oggi).
 CREATE TABLE IF NOT EXISTS problem(
@@ -226,6 +228,20 @@ class Store:
         self.db.execute(f"UPDATE fix SET {', '.join(k + '=?' for k in cols)} WHERE id=?",
                         (*[json.dumps(v) if k in _JSON else v for k, v in cols.items()], fix_id))
         self.db.commit()
+
+    # --- commit fatti da aigit --------------------------------------------------
+    def add_commit(self, sha: str, branch: str, subject: str, files: list[str], problems: list[str], fixes: list[int]) -> None:
+        self.db.execute("INSERT OR REPLACE INTO made_commit(sha,created,branch,subject,files,problems,fixes) VALUES(?,?,?,?,?,?,?)",
+                        (sha, time.time(), branch, subject, *(json.dumps(x) for x in (files, problems, fixes))))
+
+    def commits(self) -> list[sqlite3.Row]:
+        return self.db.execute("SELECT * FROM made_commit ORDER BY created DESC").fetchall()
+
+    def commit_problems(self, sha: str, problems: list[str]) -> None:
+        self.db.execute("UPDATE made_commit SET problems=? WHERE sha LIKE ?", (json.dumps(problems), sha + "%"))
+
+    def undone(self, sha: str, by: str) -> None:
+        self.db.execute("UPDATE made_commit SET undone=? WHERE sha=?", (by, sha))
 
     # --- versioni dei file e indice dei problemi ------------------------------
     def keep_source(self, text: str) -> str:

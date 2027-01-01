@@ -200,7 +200,7 @@ def test_implementation_is_a_normal_fix_and_touches_nothing_until_applied(env):
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True)
     with pytest.raises(ValueError, match="unverified"):
         fixes.apply_fix(store, repo, p.fix_id, cfg)                                  # non provata: serve --force, come per ogni correzione
-    written = fixes.apply_fix(store, repo, p.fix_id, cfg, force=True)
+    written = fixes.apply_fix(store, repo, p.fix_id, cfg, force=True, commit=False)
     assert sorted(written) == ["app.py", "tests/test_login.py"] and "token_ttl = 7200" in (repo / "app.py").read_text(encoding="utf-8")
     assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True) == head                       # nessun commit
 
@@ -232,7 +232,7 @@ def test_implementation_can_be_applied_on_a_new_branch_named_after_the_ticket(en
     with pytest.raises(ValueError, match="non e' un nome di ramo valido"):
         fixes.apply_fix(store, repo, p.fix_id, cfg, force=True, branch="no spazi~")
     assert subprocess.check_output(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=repo, text=True).strip() == before and "token_ttl = 3600" in (repo / "app.py").read_text(encoding="utf-8")
-    fixes.apply_fix(store, repo, p.fix_id, cfg, force=True, branch=name)
+    fixes.apply_fix(store, repo, p.fix_id, cfg, force=True, branch=name, commit=False)
     assert subprocess.check_output(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=repo, text=True).strip() == name
     assert "token_ttl = 7200" in (repo / "app.py").read_text(encoding="utf-8")
     assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True) == head                       # nessun commit, ne' sul ramo nuovo

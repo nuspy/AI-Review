@@ -7,7 +7,7 @@
   const ID = (x) => x.fingerprint.slice(0, 8);
 
   // ---------------------------------------------------------------- sezioni del lavoro
-  const SECTIONS = [["review", "#/", "Problemi"], ["fixes", "#/fixes", "Modifiche proposte"], ["bulk", "#/bulk", "Correzioni in blocco"], ["patterns", "#/patterns", "Pattern"], ["orphans", "#/orphans", "Funzioni scollegate"], ["tests", "#/tests", "Test e copertura"]];
+  const SECTIONS = [["review", "#/", "Problemi"], ["fixes", "#/fixes", "Modifiche proposte"], ["bulk", "#/bulk", "Correzioni in blocco"], ["commits", "#/commits", "Commit"], ["patterns", "#/patterns", "Pattern"], ["orphans", "#/orphans", "Funzioni scollegate"], ["tests", "#/tests", "Test e copertura"]];
   function SubNav({ page }) {
     const box = useRef(null);
     useEffect(() => { const on = box.current && box.current.querySelector("[aria-current]"); if (on && on.scrollIntoView) on.scrollIntoView({ block: "nearest", inline: "center" }); }, [page]);
@@ -184,7 +184,7 @@
       ${open && fix.status !== "stale" && html`<div className="fix-actions">
         ${confirm === "all"
           ? html`<span className="row grow"><span>${risky ? "La verifica non è riuscita: applico lo stesso? " : ""}Scrivo ${pending.length} file nel progetto.</span>
-              <label className="check"><input type="checkbox" checked=${commit ?? fix.commit} onChange=${(e) => setCommit(e.target.checked)} /> e fai il commit</label>
+              <label className="check"><input type="checkbox" checked=${commit ?? fix.commit} onChange=${(e) => setCommit(e.target.checked)} /> e fai il commit, su un ramo di aigit</label>
               ${(commit ?? fix.commit) && html`<input type="text" className="grow" aria-label="Titolo del commit" placeholder="titolo del commit" value=${title ?? fix.commit_line} onChange=${(e) => setTitle(e.target.value)} />`}
               <label className="check"><input type="checkbox" checked=${onBranch} onChange=${(e) => setOnBranch(e.target.checked)} /> su un ramo nuovo</label>
               ${onBranch && html`<input type="text" aria-label="Nome del ramo" style=${{ width: 220 }} value=${branchName} placeholder=${isTicket ? "automatico: CHIAVE-titolo" : "nome del ramo"} onChange=${(e) => setBranchName(e.target.value)} />`}
@@ -199,7 +199,7 @@
       </div>`}
       <details className="cmds"><summary>Gli stessi comandi da terminale</summary>
         <div><code>aigit fix show ${fix.id}</code> rivederla</div>
-        <div><code>aigit fix apply ${fix.id}${isTicket ? " --branch" : ""}</code> scriverla nel progetto (nessun commit)</div>
+        <div><code>aigit fix apply ${fix.id}${isTicket ? " --branch" : ""}</code> scriverla nel progetto, con un commit sul ramo di aigit (<code>--no-commit</code>: senza)</div>
         <div><code>aigit fix revise ${fix.id} --say "…"</code> farla rifare</div>
         <div><code>aigit fix discard ${fix.id} --why "…"</code> rifiutarla</div>
       </details>
@@ -284,12 +284,36 @@
       ${d && !items.length && html`<p className="muted">${d.made ? "Niente da applicare." : "Non le hai ancora cercate."}</p>`}
       ${items.length > 0 && html`<div className="fix-actions bulk-bar" role="status">${sure
         ? html`<span className="row grow"><span>${risky.length ? `${risky.length} non hanno passato le prove. Applico lo stesso? ` : ""}Scrivo ${on.length} correzioni in ${new Set(on.flatMap((x) => x.files)).size} file.</span>
-            <label className="check"><input type="checkbox" checked=${commit ?? d.commit} onChange=${(e) => setCommit(e.target.checked)} /> un commit per ogni regola e per ogni modifica del modello</label>
+            <label className="check"><input type="checkbox" checked=${commit ?? d.commit} onChange=${(e) => setCommit(e.target.checked)} /> un commit per ogni regola e per ogni modifica del modello, su un ramo di aigit</label>
             <button className="primary" disabled=${busy} onClick=${() => act(() => api("POST", "/bulk/apply", { force: risky.length > 0, commit: commit ?? d.commit }), (x) => `${x.done.applied} correzioni scritte in ${x.done.files.length} file` + (x.done.commits.length ? `, ${x.done.commits.length} commit` : ""))}>${busy ? spin : ""} Sì, applicale</button><button onClick=${() => setSure(false)}>No</button></span>`
         : html`<button className="primary" disabled=${busy || !on.length} onClick=${() => setSure(true)}>✔ Applica le ${on.length} con la spunta</button><span className="muted">su ${items.length}</span>`}</div>`}
       ${off.length > 0 && html`<p className="banner">${plural(off.length, "correzione è rimasta", "correzioni sono rimaste")} senza spunta: il motivo è accanto a ognuna.</p>`}
       ${proved.length > 0 && html`<${BulkGroup} title="Modifiche del modello verificate" what="ognuna ha passato tutte le prove" items=${proved} onPick=${pick} busy=${busy} />`}
       ${Object.keys(groups).sort((a, b) => groups[b].length - groups[a].length).map((k) => html`<${BulkGroup} key=${k} title=${k} what=${groups[k][0].message} items=${groups[k]} onPick=${pick} busy=${busy} />`)}</div>`;
+  }
+
+  // ---------------------------------------------------------------- i commit di aigit
+  const COMMIT_IT = { here: ["", ""], elsewhere: ["in un altro ramo", "warn"], undone: ["annullato", ""], gone: ["non c'è più", ""] };
+  function CommitsPage({ toast }) {
+    const [s, reload] = useLoad(() => api("GET", "/commits"), []);
+    const [sure, setSure] = useState("");
+    const [busy, setBusy] = useState(false);
+    const d = s.data;
+    const undo = (x) => { setBusy(true); api("POST", `/commits/${x.commit}/undo`).then((r) => { toast(`Annullato con il commit ${r.commit}`); reload(); }).catch((e) => toast(e.message, true)).finally(() => { setBusy(false); setSure(""); }); };
+    return html`<div><h1>Commit di aigit</h1>
+      <p className="muted">Ogni correzione applicata è un commit a parte, su un ramo di aigit. Annullarne uno fa un altro commit che riporta il codice com'era; i problemi che risolveva tornano aperti.</p>
+      ${s.error && html`<p className="banner">${s.error}</p>`}
+      ${!d && !s.error && html`<p className="muted">${spin}</p>`}
+      ${d && html`<p>Sei sul ramo <code>${d.branch}</code></p>`}
+      ${d && !d.items.length && html`<p className="muted">Ancora nessuno.</p>`}
+      <ul className="findings">${d && d.items.map((x) => html`<li key=${x.commit} className=${"finding" + (x.state === "here" ? "" : " grey")}>
+        <div className="row"><code>${x.commit}</code><span className="chip">${x.branch}</span>${x.state !== "here" && html`<span className=${"chip " + COMMIT_IT[x.state][1]}>${COMMIT_IT[x.state][0]}</span>`}<span className="muted grow">${new Date(x.at * 1000).toLocaleString()}</span>
+          ${x.state === "here" && (sure === x.commit
+            ? html`<button className="danger" disabled=${busy} onClick=${() => undo(x)}>Sì, annulla</button><button onClick=${() => setSure("")}>No</button>`
+            : html`<button aria-label=${`Annulla il commit ${x.commit}`} onClick=${() => setSure(x.commit)}>↶ Annulla</button>`)}</div>
+        <p className="msg">${x.title}</p>
+        <details><summary>${plural(x.files.length, "file", "file")}</summary><ul className="plain">${x.files.map((f) => html`<li key=${f} className="where">${f}</li>`)}</ul></details>
+        ${x.fixes.map((n) => html`<a key=${n} href=${"#/fix/" + n}>Guarda la modifica #${n}</a> `)}</li>`)}</ul></div>`;
   }
 
   // ---------------------------------------------------------------- pattern e funzioni scollegate
@@ -468,5 +492,5 @@
 
   function RunPage({ id, toast }) { return html`<div><h1>Lavoro #${id}</h1><${RunCard} key=${id} run=${id} toast=${toast} /></div>`; }
 
-  Object.assign(window.Aigit, { plural, SubNav, RunningElsewhere, RunPage, FixView, FixesPage, BulkPage, RereadCard, StructurePage, TestsPage, NewReviewPage, PatternBody, OrphanBody, FST });
+  Object.assign(window.Aigit, { plural, SubNav, RunningElsewhere, RunPage, FixView, FixesPage, BulkPage, CommitsPage, RereadCard, StructurePage, TestsPage, NewReviewPage, PatternBody, OrphanBody, FST });
 })();

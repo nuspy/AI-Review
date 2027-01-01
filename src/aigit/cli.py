@@ -487,6 +487,36 @@ def _bulk_summary(d: dict) -> dict:
             "tried": {k: v for k, v in d["tried"].items() if k != "tests"}}
 
 
+COMMIT_STATE = {"elsewhere": "in un altro ramo", "undone": "annullato", "gone": "non c'e' piu'"}
+
+
+def cmd_commits(args) -> int:
+    """`aigit commits`: quelli fatti da aigit, e come annullarne uno."""
+    from . import changes, commits
+    repo = _repo(args)
+    store = Store(repo)
+    try:
+        if args.what == "undo":
+            with changes.one_at_a_time(repo):
+                r = commits.undo(repo, cfgmod.load(repo), store, args.commit)
+            print(json.dumps({"ok": True, **r}) if args.json else f"annullato con il commit {r['commit']}; problemi di nuovo aperti: {r['problems_open_again']}")
+            return 0
+        rows = commits.listing(repo, store)
+        if args.json:
+            print(json.dumps(rows, indent=2, ensure_ascii=False))
+        else:
+            for r in rows:
+                print(f"{r['commit']}  {time.strftime('%d/%m/%Y %H:%M', time.localtime(r['at']))}  {r['branch']}  {r['title']}" + (f"  [{lang.tr(COMMIT_STATE[r['state']])}]" if r["state"] != "here" else ""))
+            if not rows:
+                print("aigit non ha ancora fatto commit")
+        return 0
+    except ValueError as e:
+        print(json.dumps({"ok": False, "error": str(e)}) if args.json else str(e), file=sys.stdout if args.json else sys.stderr)
+        return 1
+    finally:
+        store.close()
+
+
 def cmd_bulk(args) -> int:
     """`aigit bulk`: le correzioni sicure, provate insieme, da applicare in un colpo."""
     from . import bulk
@@ -517,7 +547,7 @@ def cmd_bulk(args) -> int:
             r = bulk.apply(repo, cfg, store, rules=args.rule, force=args.force, commit=args.commit)
             redo = _redo(repo, cfg, store)
             print(json.dumps({"ok": True, **r, "committed": bool(r["commits"]), "redo": redo}, indent=2) if args.json else
-                  f"{r['applied']} correzioni scritte in {len(r['files'])} file, " + (f"{len(r['commits'])} commit: guarda `git log`" if r["commits"] else "nessun commit: guarda `git diff`") + (f"\n{r['look_again']} altre negli stessi file: rilancia `aigit bulk find`" if r["look_again"] else ""))
+                  f"{r['applied']} correzioni scritte in {len(r['files'])} file, " + (f"{len(r['commits'])} commit sul ramo {r['branch']}: `aigit commits list` li mostra, `aigit commits undo` ne annulla uno" if r["commits"] else "nessun commit: guarda `git diff`") + (f"\n{r['look_again']} altre negli stessi file: rilancia `aigit bulk find`" if r["look_again"] else ""))
             return 0
         else:
             d = bulk.load(repo)
@@ -684,7 +714,7 @@ def cmd_fix(args) -> int:
             finally:
                 close()
             print(json.dumps(out, indent=2) if js else f"{len(out['proposed'])} proposte nuove, {len(out['redone'])} rifatte, {len(out['nothing_left'])} gia' a posto, {len(out['failed'])} non riuscite"
-                  + "".join(f", {n} {say}" for n, say in ((out["left"]["wide"], "lavori larghi lasciati a te (--wide li prende)"), (out["left"]["uncertain"], "incerte lasciate a te"), (out["left"]["outside"], "che si basano su un fatto fuori dal progetto: controllale tu")) if n))
+                  + "".join(f", {n} {say}" for n, say in ((out["left"]["wide"], "lavori larghi lasciati a te (--wide li prende)"), (out["left"]["unread"], "mai ricontrollate: prima `aigit reread`"), (out["left"]["uncertain"], "incerte lasciate a te"), (out["left"]["outside"], "che si basano su un fatto fuori dal progetto: controllale tu")) if n))
             return 0
         if args.fix_cmd == "revise":
             try:
@@ -721,7 +751,7 @@ def cmd_fix(args) -> int:
             print(f"applicata nei file: {', '.join(files)}\n"
                   + (f"sul ramo nuovo «{bname}» (creato ora; il ramo di prima non e' stato toccato)\n" if bname else "")
                   + ("le proposte che questa ha superato si stanno rifacendo: `aigit fix list`\n" if _redo(repo, cfg, store) else "")
-                  + ("committata: " + gitutil.git(repo, "log", "-1", "--format=%h %s").strip() if commits.wanted(cfg, args.commit) else "(nessun commit fatto: guarda `git diff`, poi rilancia `aigit review` per confermare)"))
+                  + ("committata: " + gitutil.git(repo, "log", "-1", "--format=%h %s").strip() + f" (ramo {gitutil.current_branch(repo)}; si annulla con `aigit commits undo`)" if commits.wanted(cfg, args.commit) else "(nessun commit fatto: guarda `git diff`, poi rilancia `aigit review` per confermare)"))
             return 0
         if args.fix_cmd == "discard":
             try:
@@ -1059,7 +1089,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--say", help="come la vuoi (un'indicazione per il modello)")
     a = fs.add_parser("show", help="dettagli e diff di una correzione")
     a.add_argument("id", type=int)
-    a = fs.add_parser("apply", help="scrive la correzione nel progetto (approvazione); committa solo con --commit")
+    a = fs.add_parser("apply", help="scrive la correzione nel progetto (approvazione); e la committa sul ramo di aigit")
     a.add_argument("id", type=int)
     a.add_argument("--commit", action=argparse.BooleanOptionalAction, help="fa anche un commit con solo i file della correzione (di partenza: `fixes.commit`)")
     a.add_argument("-m", "--message", help="il titolo del commit; senza, quello scritto dal modello")
@@ -1129,6 +1159,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--live", metavar="FILE", help="scrive qui i giudizi appena arrivano, una riga JSON per volta")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_reread)
+    s = sub.add_parser("commits", help="i commit fatti da aigit: quali sono, e come annullarne uno")
+    ws = s.add_subparsers(dest="what", required=True)
+    a = ws.add_parser("list", help="dal piu' recente, con il ramo e lo stato")
+    a.add_argument("--json", action="store_true")
+    a = ws.add_parser("undo", help="annulla un commit con un altro commit; i problemi che risolveva tornano aperti")
+    a.add_argument("commit")
+    a.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_commits)
     s = sub.add_parser("bulk", help="correzioni in blocco: quelle sicure, provate tutte insieme, con una spunta per ognuna")
     ws = s.add_subparsers(dest="what", required=True)
     a = ws.add_parser("find", help="le cerca e le prova in una copia del progetto; a quelle che rompono un test toglie la spunta")
@@ -1139,7 +1177,7 @@ def build_parser() -> argparse.ArgumentParser:
     for name, text in (("on", "mette la spunta"), ("off", "toglie la spunta")):
         a = ws.add_parser(name, help=text)
         a.add_argument("id", nargs="+", help="numero, regola (es. F401) o file")
-    a = ws.add_parser("apply", help="scrive nel progetto tutte quelle con la spunta; committa solo con --commit")
+    a = ws.add_parser("apply", help="scrive nel progetto tutte quelle con la spunta e le committa sul ramo di aigit")
     a.add_argument("--commit", action=argparse.BooleanOptionalAction, help="un commit per ogni regola e uno per ogni modifica del modello (di partenza: `fixes.commit`)")
     a.add_argument("--rule", action="append", help="solo quelle di questa regola (ripetibile)")
     a.add_argument("--force", action="store_true", help="anche quelle che non hanno passato le prove")

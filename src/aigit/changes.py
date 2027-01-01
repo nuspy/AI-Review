@@ -212,12 +212,14 @@ def pending(store, cfg: dict, *, min_severity: str = "low", fingerprints: list[s
     return out
 
 
-def split(rows: list[dict], wide: bool = False) -> tuple[list[dict], dict[str, int]]:
-    """Quelli che il modello corregge da solo, e quanti ne restano alla persona: gli incerti, quelli che si basano su un fatto fuori dal progetto, e i lavori larghi se non li vuole."""
-    keep, left = [], {"uncertain": 0, "outside": 0, "wide": 0}
+def split(rows: list[dict], wide: bool = False, judged: bool = False) -> tuple[list[dict], dict[str, int]]:
+    """Quelli che il modello corregge da solo, e quanti ne restano alla persona: gli incerti, quelli che si basano su un fatto fuori dal progetto, e i lavori larghi se non li vuole;
+    con `judged` anche quelli del modello che nessuno ha ricontrollato."""
+    from .reread import unread
+    keep, left = [], {"unread": 0, "uncertain": 0, "outside": 0, "wide": 0}
     for f in rows:
         judge = f["extra"].get("judge") or {}
-        why = "uncertain" if judge.get("verdict") == "uncertain" else "outside" if judge.get("outside") else "wide" if judge.get("work") == "wide" and not wide else ""
+        why = "unread" if judged and f["source"].startswith("llm:") and unread(f) else "uncertain" if judge.get("verdict") == "uncertain" else "outside" if judge.get("outside") else "wide" if judge.get("work") == "wide" and not wide else ""
         if why:
             left[why] += 1
         else:
@@ -324,7 +326,14 @@ def solve(store, gw: LlmGateway, cfg: dict, repo: Path, *, min_severity: str = "
     sync(store, repo)
     stale = [r["id"] for r in store.fixes() if r["status"] == "stale"] if redo else []
     rows = pending(store, cfg, min_severity=min_severity, fingerprints=fingerprints, again=again) if new else []
-    rows, left = (rows, {"uncertain": 0, "outside": 0, "wide": 0}) if fingerprints else split(rows, wide)
+    checks = bool(cfg["llm"].get("focus", True)) and gw.available("judge")[0]
+    if checks and not fingerprints and cfg["fixes"].get("read_first", True):
+        from . import reread
+        blind = [f for f in split(rows, wide)[0] if f["source"].startswith("llm:") and reread.unread(f)]
+        if blind:                                              # correggere un falso allarme costa piu' che riconoscerlo
+            reread.reread(store, gw, cfg, repo, blind, on_event=on_event)
+            rows = pending(store, cfg, min_severity=min_severity, again=again)
+    rows, left = (rows, split([])[1]) if fingerprints else split(rows, wide, judged=checks)
     out["left"] = left
     todo = group(store, repo, rows, cfg)
     graph, head, lock = None, None, threading.Lock()

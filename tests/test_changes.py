@@ -127,13 +127,13 @@ def test_a_change_by_hand_on_the_same_code_makes_the_proposal_stale_and_it_is_re
     v = next(v for v in changes.listing(store, w) if v["id"] == two["id"])
     assert v["status"] == "stale" and "cambiato" in v["reason"]
     with pytest.raises(ValueError, match="non si puo' applicare"):
-        fixes.apply_fix(store, w, two["id"], cfg, force=True)
+        fixes.apply_fix(store, w, two["id"], cfg, force=True, commit=False)
     (w / "m.py").write_text(text)
     assert next(v for v in changes.listing(store, w) if v["id"] == two["id"])["status"] == "proposed"      # la modifica a mano è stata tolta: vale di nuovo
     (w / "m.py").write_text(text.replace("    u3 = 3\n    return a", "    u3 = 3\n    print(a)\n    return a"))
     out = changes.solve(store, gw, cfg, w)
     assert len(out["redone"]) == 1 and "print(a)" in model.prompts[-1] and "earlier version" in model.prompts[-1]
-    fixes.apply_fix(store, w, out["redone"][0], cfg, gw=gw)
+    fixes.apply_fix(store, w, out["redone"][0], cfg, gw=gw, commit=False)
     assert "u3" not in (w / "m.py").read_text() and "print(a)" in (w / "m.py").read_text()
     assert store.get_fix(two["id"])["status"] == "replaced"
 
@@ -251,7 +251,7 @@ def test_uncertain_and_wide_ones_are_left_to_the_person_and_several_are_written_
     store.judged(rows[0]["fingerprint"], {"verdict": "uncertain", "confidence": .5, "reason": "non si vede", "work": "spot"})
     store.judged(rows[1]["fingerprint"], {"verdict": "confirm", "severity": "low", "confidence": .9, "reason": "vera", "work": "wide"})
     out = changes.solve(store, gw, cfg, w)
-    assert out["left"] == {"uncertain": 1, "outside": 0, "wide": 1} and len({*out["proposed"]}) == len(out["proposed"]) and not out["failed"]
+    assert out["left"] == {"unread": 0, "uncertain": 1, "outside": 0, "wide": 1} and len({*out["proposed"]}) == len(out["proposed"]) and not out["failed"]
     assert {r["fingerprint"] for r in changes.pending(store, cfg)} == {r["fingerprint"] for r in rows[:2]}
     assert changes.solve(store, gw, cfg, w, wide=True)["left"]["wide"] == 0
 
@@ -281,3 +281,29 @@ def test_many_can_open_a_new_registry_at_once(tmp_path):
         with ThreadPoolExecutor(8) as ex:
             for s in ex.map(lambda _, r=repo: Store(r), range(8)):
                 s.close()
+
+
+def test_what_nobody_read_again_is_read_before_it_is_corrected(work):
+    w, cfg, store, model, gw = work
+    _review(w, cfg, store, model)
+    for row in changes.pending(store, cfg):                                  # come se le avesse dette il modello
+        store.db.execute("UPDATE finding SET source='llm:errors' WHERE fingerprint=?", (row["fingerprint"],))
+        store.db.execute("UPDATE problem SET source='llm:errors' WHERE fingerprint=?", (row["fingerprint"],))
+    rows = changes.pending(store, cfg)
+    cfg["fixes"]["read_first"] = False
+    out = changes.solve(store, gw, cfg, w)
+    assert out["left"]["unread"] == len(rows) and not out["proposed"] and not model.prompts
+    from aigit import reread
+    seen, real = [], reread.reread
+
+    def read(store_, gw_, cfg_, repo_, found, **kw):
+        seen.extend(f["fingerprint"] for f in found)
+        for i, f in enumerate(found):
+            store_.judged(f["fingerprint"], {"verdict": "confirm" if i else "uncertain", "severity": "low", "confidence": .9, "reason": "r", "work": "spot", "checked": "one"})
+    reread.reread = read
+    try:
+        cfg["fixes"]["read_first"] = True
+        out = changes.solve(store, gw, cfg, w)
+    finally:
+        reread.reread = real
+    assert sorted(seen) == sorted(f["fingerprint"] for f in rows) and out["left"]["uncertain"] == 1 and out["left"]["unread"] == 0 and out["proposed"]

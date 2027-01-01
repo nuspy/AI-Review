@@ -11,6 +11,7 @@ from fastapi import Body, Depends, FastAPI
 
 from .. import bulk, changes, commits, coverage_gaps, fixes, runs, structure
 from .. import config as cfgmod
+from .. import gitutil
 from ..llm import LlmGateway
 from ..llm.gateway import LlmUnavailable
 from ..llm.lenses import load_lenses
@@ -227,6 +228,20 @@ def register(app: FastAPI, repo: Path, ctx, fail, build_scope, check) -> None:
     def block(d: dict) -> dict:
         return {"commit": commits.wanted(cfgmod.load(repo), None), "made": d["made"], "scope": d["scope"], "tried": {**d["tried"], "tests": len(d["tried"].get("tests", []))},
                 "items": [{k: x[k] for k in ("id", "kind", "tool", "rule", "file", "line", "message", "before", "after", "fix", "files", "on", "why", "passed")} for x in d["items"]]}
+
+    # ------------------------------------------------------------------ i commit di aigit
+    @app.get("/api/commits")
+    def commits_list(c=Depends(ctx)):
+        rows = commits.listing(repo, c[1])
+        return {"items": rows, "branch": gitutil.current_branch(repo)}
+
+    @app.post("/api/commits/{sha}/undo")
+    def commits_undo(sha: str, c=Depends(ctx)):
+        try:
+            with changes.one_at_a_time(repo):
+                return commits.undo(repo, c[0], c[1], sha)
+        except ValueError as e:
+            fail(409, str(e))
 
     @app.get("/api/bulk")
     def bulk_list():

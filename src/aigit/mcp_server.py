@@ -182,9 +182,24 @@ def reject_fix(repo: str, fix_id: int, why: str = "") -> dict:
     return _cli(_repo(repo), "fix", "discard", str(int(fix_id)), *(["--why", why] if why else []), "--json")
 
 
-def apply_fix(repo: str, fix_id: int, even_if_unproven: bool = False, commit: bool = False, message: str = "") -> dict:
-    """Write a proposed change into the project's files; with `commit` also one commit with only those files (`message`: its title, else the one the model wrote). Only after the person saw the diff and said yes; `even_if_unproven` when they want it although the checks failed. The proposals it overtakes are written again in the background (`redo`)."""
-    return _cli(_repo(repo), "fix", "apply", str(int(fix_id)), *(["--force"] if even_if_unproven else []), *(["--commit"] if commit else []), *(["-m", message] if message else []), "--json", timeout=3600)
+def _commit_flag(commit: bool | None) -> list[str]:
+    return [] if commit is None else ["--commit" if commit else "--no-commit"]
+
+
+def commits(repo: str, limit: int = 30) -> dict:
+    """The commits aigit made, the newest first: branch, title, files, problems solved, and `state`: here (in the branch the project is on), elsewhere (another branch), undone, gone (history was rewritten)."""
+    rows = _cli(_repo(repo), "commits", "list", "--json")
+    return {"total": len(rows), "commits": rows[:max(1, int(limit))]}
+
+
+def undo_commit(repo: str, commit: str) -> dict:
+    """Undo one commit of aigit with another commit, on the branch the project is on; the problems it had solved are open again. Only when the person asks."""
+    return _cli(_repo(repo), "commits", "undo", commit, "--json")
+
+
+def apply_fix(repo: str, fix_id: int, even_if_unproven: bool = False, commit: bool | None = None, message: str = "") -> dict:
+    """Write a proposed change into the project's files and make one commit of it, with only those files, on a branch of aigit's own (`commit=false`: no commit) (`message`: its title, else the one the model wrote). Only after the person saw the diff and said yes; `even_if_unproven` when they want it although the checks failed. The proposals it overtakes are written again in the background (`redo`)."""
+    return _cli(_repo(repo), "fix", "apply", str(int(fix_id)), *(["--force"] if even_if_unproven else []), *_commit_flag(commit), *(["-m", message] if message else []), "--json", timeout=3600)
 
 
 def reread_start(repo: str, min_severity: str = "info", fingerprints: list[str] | None = None, again: bool = False) -> dict:
@@ -219,9 +234,9 @@ def bulk_tick(repo: str, which: list[str], on: bool) -> dict:
     return _cli(_repo(repo), "bulk", "on" if on else "off", *which, "--json")
 
 
-def bulk_apply(repo: str, rules: list[str] | None = None, even_if_unproven: bool = False, commit: bool = False) -> dict:
-    """Write in the project every ticked correction (or only those of `rules`), all in one go. Only when the person said yes. With `commit`, one commit for each rule and one for each change of the model."""
-    return _cli(_repo(repo), "bulk", "apply", *[x for r in rules or [] for x in ("--rule", r)], *(["--force"] if even_if_unproven else []), *(["--commit"] if commit else []), "--json")
+def bulk_apply(repo: str, rules: list[str] | None = None, even_if_unproven: bool = False, commit: bool | None = None) -> dict:
+    """Write in the project every ticked correction (or only those of `rules`), all in one go. Only when the person said yes. One commit for each rule and one for each change of the model, on a branch of aigit's own (`commit=false`: none)."""
+    return _cli(_repo(repo), "bulk", "apply", *[x for r in rules or [] for x in ("--rule", r)], *(["--force"] if even_if_unproven else []), *_commit_flag(commit), "--json")
 
 
 def coverage(repo: str, file: str = "", top: int = 20) -> dict:
@@ -271,7 +286,7 @@ def language(choose: str = "") -> dict:
 
 
 TOOLS = (review_start, search_start, fixes_start, tests_start, coverage_start, progress, stop, findings, gate, mark_finding, patterns, orphans, propose_fix, fixes, show_fix, revise_fix,
-         reject_fix, apply_fix, reread_start, reach, bulk_start, bulk, bulk_tick, bulk_apply, coverage, tests, accept_test, discard_test, dependencies, lenses, language)
+         reject_fix, apply_fix, commits, undo_commit, reread_start, reach, bulk_start, bulk, bulk_tick, bulk_apply, coverage, tests, accept_test, discard_test, dependencies, lenses, language)
 
 
 def build():

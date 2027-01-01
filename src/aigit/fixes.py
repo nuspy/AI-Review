@@ -829,6 +829,8 @@ def apply_fix(store, repo: Path, fix_id: int, cfg: dict, *, force: bool = False,
             commits.check_clean(repo, wanted)
         if branch:
             switch_to_new_branch(repo, branch)
+        elif commits.wanted(cfg, commit):
+            commits.go_to_branch(repo, cfg)
         for rel in wanted:
             _write(repo / rel, new[rel], crlf[rel])
         done |= set(wanted)
@@ -841,5 +843,6 @@ def apply_fix(store, repo: Path, fix_id: int, cfg: dict, *, force: bool = False,
                     store.mark(fp, STATUS_FIXED, f"correzione #{fix_id}")
         changes.sync(store, repo)
         if commits.wanted(cfg, commit):
-            commits.make(repo, cfg, sorted(wanted), message or row["commit_line"] or f"{Path(row['file']).stem}: {row['explanation']}")
+            commits.make(repo, cfg, sorted(wanted), message or row["commit_line"] or f"{Path(row['file']).stem}: {row['explanation']}", row["explanation"],
+                         store=store, problems=json.loads(row["members"]), fixes=[fix_id])
         return sorted(wanted)

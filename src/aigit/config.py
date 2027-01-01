@@ -89,6 +89,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "fixes": {
         "min_severity": "low",         # il livello `fixes` della review propone una modifica per i problemi da questa gravita'
+        "read_first": True,            # prima di correggere ricontrolla da sola ogni segnalazione del modello mai ricontrollata; spento = quelle restano fuori
         "redo": True,                  # dopo che una modifica e' scritta nel progetto rifa' da solo le proposte che ha superato
         "join_gap": 0,                 # righe in mezzo fino a cui due problemi si risolvono con una modifica sola (stessa funzione: sempre)
         "join_max_lines": 400,         # tetto di righe di codice di una modifica unita: oltre, resta divisa e le parti vanno in fila
@@ -96,7 +97,9 @@ DEFAULTS: dict[str, Any] = {
         "max_tokens": 16000, "timeout_s": 900,      # una modifica grande ha una risposta lunga
         "max_rounds": 4,               # quante volte il modello puo' chiedere altro codice prima di scrivere la modifica
         "workers": 0,                  # correzioni preparate insieme; 0 = quante domande insieme regge il modello (`llm.workers`)
-        "commit": False,               # applicare una correzione fa anche il suo commit, con dentro solo i suoi file
+        "commit": True,                # applicare una correzione fa anche il suo commit, con dentro solo i suoi file
+        "commit_branch": "aigit/{date}",      # il ramo di quei commit, creato dal punto in cui si e'; vuoto = il ramo in cui si e'
+        "commit_files": 20,            # una regola che tocca piu' file di cosi' si divide in un commit per cartella
         "commit_footer": "",           # righe da mettere in fondo a quei commit
         "verify": True,                # prova la correzione in una copia temporanea (sintassi, strumenti, test)
         "repairs": 2,                  # quante volte il modello rifa' da solo una correzione che non supera i controlli

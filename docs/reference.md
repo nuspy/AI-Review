@@ -136,6 +136,7 @@ git push                           # now gated
 | `aigit spec init\|show\|open [--editor]` · `aigit plan show\|refresh` | `reviews.md` (opens in the GUI) and its review sessions |
 | `aigit llm status\|add\|use\|test\|lenses` | providers, roles, lenses |
 | `aigit report` · `aigit export --format md\|md-img\|html\|pdf\|sarif\|json\|bundle` | the review document |
+| `aigit commits list\|undo <commit>` | the commits aigit made of its corrections, and how to take one back |
 | `aigit push` / `commit` | `git push` / `git commit` with the checks |
 | `aigit ticket connect\|connections\|test\|show\|search\|keys\|criteria\|check\|study\|implement\|actions\|approve\|reject\|edit\|run` | tickets, see below |
 | `aigit ticket ask\|drafts\|draft-edit\|draft-approve\|send\|mail-connect\|mail-test` | drafts of emails and comments, sent only after your approval |

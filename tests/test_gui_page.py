@@ -145,10 +145,31 @@ def test_a_change_is_proposed_done_again_as_the_person_says_and_written_without_
     b.press("✔ Accetta")
     b.press("No")
     b.press("✔ Accetta")
+    b.press("e fai il commit, su un ramo di aigit")
     b.press("Sì")
     b.see("Già scritto nel progetto")
     assert (proj / "calc.py").read_text() == "def add(a, b):\n    total = a + b\n    return total\n"
     assert git(proj, "rev-parse", "HEAD") == head
+
+
+def test_an_accepted_change_is_a_commit_on_its_own_branch_and_the_page_undoes_it(gui):
+    b, url, proj, _, finding = gui                                         # noqa: F811
+    git(proj, "config", "user.name", "t")
+    git(proj, "config", "user.email", "t@t")
+    main = git(proj, "rev-parse", "HEAD").strip()
+    b.open(url + f"finding/{finding}")
+    b.press("Proponi una modifica")
+    b.see("tolgo la variabile inutilizzata")
+    b.press("✔ Accetta")
+    b.press("Sì")
+    b.see("Già scritto nel progetto")
+    assert git(proj, "branch", "--show-current").startswith("aigit/") and git(proj, "rev-parse", "HEAD~1").strip() == main
+    b.open(url + "commits")
+    b.see("Sei sul ramo aigit/")
+    b.press("↶ Annulla")
+    b.press("Sì, annulla")
+    b.see("annullato")
+    assert (proj / "calc.py").read_text() == CALC and len(git(proj, "rev-list", "HEAD").split()) == len(git(proj, "rev-list", main).split()) + 2
 
 
 def test_a_change_is_edited_by_hand_put_back_and_refused(gui):
@@ -223,6 +244,9 @@ def test_the_block_of_corrections_is_looked_at_unticked_and_written_in_one_go(gu
     b, url, proj, *_ = gui                                                 # noqa: F811
     (proj / "extra.py").write_text("import json\nimport re\n\n\ndef f(x):\n    return re.escape(x)\n")
     git(proj, "add", "extra.py")
+    git(proj, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "extra")
+    git(proj, "config", "user.name", "t")
+    git(proj, "config", "user.email", "t@t")
     b.open(url + "bulk")
     b.press("Cerca e prova le correzioni")
     b.see("Applica le 1 con la spunta")

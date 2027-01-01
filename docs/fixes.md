@@ -27,13 +27,15 @@ What the check found goes to who writes the correction and to who verifies it. `
 
 ## Fixes that are tested before you see them
 
-`aigit fix all` writes one for every open problem, several at a time (`fixes.workers`). Three kinds are left to you and counted: the uncertain ones, those that rest on a fact outside the project, and those that need a wide work, such as splitting a function (`--wide` takes them too). A fix that passes every check joins the corrections in bulk, already ticked.
+`aigit fix all` writes one for every open problem, several at a time (`fixes.workers`). What the model reported and nobody has checked alone yet is checked first (`fixes.read_first`), so that false alarms do not get a correction. Three kinds are left to you and counted: the uncertain ones, those that rest on a fact outside the project, and those that need a wide work, such as splitting a function (`--wide` takes them too). A fix that passes every check joins the corrections in bulk, already ticked.
 
 ```
 aigit fix propose <fingerprint>     # the model proposes a change, possibly across several files
 aigit fix show <id>                 # explanation, checks, unified diff
-aigit fix apply <id>                # writes it to your working tree
-aigit fix apply <id> --commit       # and makes one commit with only its files (-m for your own title)
+aigit fix apply <id>                # writes it, as one commit on aigit's branch (-m for your own title)
+aigit fix apply <id> --no-commit    # only writes the files
+aigit commits list                  # the commits aigit made
+aigit commits undo <commit>         # takes one of them back
 ```
 
 The model answers with search-and-replace edits (`old` → `new`) that must match **exactly once** in files it was shown, which makes them far more reliable than free-form patches. Nothing touches your project until `apply`. Before that, the proposal is tried in a temporary copy:
@@ -57,6 +59,16 @@ The result is `verified`, `partial` (nothing breaks, but a check could not run o
 - **State.** Every change keeps the text of the files it was made for. At each reading it is compared with the code of today: `proposed` (still fits, also if the lines moved), `partial`, `stale` (must be made again), `obsolete` (the problem is gone), `applied`, `discarded`, `replaced`. After an accepted change the stale ones are made again (`fixes.redo`).
 - **All at once.** `aigit fix all [--min-severity medium]` prepares a change for every open problem; it is also the fourth level of a review (`--steps fixes`).
 
+## Commits on a branch of their own
+
+What you accept goes on a separate branch, `aigit/<date>` (`fixes.commit_branch`; empty = the branch you are on), created from where you are. Your branch does not move: you look, then merge what you like. If your branch has moved on, the next corrections start a new one from there.
+
+- **One commit, one change.** Each change of the model is a commit with only its files: the title says what changes, in the style of your project, and the text says why. The corrections of a lint rule are one commit; a rule that touches more than `fixes.commit_files` files is split by folder.
+- **Yours stays out.** A file with changes you have not committed stops the operation before anything is written. What you had staged stays staged.
+- **Taking one back.** `aigit commits undo` (page «Commit») makes another commit that brings the code back, and the problems it solved are open again. If later commits changed the same lines it says which ones, and nothing changes.
+
+`fixes.commit: false` turns all this off: changes are only written to your files.
+
 ## Corrections in bulk
 
 `aigit bulk find [--scope …]` collects what can be applied in one go, each with a tick:
@@ -64,4 +76,4 @@ The result is `verified`, `partial` (nothing breaks, but a check could not run o
 - **formal**: corrections a tool computes and declares safe (Ruff, the project's ESLint, Clippy); `bulk.ruff_rules` adds rules only for this, for example `UP,I`;
 - **proved**: the model's changes with verification `verified`.
 
-The whole set is written in a copy of the project and the tests that name the touched files run there (`bulk.tests`: `related`, `all`, `never`; `bulk.pytest_args: ["-n", "7"]` to run them in parallel). If a test breaks, aigit finds which correction did it, takes its tick away and says why; a test that failed before blames nobody. `aigit bulk list` shows them, `aigit bulk off F401` or `on 12` moves the ticks (number, rule or file), `aigit bulk apply` writes every ticked one and commits nothing. Those left without a tick are remembered. If a file changed since the trial nothing is written: search again.
+The whole set is written in a copy of the project and the tests that name the touched files run there (`bulk.tests`: `related`, `all`, `never`; `bulk.pytest_args: ["-n", "7"]` to run them in parallel). If a test breaks, aigit finds which correction did it, takes its tick away and says why; a test that failed before blames nobody. `aigit bulk list` shows them, `aigit bulk off F401` or `on 12` moves the ticks (number, rule or file), `aigit bulk apply` writes every ticked one and commits them as said above. Those left without a tick are remembered. If a file changed since the trial nothing is written: search again.

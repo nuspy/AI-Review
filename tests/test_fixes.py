@@ -98,7 +98,7 @@ def test_apply_writes_files_keeps_crlf_never_commits_and_checks_hashes(proj, tmp
     p = fixes.propose_fix(store, gw, cfg, proj, f, review_id=rid)
     assert p.verification == "verified"
     head = gitutil.git(proj, "rev-parse", "HEAD").strip()
-    assert fixes.apply_fix(store, proj, p.fix_id, cfg) == ["calc.py"]
+    assert fixes.apply_fix(store, proj, p.fix_id, cfg, commit=False) == ["calc.py"]
     assert (proj / "calc.py").read_bytes() == b"def add(a, b):\r\n    return a + b\r\n"       # fine riga CRLF mantenuta
     assert gitutil.git(proj, "rev-parse", "HEAD").strip() == head                              # nessun commit
     assert "calc.py" in gitutil.git(proj, "status", "--porcelain")
@@ -112,13 +112,13 @@ def test_apply_follows_a_file_that_changed_elsewhere_and_refuses_when_the_same_c
     assert p.verification == "unverified"
     (proj / "calc.py").write_text("# in cima\n\n" + CALC)
     with pytest.raises(ValueError, match="unverified"):
-        fixes.apply_fix(store, proj, p.fix_id, {**cfg, "fixes": {**cfg["fixes"], "verify": False}})      # non verificata: serve --force
+        fixes.apply_fix(store, proj, p.fix_id, {**cfg, "fixes": {**cfg["fixes"], "verify": False, "commit": False}})      # non verificata: serve --force
     (proj / "calc.py").write_text(CALC.replace("unused = 1", "unused = 7"))
     with pytest.raises(ValueError, match="e' cambiato|è cambiato"):
-        fixes.apply_fix(store, proj, p.fix_id, cfg, force=True)
+        fixes.apply_fix(store, proj, p.fix_id, cfg, force=True, commit=False)
     assert "unused = 7" in (proj / "calc.py").read_text()
     (proj / "calc.py").write_text("# in cima\n\n" + CALC)
-    assert fixes.apply_fix(store, proj, p.fix_id, cfg) == ["calc.py"]                                  # riportata sul codice di oggi e provata di nuovo
+    assert fixes.apply_fix(store, proj, p.fix_id, cfg, commit=False) == ["calc.py"]                                  # riportata sul codice di oggi e provata di nuovo
     assert (proj / "calc.py").read_text() == "# in cima\n\ndef add(a, b):\n    return a + b\n"
 
 

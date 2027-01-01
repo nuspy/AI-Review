@@ -436,23 +436,27 @@ def choose(repo: Path, ids: list[str], on: bool) -> dict:
     return d
 
 
-def _groups(items: list[Item]) -> list[list[Item]]:
-    """Un gruppo per commit: le correzioni di una regola insieme, ogni modifica del modello da sola."""
+def _groups(items: list[Item], most: int) -> list[list[Item]]:
+    """Un gruppo per commit: le correzioni di una regola insieme (per cartella, se toccano piu' di `most` file), ogni modifica del modello da sola."""
+    touched: dict[tuple, set[str]] = {}
+    for x in items:
+        touched.setdefault((x.tool, x.rule), set()).add(x.file)
     out: dict[tuple, list[Item]] = {}
     for x in items:
-        out.setdefault((x.tool, x.rule) if x.kind == "formal" else ("modello", x.id), []).append(x)
+        out.setdefault((x.tool, x.rule, x.file.split("/")[0] if len(touched[x.tool, x.rule]) > most else "") if x.kind == "formal" else ("modello", x.id), []).append(x)
     return list(out.values())
 
 
-def _commit_text(store, group: list[Item]) -> tuple[str, str]:
+def _commit_text(store, group: list[Item], every: list[Item]) -> tuple[str, str]:
     x = group[0]
     if x.kind == "proved":
-        return store.get_fix(x.fix)["commit_line"] or f"{Path(x.file).stem}: {x.message}", ""
+        return store.get_fix(x.fix)["commit_line"] or f"{Path(x.file).stem}: {x.message}", x.message
     name = x.rule
     if x.tool == "ruff" and (cmd := find_tool("ruff")):
         said = subprocess.run([*cmd, "rule", x.rule, "--output-format", "json"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
         name = f"{json.loads(said)['name']} ({x.rule})" if said.strip().startswith("{") else x.rule
-    return f"lint: {name}, {len(group)} correction{'s' if len(group) > 1 else ''} by {x.tool}", ""
+    part = f" in {x.file.split('/')[0]}" if sum(y.rule == x.rule and y.tool == x.tool for y in every) > len(group) else ""
+    return f"lint: {name}{part}, {len(group)} correction{'s' if len(group) > 1 else ''} by {x.tool}", ""
 
 
 def apply(repo: Path, cfg: dict, store, *, ids: list[str] | None = None, rules: list[str] | None = None, force: bool = False, commit: bool | None = None) -> dict:
@@ -480,19 +484,25 @@ def apply(repo: Path, cfg: dict, store, *, ids: list[str] | None = None, rules: 
             w = Written(b, cfg, store)
             if each:
                 so_far: list[Item] = []
-                for group in _groups(chosen):
+                for group in _groups(chosen, int(cfg["fixes"].get("commit_files", 20))):
                     so_far += group
                     steps.append((group, w.texts(so_far)))
             texts = w.texts(chosen)
         done = [x for x in chosen if x.id not in w.left]
+        branch = commits.go_to_branch(repo, cfg) if each else ""
         made, now = [], {}
+        sha_of: dict[tuple, str] = {}
+        closed: dict[str, list[str]] = {}
         for group, upto in [*steps, ([], texts)]:                              # l'ultimo passo e' il blocco intero, com'e' stato provato
             fresh = {rel: t for rel, t in upto.items() if now.get(rel) != t}
             for rel, text in fresh.items():
                 fixes._write(repo / rel, text, w.was(rel)[1])
             now.update(fresh)
             if each and fresh:
-                made.append(commits.make(repo, cfg, sorted(fresh), *_commit_text(store, group or chosen)))
+                proved = [x.fix for x in group if x.kind == "proved"]
+                made.append(commits.make(repo, cfg, sorted(fresh), *_commit_text(store, group or chosen, chosen), store=store, fixes=proved,
+                                         problems=[fp for i in proved for fp in json.loads(store.get_fix(i)["members"])]))
+                sha_of.update({(x.file, x.rule): made[-1] for x in group if x.kind == "formal"})
         for x in done:
             if x.kind == "proved":
                 row = store.get_fix(x.fix)
@@ -507,6 +517,10 @@ def apply(repo: Path, cfg: dict, store, *, ids: list[str] | None = None, rules: 
             if f and gone[(f["file"], f["source"], f["rule_id"], f["message"])] and (state is None or state["status"] == STATUS_OPEN):
                 gone[(f["file"], f["source"], f["rule_id"], f["message"])] -= 1
                 store.mark(p["fingerprint"], STATUS_FIXED, "correzioni in blocco")
+                if (sha := sha_of.get((f["file"], f["rule_id"]))):
+                    closed.setdefault(sha, []).append(p["fingerprint"])
+        for sha, fps in closed.items():
+            store.commit_problems(sha, fps)
         if not ids and not rules:
             d["left_out"].update({_name(x): x.why or "l'hai lasciata fuori" for x in items if not x.on and x.kind == "formal"})
         ids_done = {x.id for x in done}
@@ -514,4 +528,4 @@ def apply(repo: Path, cfg: dict, store, *, ids: list[str] | None = None, rules: 
         d["again"] = len(items) - len(done) - len(d["items"])                  # dei file appena scritti: le loro posizioni non valgono piu'
         _save(repo, d)
         changes.sync(store, repo)
-    return {"applied": len(done), "files": sorted(texts), "not_joined": {x.id: w.left[x.id] for x in chosen if x.id in w.left}, "left": len(d["items"]), "look_again": d["again"], "commits": made}
+    return {"applied": len(done), "files": sorted(texts), "not_joined": {x.id: w.left[x.id] for x in chosen if x.id in w.left}, "left": len(d["items"]), "look_again": d["again"], "commits": made, "branch": branch}
