@@ -1,6 +1,7 @@
 """Ogni linguaggio passa per gli stessi controlli: cambia solo come si legge e come si avvia una prova."""
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -55,6 +56,40 @@ def test_the_same_checks_answer_for_every_language(made):
     # il nome tolto che un altro file usa ancora
     gone = code.replace(short, "Altro_nome")
     assert any(user in x for x in lostnames.lost(repo, {file: code}, {file: gone}))
+
+
+OWN = {
+    "a.py": ("class A:\n    def __init__(self):\n        self.lock = 1\n\n    def f(self):\n        return %s\n", "self.lock", "self.gate", "self.gate = 2"),
+    "a.js": ("class A {\n  constructor() { this.lock = 1; }\n  f() { return %s; }\n}\n", "this.lock", "this.gate", "this.gate = 2"),
+    "A.java": ("class A {\n  int lock = 1;\n  int f() { return %s; }\n}\n", "this.lock", "this.gate", "this.gate = 2"),
+    "a.php": ("<?php\nclass A {\n  public $lock = 1;\n  function f() { return %s; }\n}\n", "$this->lock", "$this->gate", "$this->gate = 2"),
+    "a.rs": ("struct A { lock: i32 }\nimpl A {\n  fn f(&self) -> i32 { %s }\n}\n", "self.lock", "self.gate", "self.gate = 2"),
+}
+
+
+@pytest.mark.parametrize("file", OWN)
+def test_a_name_of_its_own_that_nobody_makes_is_seen(tmp_path, file):
+    code, was, now, made = OWN[file]
+    subprocess.run("git init -q .", shell=True, cwd=tmp_path, check=True)
+    look = lambda new: [x for _, x in lostnames.unmade(tmp_path, {file: code % was}, {file: new})]          # noqa: E731
+    assert look(code % now)[0].startswith(f"gate ({file}, riga")
+    assert look(code % made) == [] and look(code % was) == []
+    # un altro file del progetto lo nomina: puo' venire da li'
+    (tmp_path / ("b" + Path(file).suffix)).write_text("gate\n", encoding="utf-8")
+    subprocess.run("git add .", shell=True, cwd=tmp_path, check=True)
+    assert look(code % now) == []
+
+
+@pytest.mark.parametrize(("file", "new"), [
+    ("a.py", "class A(Base):\n    def f(self):\n        return self.gate\n"),
+    ("a.py", "class A:\n    def __getattr__(self, n):\n        return 1\n\n    def f(self):\n        return self.gate\n"),
+    ("a.py", "class A:\n    def g(self):\n        self.one, self.gate = 1, 2\n\n    def f(self):\n        return self.gate\n"),
+    ("a.ts", "class A extends Base {\n  f() { return this.gate; }\n}\n"),
+    ("a.cs", "class A : Base\n{\n  int F() { return this.gate; }\n}\n"),
+])
+def test_a_name_that_can_come_from_elsewhere_is_left_alone(tmp_path, file, new):
+    subprocess.run("git init -q .", shell=True, cwd=tmp_path, check=True)
+    assert lostnames.unmade(tmp_path, {file: ""}, {file: new}) == []
 
 
 def test_what_differs_between_languages_is_only_in_the_table():

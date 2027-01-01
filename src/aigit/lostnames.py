@@ -1,4 +1,5 @@
-"""I nomi che una modifica toglie e che qualcuno usa ancora: nello stesso file, o negli altri che li prendono da li'. Non serve il modello: si legge il codice."""
+"""I nomi che una modifica toglie e che qualcuno usa ancora: nello stesso file, o negli altri che li prendono da li'. Non serve il modello: si legge il codice.
+E quelli che comincia a usare senza che nessuno li crei."""
 from __future__ import annotations
 
 import functools
@@ -50,6 +51,33 @@ def lost_from(repo: Path, old: dict[str, str | None], new: dict[str, str]) -> li
             if users:
                 out.append((rel, f"{n} ({', '.join(users[:3])})"))
     return out
+
+
+def unmade(repo: Path, old: dict[str, str | None], new: dict[str, str]) -> list[tuple[str, str]]:
+    """I nomi del proprio oggetto (`self.nome`, `this.nome`) che la modifica comincia a leggere e che nessuno crea: si rompe al primo uso. (file, «nome (dove)»)."""
+    out = []
+    for rel, text in new.items():
+        lang, ext = languages.of(rel), Path(rel).suffix.lower()
+        if lang is None or len(text) > BIG:
+            continue
+        for n in sorted(lang.own_reads(text, ext) - lang.own_reads(old.get(rel) or "", ext)):
+            if re.search(rf"(?<![\w$]){re.escape(n)}(?![\w$])", old.get(rel) or "") or any(_made(t, n) for t in new.values()):
+                continue
+            where = gitutil.git(repo, "grep", "-l", "-w", "-F", "-e", n, "--", *(f"*{e}" for e in languages.same_family(rel)), check=False).split("\n")
+            if not any(f and f not in new for f in where):
+                out.append((rel, f"{n} ({rel}, {'righe' if len(at := _lines(text, n)) > 1 else 'riga'} {', '.join(map(str, at[:10]))})"))
+    return out
+
+
+def _made(text: str, name: str) -> bool:
+    """Vero se nel testo il nome compare in un modo che non sia leggerlo dal proprio oggetto."""
+    for m in re.finditer(rf"(?<![\w$]){re.escape(name)}(?![\w$])", text):
+        line, after = text[text.rfind("\n", 0, m.start()) + 1:m.start()], text[m.end():].split("\n", 1)[0]
+        if not re.search(r"(?<![\w$.])(?:\$?this|self|Self|cls)(?:\?\.|\.|->|::)\$?#?$", line):
+            return True
+        if re.match(r"\s*(?:[^=!<>(]*[^=!<>(\s]\s*)?(?:=(?![=>])|\+\+|--)", after) or re.search(r"\b(?:for|as)\s+[^=]*$", line):
+            return True
+    return False
 
 
 def _lines(text: str, name: str) -> list[int]:

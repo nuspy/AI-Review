@@ -506,6 +506,10 @@ def verify_fix(repo: Path, cfg: dict, members: list[dict], new: dict[str, str], 
     if lost:
         add("nomi ancora usati", False, f"la modifica toglie nomi che qualcuno usa ancora: {', '.join(lost[:8])}")
         return "failed", checks
+    unmade = [text for _, text in lostnames.unmade(repo, was, new)]
+    if unmade:
+        add("nomi mai creati", False, f"la modifica usa nomi che nessuno crea: {', '.join(unmade[:8])}")
+        return "failed", checks
     messy = [f"{rel}: {what}" for rel, text in new.items() if (lang := languages.of(rel)) for what in lang.left(was[rel], text, Path(rel).suffix.lower())]
     if messy:
         add("in ordine", False, f"la modifica lascia {'; '.join(messy[:6])}")

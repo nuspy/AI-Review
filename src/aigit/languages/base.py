@@ -57,6 +57,10 @@ def walk(node):
         stack.extend(reversed(n.children))
 
 
+OWN = re.compile(r"(?<![\w$.])(?:\$?this|self|Self|cls)(?:\?\.|\.|->|::)\$?#?([A-Za-z_]\w*)")
+HEIR = re.compile(r"(?m)^[ \t]*(?:[\w@]+[ \t]+)*(?:class|struct|interface|object|impl|trait)\b[^\n{;]*(?:\bextends\b|\bfor\b|<(?![^<>\n{]*>\s*[{(])|[^:]:[^:])")
+
+
 @dataclass
 class Language:
     name: str
@@ -253,6 +257,10 @@ class Language:
                     used.add(c.text.decode("utf-8", errors="replace"))
                 stack.append((c, depth + 1))
         return declared, top, used
+
+    def own_reads(self, text: str, ext: str = "") -> set[str]:
+        """I nomi che il codice legge dal proprio oggetto (`this.nome`). Vuoto se nel file una classe ne estende un'altra: il nome puo' venire da li'."""
+        return set() if HEIR.search(text) else {m[1] for m in OWN.finditer(text)}
 
     def takes(self, text: str, module: str, name: str, ext: str = "") -> bool:
         """Vero se `text` prende `name` dal file che si chiama `module`; senza `module`: se lo usa e non e' suo."""

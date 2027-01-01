@@ -110,6 +110,16 @@ class Python(Language):
             level += ast.iter_child_nodes(node)
         return declared, top, used - set(dir(builtins))
 
+    def own_reads(self, text: str, ext: str = "") -> set[str]:
+        """Solo nelle classi che non ne estendono altre e che non rispondono a ogni nome."""
+        out: set[str] = set()
+        for c in (n for n in ast.walk(_parse(text) or ast.Module([], [])) if isinstance(n, ast.ClassDef)):
+            free = not c.keywords and not c.decorator_list and all(isinstance(b, ast.Name) and b.id == "object" for b in c.bases)
+            if free and not any(isinstance(f, FNS) and f.name in ("__getattr__", "__getattribute__") for f in c.body):
+                out |= {n.attr for n in ast.walk(c) if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Load) and isinstance(n.value, ast.Name)
+                        and n.value.id in ("self", "cls") and not (n.attr.startswith("__") or hasattr(object, n.attr))}
+        return out
+
     def takes(self, text: str, module: str, name: str, ext: str = "") -> bool:
         tree = _parse(text)
         if tree is None:

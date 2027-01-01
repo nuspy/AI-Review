@@ -288,8 +288,11 @@ def _quick(w: Written, texts: dict[str, str]) -> dict[str, str]:
     for rel, text in texts.items():
         if fixes._syntax_errors(rel, text) and not fixes._syntax_errors(rel, w.was(rel)[0] or ""):
             bad[rel] = "il file non si legge piu'"
-    for rel, gone in lostnames.lost_from(w.b.repo, {rel: w.was(rel)[0] for rel in texts}, texts):
+    was = {rel: w.was(rel)[0] for rel in texts}
+    for rel, gone in lostnames.lost_from(w.b.repo, was, texts):
         bad.setdefault(rel, f"toglie un nome ancora usato: {gone}")
+    for rel, name in lostnames.unmade(w.b.repo, was, texts):
+        bad.setdefault(rel, f"usa un nome che nessuno crea: {name}")
     return bad
 
 
