@@ -1,0 +1,344 @@
+"""Le modifiche proposte come insieme: quali problemi vanno risolti insieme, quali proposte valgono ancora, quali vanno rifatte.
+
+Due problemi che toccano lo stesso codice non si correggono uno alla volta: la prima correzione toglierebbe di mezzo il codice che la seconda vuole cambiare.
+Perciò i problemi con posti che si toccano (la stessa funzione, righe attaccate) diventano UNA modifica. Perché i gruppi non si allarghino senza fine c'è un
+tetto di righe e di problemi: oltre, il gruppo resta diviso e le parti si trattano una dopo l'altra.
+Per tutto il resto c'è `sync`: guarda com'è il codice adesso, chiunque l'abbia cambiato, e per ogni proposta aperta decide se vale ancora com'è, se si può
+riportare sul codice nuovo senza modello (il suo pezzo si è solo spostato), o se va rifatta.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import fixes, index
+from .llm.gateway import LlmBadResponse, LlmGateway, LlmUnavailable
+from .models import STATUS_OPEN, Severity
+from .places import GONE, SAME, Finder, Place, changed_spans, digest, follow, merge
+
+STATUS_IT = {"proposed": "proposta", "partial": "in parte", "stale": "da rifare", "applied": "applicata", "discarded": "rifiutata", "replaced": "sostituita", "obsolete": "non serve piu'"}
+OPEN = ("proposed", "partial", "stale")
+
+
+@contextmanager
+def one_at_a_time(repo: Path):
+    """Una sola scrittura per volta nel progetto, anche tra processi (GUI, riga di comando, agente). Il blocco cade da solo se il processo muore."""
+    db = sqlite3.connect(repo / ".aigit" / "write.lock", isolation_level=None, timeout=900)
+    try:
+        db.execute("BEGIN EXCLUSIVE")
+        yield
+    finally:
+        db.close()
+
+
+# ---------------------------------------------------------------------------- il sensore
+def _check(store, finder: Finder, row) -> dict:
+    """Le colonne da cambiare nella riga della correzione perché dica il vero sul codice di oggi; {} se va bene così."""
+    base, result, overrides = json.loads(row["base"]), json.loads(row["result"]), json.loads(row["overrides"])
+    done = set(json.loads(row["applied_files"]))
+    members = json.loads(row["members"])
+    if not base:
+        return {"status": "stale", "reason": "proposta senza la versione del codice su cui si basa"}
+
+    def closed(fp: str) -> bool:
+        p, state = store.problem(fp), store.finding_state(fp)
+        return bool(p is not None and not p["alive"] or state and state["status"] != STATUS_OPEN)
+
+    if members and not done and all(closed(fp) for fp in members):
+        return {"status": "obsolete", "reason": "i suoi problemi sono già chiusi"}
+    stale = lambda why: {"status": "stale", "reason": why}                                                    # noqa: E731
+    seen, moved_seen, context_changed = json.loads(row["seen"]), [], False
+    for file, sha, start, end, mine in seen:
+        now = finder.read(file)
+        if file in done:
+            moved_seen.append([file, sha, start, end, mine])
+            continue
+        old = store.source(sha)
+        a, b, state = follow(old, now, start, end) if now is not None else (0, 0, GONE)
+        if state != SAME:
+            if mine:
+                return stale(f"il codice da correggere in {file} è {'sparito' if state == GONE else 'cambiato'}")
+            context_changed = True
+            if state == GONE:
+                continue
+        moved_seen.append([file, store.keep_source(now), a, b, mine])
+    new_base, new_result, new_over, touched, all_there = {}, {}, {}, False, True
+    for rel, sha in base.items():
+        if rel in done:
+            new_base[rel], new_result[rel] = sha, result[rel]
+            continue
+        now = finder.read(rel)
+        mine = overrides.get(rel) if rel in overrides else store.source(result[rel])
+        if sha is None:
+            if now is not None and now != mine:
+                return stale(f"{rel}, che la correzione vuole creare, ora esiste già")
+            all_there &= now == mine
+            new_base[rel], new_result[rel] = None, result[rel]
+            continue
+        if now is None:
+            return stale(f"{rel} non c'è più")
+        joined = merge(store.source(sha), mine, now)
+        if joined is None:
+            return stale(f"{rel} è cambiato nelle stesse righe")
+        all_there &= joined == now
+        touched |= digest(now) != sha
+        new_base[rel], new_result[rel] = store.keep_source(now), result[rel]
+        if rel in overrides:
+            new_over[rel] = joined
+        if digest(now) != sha:
+            new_result[rel] = store.keep_source(joined)
+    if all_there and not done:
+        return {"status": "obsolete", "reason": "il codice è già così"}
+    back = {"status": "partial" if done else "proposed", "reason": ""} if row["status"] == "stale" else {}
+    if not touched and not context_changed:
+        return back
+    return {**back, "base": new_base, "result": new_result, "overrides": new_over, "seen": moved_seen, "recheck": 1}
+
+
+def sync(store, repo: Path) -> dict[int, str]:
+    """Confronta le proposte aperte con il codice di oggi. Torna ciò che è cambiato: id -> nuovo stato («moved» = riportata sul codice nuovo).
+    Nessun modello: costa la lettura dei file."""
+    finder, out = Finder(repo), {}
+    for row in store.db.execute(f"SELECT * FROM fix WHERE status IN ({','.join('?' * len(OPEN))})", OPEN).fetchall():
+        try:
+            cols = _check(store, finder, row)
+        except ValueError as e:
+            cols = {"status": "stale", "reason": str(e)}
+        if not cols or all(k in row.keys() and row[k] == v for k, v in cols.items()):
+            continue
+        store.update_fix(row["id"], **cols)
+        if "base" in cols:
+            fixes.refresh_diff(store, repo, row["id"])
+        out[row["id"]] = cols.get("status") or "moved"
+    return out
+
+
+# ---------------------------------------------------------------------------- quali problemi insieme
+@dataclass
+class Group:
+    members: list[dict]                       # righe di finding
+    places: list[Place] = field(default_factory=list)
+    beside: bool = False                      # tocca un gruppo a cui non si e' unito per il tetto
+
+    @property
+    def lines(self) -> int:
+        return sum(len(s) for s in _rows(self.places).values())
+
+    @property
+    def severity(self) -> int:
+        return max(m["severity"] for m in self.members)
+
+
+def _rows(places: list[Place]) -> dict[str, set[int]]:
+    out: dict[str, set[int]] = {}
+    for p in places:
+        out.setdefault(p.file, set()).update(range(p.start, p.end + 1))
+    return out
+
+
+def areas(store, finder: Finder, symbols: dict, f: dict, largest: int) -> list[Place]:
+    """Il codice che una correzione di `f` toccherà: le funzioni che contengono i suoi posti, o le righe se la funzione è enorme. [] = non è codice."""
+    at = index.where(store, finder, f["fingerprint"])
+    if at is None or at.state == GONE:
+        return []
+    spots = [at]
+    for p in (f.get("extra") or {}).get("places") or []:
+        if p.get("file") and p.get("start") and finder.read(p["file"]) is not None:
+            spots.append(Place(p["file"], int(p["start"]), int(p.get("end") or p["start"])))
+    out = []
+    for s in spots:
+        box = index.enclosing(index.symbols_of(finder, symbols, s.file), s.start, s.end, largest)
+        out.append(Place(s.file, box.start, box.end) if box else s)
+    return out
+
+
+def group(store, repo: Path, rows: list[dict], cfg: dict) -> list[Group]:
+    """I problemi divisi in modifiche: insieme quelli che toccano lo stesso codice, fino al tetto. Prima i più vicini, così il taglio cade dove il legame è più debole."""
+    fcfg = cfg.get("fixes", {})
+    gap, most_lines, most = int(fcfg.get("join_gap", 0)), int(fcfg.get("join_max_lines", 400)), int(fcfg.get("join_max_problems", 12))
+    finder, symbols = Finder(repo), {}
+    groups: list[Group] = []
+    for f in rows:
+        at = areas(store, finder, symbols, f, int(cfg["llm"].get("max_unit_lines", 150)))
+        if at:
+            groups.append(Group([f], at))
+    home = list(range(len(groups)))
+
+    def root(i: int) -> int:
+        while home[i] != i:
+            home[i] = home[home[i]]
+            i = home[i]
+        return i
+
+    spans = sorted((p.file, p.start, p.end, i) for i, g in enumerate(groups) for p in g.places)
+    links = []
+    for n, (file, _start, end, i) in enumerate(spans):
+        for file2, start2, end2, k in spans[n + 1:]:
+            if file2 != file or start2 > end + gap + 1:
+                break
+            if k != i:
+                links.append((start2 - min(end, end2), i, k))               # negativo = si sovrappongono, tanto di piu' quanto piu' negativo
+    for _, i, k in sorted(links):
+        a, b = root(i), root(k)
+        if a == b:
+            continue
+        joined = Group(groups[a].members + groups[b].members, groups[a].places + groups[b].places, groups[a].beside or groups[b].beside)
+        if len(joined.members) > most or joined.lines > most_lines:
+            groups[a].beside = groups[b].beside = True
+            continue
+        groups[a], home[b] = joined, a
+    out = [groups[i] for i in range(len(groups)) if root(i) == i]
+    return sorted(out, key=lambda g: (-g.severity, g.places[0].file, g.places[0].start))
+
+
+def pending(store, cfg: dict, *, min_severity: str = "low", fingerprints: list[str] | None = None, again: bool = False) -> list[dict]:
+    """I problemi aperti senza una proposta in vigore. Uno la cui proposta è stata rifiutata non torna da solo, solo con `again` o se è nominato."""
+    floor, out = int(Severity.parse(min_severity)), []
+    for p in store.problems():
+        f = store.finding_by_fp(p["fingerprint"])
+        if f is None or f["status"] != STATUS_OPEN or f["severity"] < floor and not fingerprints:
+            continue
+        if fingerprints and not any(p["fingerprint"].startswith(x) for x in fingerprints):
+            continue
+        if any(r["status"] in OPEN or r["status"] == "discarded" and not (again or fingerprints) for r in store.fixes_of(p["fingerprint"])):
+            continue
+        out.append(f)
+    return out
+
+
+# ---------------------------------------------------------------------------- proporre, rifare, cambiare
+def view(store, row, neighbours: list[int] | None = None) -> dict:
+    """Una correzione come la leggono un agente e la GUI."""
+    j = {k: json.loads(row[k]) for k in ("files", "applied_files", "checks", "members", "guidance")}
+    problems = []
+    for fp in j["members"]:
+        f, p = store.finding_by_fp(fp), store.problem(fp)
+        problems.append({"problem": p["id"] if p else None, "fingerprint": fp, "message": f["message"] if f else "", "file": f["file"] if f else "",
+                         "symbol": p["symbol"] if p else "", "severity": Severity(f["severity"]).label if f else "", "source": f["source"] if f else ""})
+    return {"id": row["id"], "status": row["status"], "reason": row["reason"], "verification": row["verification"], "recheck": bool(row["recheck"]),
+            "explanation": row["explanation"], "problems": problems, "files": j["files"], "applied_files": j["applied_files"], "checks": j["checks"],
+            "indications": j["guidance"], "replaces": row["replaces"] or None, "model": row["model"], "same_code_as": neighbours or []}
+
+
+def neighbours(store, rows: list) -> dict[int, list[int]]:
+    """Le proposte aperte che toccano righe attaccate: applicarne una farà rifare o riadattare l'altra."""
+    spots: dict[int, list[Place]] = {}
+    for r in rows:
+        if r["status"] not in ("proposed", "partial"):
+            continue
+        base, result, over = json.loads(r["base"]), json.loads(r["result"]), json.loads(r["overrides"])
+        spots[r["id"]] = [Place(rel, a, b) for rel, sha in base.items() if sha
+                          for a, b in changed_spans(store.source(sha), over.get(rel) or store.source(result[rel]))]
+    flat = sorted((p.file, p.start, p.end, i) for i, ps in spots.items() for p in ps)
+    out: dict[int, set[int]] = {}
+    for n, (file, _start, end, i) in enumerate(flat):
+        for file2, start2, _end2, k in flat[n + 1:]:
+            if file2 != file or start2 > end + 1:
+                break
+            if k != i:
+                out.setdefault(i, set()).add(k)
+                out.setdefault(k, set()).add(i)
+    return {i: sorted(ks) for i, ks in out.items()}
+
+
+def listing(store, repo: Path, statuses: tuple[str, ...] = OPEN, file: str = "", problem: str = "") -> list[dict]:
+    """Le correzioni con questi stati, confrontate con il codice di oggi."""
+    sync(store, repo)
+    rows = [r for r in store.fixes() if r["status"] in statuses]
+    near = neighbours(store, rows)
+    out = [view(store, r, near.get(r["id"])) for r in rows]
+    return [v for v in out if (not file or any(file in x for x in v["files"]))
+            and (not problem or any(x["fingerprint"].startswith(problem) or str(x["problem"]) == problem for x in v["problems"]))]
+
+
+def revise(store, gw: LlmGateway, cfg: dict, repo: Path, fix_id: int, indication: str = "", without: list[str] | None = None, graph=None,
+           verify: bool | None = None):
+    """Rifa una correzione: con l'indicazione della persona (si somma alle precedenti), lasciando fuori dei problemi, o solo sul codice di oggi.
+    Torna la nuova proposta, o None se non c'è più niente da correggere."""
+    row = store.get_fix(fix_id)
+    if row is None:
+        raise ValueError(f"correzione #{fix_id} inesistente")
+    if row["status"] in ("applied", "partial", "replaced"):
+        raise ValueError(f"la correzione #{fix_id} è già stata {'applicata' if row['status'] != 'replaced' else 'sostituita: ' + row['reason']}")
+    fps = json.loads(row["members"]) or [row["fingerprint"]]
+    out = [fp for fp in fps if any(fp.startswith(x) for x in without or [])]
+    if without and not out:
+        raise ValueError("nessuno di questi problemi fa parte della correzione")
+    members = []
+    for m in fixes.members_of(store, {**dict(row), "members": json.dumps([fp for fp in fps if fp not in out])}):
+        state = store.finding_state(m["fingerprint"])
+        p = store.problem(m["fingerprint"])
+        if not (state and state["status"] != STATUS_OPEN) and not (p is not None and not p["alive"]):
+            members.append(m)
+    if not members:
+        store.update_fix(fix_id, status="obsolete", reason="i suoi problemi sono già chiusi")
+        return None
+    guidance = [*json.loads(row["guidance"]), *([indication.strip()] if indication.strip() else [])]
+    try:
+        return fixes.propose_fix(store, gw, cfg, repo, members, guidance=guidance, previous=row, graph=graph, review_id=row["review_id"], verify=verify)
+    except fixes.NoProblem as e:
+        store.update_fix(fix_id, status="obsolete", reason=f"secondo il modello non c'è più niente da correggere: {e}")
+        return None
+
+
+def reject(store, fix_id: int, why: str = "") -> None:
+    row = store.get_fix(fix_id)
+    if row is None:
+        raise ValueError(f"correzione #{fix_id} inesistente")
+    if row["status"] == "applied":
+        raise ValueError(f"la correzione #{fix_id} è già stata applicata")
+    store.update_fix(fix_id, status="discarded", reason=why.strip())
+
+
+def solve(store, gw: LlmGateway, cfg: dict, repo: Path, *, min_severity: str = "low", fingerprints: list[str] | None = None, again: bool = False,
+          redo: bool = True, new: bool = True, progress=None, on_event=None, review_id: int | None = None) -> dict:
+    """Rifà le proposte superate (`redo`) e ne fa una per ogni gruppo di problemi che non ne ha (`new`). Un gruppo che non riesce non ferma gli altri."""
+    def tell(event: dict) -> None:
+        if on_event:
+            on_event(event)
+
+    out = {"proposed": [], "redone": [], "nothing_left": [], "failed": []}
+    ok, why = gw.available("fix")
+    if not ok:
+        raise LlmUnavailable(why)
+    sync(store, repo)
+    stale = [r["id"] for r in store.fixes() if r["status"] == "stale"] if redo else []
+    todo = group(store, repo, pending(store, cfg, min_severity=min_severity, fingerprints=fingerprints, again=again), cfg) if new else []
+    graph, head = None, None
+    total, silent = len(stale) + len(todo), 0
+    tell({"event": "fix_start", "changes": total, "problems": sum(len(g.members) for g in todo)})
+    for n, job in enumerate([*stale, *todo], 1):
+        stamp = [(rel, (repo / rel).stat().st_mtime_ns) for rel in (graph.info if graph else ()) if (repo / rel).is_file()]
+        if graph is None or stamp != head:                          # il codice e' cambiato mentre si lavorava: le mappe si rifanno
+            from .gitutil import tracked_files
+            from .graph import CodeGraph
+            graph = CodeGraph.build(repo, tracked_files(repo), cfg["paths"]["exclude"])
+            head = [(rel, (repo / rel).stat().st_mtime_ns) for rel in graph.info]
+        if progress:
+            progress(f"correzione {n} di {total}")
+        t0, row = time.time(), None
+        try:
+            if isinstance(job, int):
+                p = revise(store, gw, cfg, repo, job, graph=graph)
+                (out["redone"] if p else out["nothing_left"]).append(p.fix_id if p else job)
+            else:
+                p = fixes.propose_fix(store, gw, cfg, repo, job.members, graph=graph, review_id=review_id)
+                out["proposed"].append(p.fix_id)
+            row = store.get_fix(p.fix_id) if p else None
+            silent = 0
+        except fixes.NoProblem as e:
+            out["nothing_left"].append({"problems": [m["fingerprint"] for m in job.members], "why": str(e)})
+        except (LlmUnavailable, ValueError) as e:
+            out["failed"].append({"fix": job} if isinstance(job, int) else {"problems": [m["fingerprint"] for m in job.members], "file": job.places[0].file})
+            silent = silent + 1 if isinstance(e, LlmUnavailable) and not isinstance(e, LlmBadResponse) else 0
+            out["failed"][-1]["why"] = str(e)
+        tell({"event": "fix", "done": n, "total": total, "seconds": round(time.time() - t0, 1),
+              **({"fix": {**view(store, row), "diff": row["diff"]}} if row else {"problem": (out["failed"] or out["nothing_left"] or [""])[-1]})})
+        if silent >= 3:                                            # il modello non risponde: inutile provare con gli altri
+            out["stopped"] = out["failed"][-1]["why"]
+            break
+    return out

@@ -29,7 +29,7 @@ class FixFake:
     def __call__(self, url, headers, body, timeout):
         system, user = body["messages"][0]["content"], body["messages"][1]["content"]
         self.calls.append({"system": system, "user": user})
-        if "fixing ONE reported problem" in system:
+        if "fixing the reported problems" in system:
             out = self.responses.pop(0) if len(self.responses) > 1 else self.responses[0]
         else:
             out = {"verdict": self.recheck, "confidence": 0.9, "reason": "ok"}
@@ -106,16 +106,20 @@ def test_apply_writes_files_keeps_crlf_never_commits_and_checks_hashes(proj, tmp
         fixes.apply_fix(store, proj, p.fix_id, cfg)
 
 
-def test_apply_refuses_when_file_changed_after_proposal(proj, tmp_path):
+def test_apply_follows_a_file_that_changed_elsewhere_and_refuses_when_the_same_code_changed(proj, tmp_path):
     cfg, store, f, gw, rid = _setup(proj, tmp_path, FixFake(GOOD))
     p = fixes.propose_fix(store, gw, cfg, proj, f, review_id=rid, verify=False)
     assert p.verification == "unverified"
-    (proj / "calc.py").write_text(CALC + "# modificato a mano\n")
+    (proj / "calc.py").write_text("# in cima\n\n" + CALC)
     with pytest.raises(ValueError, match="unverified"):
-        fixes.apply_fix(store, proj, p.fix_id, cfg)                       # non verificata: serve --force
-    with pytest.raises(ValueError, match="cambiato dopo la proposta"):
+        fixes.apply_fix(store, proj, p.fix_id, {**cfg, "fixes": {**cfg["fixes"], "verify": False}})      # non verificata: serve --force
+    (proj / "calc.py").write_text(CALC.replace("unused = 1", "unused = 7"))
+    with pytest.raises(ValueError, match="e' cambiato|è cambiato"):
         fixes.apply_fix(store, proj, p.fix_id, cfg, force=True)
-    assert (proj / "calc.py").read_text().endswith("# modificato a mano\n")
+    assert "unused = 7" in (proj / "calc.py").read_text()
+    (proj / "calc.py").write_text("# in cima\n\n" + CALC)
+    assert fixes.apply_fix(store, proj, p.fix_id, cfg) == ["calc.py"]                                  # riportata sul codice di oggi e provata di nuovo
+    assert (proj / "calc.py").read_text() == "# in cima\n\ndef add(a, b):\n    return a + b\n"
 
 
 def test_syntax_error_in_fix_is_failed_and_needs_force(proj, tmp_path):
@@ -157,7 +161,7 @@ def test_old_text_that_does_not_match_is_retried_with_the_reason(proj, tmp_path)
     fake = FixFake(wrong, GOOD)
     cfg, store, f, gw, rid = _setup(proj, tmp_path, fake)
     p = fixes.propose_fix(store, gw, cfg, proj, f, review_id=rid, verify=False)
-    fix_calls = [c for c in fake.calls if "fixing ONE" in c["system"]]
+    fix_calls = [c for c in fake.calls if "fixing the reported" in c["system"]]
     assert len(fix_calls) == 2 and "compare 0 volte" in fix_calls[1]["user"] and p.files == ["calc.py"]
     both_wrong = FixFake(wrong)
     cfg, store, f, gw, rid = _setup(proj, tmp_path, both_wrong)
@@ -166,7 +170,7 @@ def test_old_text_that_does_not_match_is_retried_with_the_reason(proj, tmp_path)
 
 
 def test_line_number_prefix_copied_from_the_prompt_is_tolerated(proj):
-    new, _, _ = fixes.apply_edits(proj, [{"file": "calc.py", "old": "    2|     unused = 1\n", "new": ""}],
+    new, _ = fixes.apply_edits(proj, [{"file": "calc.py", "old": "    2|     unused = 1\n", "new": ""}],
                                   {"calc.py"}, [], 6)
     assert new["calc.py"] == "def add(a, b):\n    return a + b\n"
 

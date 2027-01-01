@@ -141,7 +141,7 @@ _DIFF = re.compile(r"(`{3,4})diff\n(.*?)\n\1\s*$", re.S | re.M)
 
 
 def to_html(md: str, svgs: list[dict] | None, title: str, fallback_js: bool = False) -> str:
-    blocks = blocks_of(md)
+    blocks_of(md)
     tokens: list[str] = []
     diffs: list[str] = []
 

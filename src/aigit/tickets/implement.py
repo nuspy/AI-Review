@@ -38,7 +38,7 @@ def propose(store, gw: LlmGateway, cfg: dict, repo: Path, key: str, *, verify: b
             if not f.startswith("new:") and f not in files and (repo / f).is_file():
                 files.append(f)
     for f in d.get("code", []):
-        if f["file"] not in files and (repo / f["file"]).is_file() and len(files) < int(cfg.get("fixes", {}).get("max_files", 6)):
+        if f["file"] not in files and (repo / f["file"]).is_file() and len(files) < int(cfg.get("fixes", {}).get("max_files", 20)):
             files.append(f["file"])
     if not files:
         raise LlmUnavailable(f"{key}: il piano non indica file esistenti da modificare")

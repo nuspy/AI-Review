@@ -6,7 +6,6 @@ import hashlib
 import json
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from ..models import Finding, Severity
 from . import sources
@@ -149,7 +148,7 @@ def to_findings(results: list[DepResult], changed_files: set[str] | None = None)
     for r in results:
         for v in r.vulns:
             fix = f" Risolta in: {', '.join(v['fixed'])}." if v["fixed"] else ""
-            extra = f" [sfruttata attivamente: KEV]" if v.get("kev") else ""
+            extra = " [sfruttata attivamente: KEV]" if v.get("kev") else ""
             if v.get("exploit"):
                 extra += f" [exploit pubblico: Exploit-DB {', '.join(str(e) for e in v['exploit'][:3])}]"
             f = Finding("deps", v["id"], "dependency", Severity(v.get("effective", v["severity"])),

@@ -345,7 +345,7 @@ def run(store, gw: LlmGateway | None, cfg: dict, repo: Path, issue: Issue) -> di
     cands = candidates(repo, issue, cfg.get("paths", {}).get("exclude"))
     mine = [l for l in db.links_get(store, issue.key) if (repo / l["file"]).is_file()]
     for l in reversed(mine):                      # i collegamenti fatti a mano vengono per primi e restano anche se il modello li scarta
-        where = f"{l['file']}" + (f" ({l['symbol']})" if l["symbol"] else "")
+        f"{l['file']}" + (f" ({l['symbol']})" if l["symbol"] else "")
         reason = f"collegato a mano{': ' + l['reason'] if l['reason'] else ''}"
         old = next((c for c in cands if c["file"] == l["file"]), None)
         if old:
