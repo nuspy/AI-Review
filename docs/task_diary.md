@@ -1,15 +1,15 @@
 # Diario dei task — aigit-review
 
-Aggiornato il 16/12/2026.
+Aggiornato il 01/01/2027.
 
 ## In corso adesso
-- Niente di avviato. Tutto il piano è fatto tranne ciò che sta sotto, che dipende da cose che non ho (un modello vero, un Jira vero, strumenti da installare).
+- Uso vero di aigit sul codice di TaDaMoo, con Muse Glimmer: si correggono i difetti che saltano fuori.
 
 ## In coda (senza GPU)
 - Niente di costruibile senza i tuoi servizi o senza un modello: tutto il resto e' fatto.
 
 ## In coda (con GPU o con servizi veri)
-- Prova con un modello locale vero via llmswitch (LM Studio): tarare soglie di confidenza e lunghezza dei prompt di lenti, criteri, pre-studio, implementazione proposta e test generati.
+- Con un modello vero restano da provare: criteri dei ticket, pre-studio, implementazione proposta.
 - Prima connessione a un Jira vero (Cloud e Data Center), a un GitHub, a un GitLab, a un Linear, a un Azure DevOps e a un YouTrack veri, a un provider di posta vero e a una consegna di webhook vera: dettagli dei campi e dei flussi da confermare (Linear è il più incerto).
 
 ## Decisioni in attesa dell'utente
@@ -17,6 +17,9 @@ Aggiornato il 16/12/2026.
 - Un progetto Jira di prova e un modello acceso per chiudere le due voci qui sopra.
 
 ## Fatti
+- 01/01/2027: descrizione del progetto riscritta in modo discorsivo, con schermate nuove prese su un piccolo negozio di prova (non codice vero di nessuno). Le schermate vecchie sono tolte.
+- 01/01/2027: prima prova con un modello vero (Muse Glimmer 1.5 30B). Corretto: le spiegazioni di pattern e funzioni scollegate andavano perse quando erano più di una; il modello inventava vulnerabilità leggendo l'elenco delle librerie (ora lo legge solo il controllo delle librerie); lo stesso fatto usciva due o tre volte; una modifica che risolve una parte dei problemi era detta «fallita», ora dice quali risolve e gli altri restano aperti; dopo una misura della copertura la pagina diceva «nessun problema»; caselle e testi spezzati sul telefono. Criteri uniti in una domanda e funzioni vicine insieme sono ora il comportamento normale: sul progetto di prova da 45 a 10 domande e da 39 a 16 rilievi, senza perdere quelli gravi.
+- 01/01/2027: tutto in quattro posti (comandi, MCP, skill, pagina): review a livelli e a cartelle con risultati dal vivo, ricerca dei pattern e loro realizzazione, funzioni scollegate con confronto e data del distacco, copertura e test scritti dal modello e accettati uno a uno, una modifica proposta per ogni problema (accetta, rifiuta, dai indicazioni), modifiche vicine unite, proposte che si accorgono se il codice cambia.
 - 16/12/2026: giro «falli» (due cose che avevo dichiarato non fatte). Sincronizzazione inversa: un ticket creato per un problema rinviato viene ricordato con quel problema (anche a mano: `aigit ticket finding-link`); quando il ticket e' chiuso `aigit ticket reconcile` mostra quali problemi diventerebbero «corretti» e `--apply` (o il pulsante nella scheda Ticket) lo fa; se il ticket si riapre propone di rimettere il problema com'era. Cambia solo lo stato locale, mai il sistema di ticket; «annullato» non conta come corretto. Test generati anche per TypeScript (Node, senza compilatore), Rust (`cargo test`), Java (JUnit con il Maven/Gradle del progetto) e C# (`dotnet test` nel progetto di test esistente). TypeScript e Rust provati con Node 24 e cargo veri; Java e C# solo con un finto strumento di build (qui mancano Maven, Gradle e xUnit), i sorgenti svuotati compilati con `javac` e `dotnet build` veri.
 - 15/12/2026: giro «fai le cose che mancano». Bozze di email e di commento dal pre-studio con registro degli invii (`aigit ticket ask|drafts|draft-edit|send`, GUI), posta tramite il tuo server SMTP (provato su un server SMTP vero in locale: nulla parte senza approvazione, una bozza modificata torna da approvare, mai due invii). Collegamento a mano ticket -> codice (`ticket link`, GUI). Novita' sui ticket (`ticket sync`, `events`) e ricevitore dei webhook separato dalla GUI con firma (`ticket webhook`, `webhook-secret`). Finalizzatore dopo il push: l'hook avvia `aigit finalize` staccato, che aspetta lo SHA sul remote e pianifica le azioni `merge_to` (mai eseguite da sole); un push che non arriva mette da parte il commento «passato». Applicare una correzione su un ramo nuovo (`fix apply --branch`, nome automatico CHIAVE-titolo; mai un commit). Azure DevOps e YouTrack come sistemi di ticket (server finti). Test generati anche per Go (`go test`) e JavaScript (`node --test`) con prova di mutazione. Provato dallo script di accettazione sul programma vero.
 - 15/12/2026: giro «fai quello che manca». Analizzatori provati con gli strumenti veri (staticcheck, gosec, PMD 7.30, Semgrep 1.189: stessi risultati, uscite registrate come fixture; corretto il segnaposto «requires login» di Semgrep). pipx provato in cartelle pulite: trovata e corretta la dipendenza `tomli` mancante su Python 3.10, con test che confronta import e pyproject. Eseguibile `aigit.exe` costruito (`tools/build_exe.py`) e provato: hook, push bloccato, GUI. Fonte Exploit-DB opzionale (provata sul CSV vero: 28.165 CVE). Provider LLM aggiunti/provati/tolti dalla GUI (chiave mai restituita). Diagrammi di classi per Java, TS/JS, C#, Rust e Go. GitLab e Linear come sistemi di ticket (stand-in; Linear solo sintassi GraphQL controllata). Implementazione proposta dal pre-studio (stessa macchina delle correzioni, mai commit). Copertura delle funzioni misurata nei test generati. Dedup advisory GHSA/PYSEC era già fatto.
@@ -47,6 +50,7 @@ Aggiornato il 16/12/2026.
 - 13/12/2026: export `aigit export` in md, md-img (diagrammi come immagini SVG), html (file unico), pdf, sarif, json e bundle zip. Verificato a vista l'HTML su desktop e a 390 px (nessuno scorrimento orizzontale). 26 test automatici passano.
 
 ## Decisioni già prese
+- Ogni funzione nuova si mette sempre in comandi, MCP, skill e pagina. Più domande in una volta. I test scritti dal modello si approvano uno a uno.
 - Motore in Python, GUI web locale in React con API FastAPI.
 - Modelli LLM collegati tramite la libreria dell'utente `C:\Projects\llmswitch` (niente LiteLLM).
 - Hook `pre-push` più comandi `aigit push/commit/review`.

@@ -2,126 +2,152 @@
 
 # AI-Review
 
-<p align="center"><b>AI-Review</b> (<code>aigit</code>)</p>
-
 <p align="center"><b>The review that happens before the push, not after the incident.</b></p>
 
-Every team has the same hole: code is reviewed after it reaches the remote — in a pull request nobody reads carefully, or in production. `aigit` sits between you and `git push`. Before anything reaches `origin`, it runs deterministic checks (linters, security scanners, dependency audit) and an LLM review of the code you actually changed, then blocks the push if something serious is found. Every problem comes with a proposed fix — tested in a throw-away copy of your project before you ever see it.
+Code is usually reviewed when it is already out: in a pull request nobody reads with care, or in production. AI-Review, `aigit` for short, reads it while it is still on your desk. It looks for what is wrong, what is missing, what has been written twice and what has been forgotten along the way. For each thing it finds it prepares a solution, tries it on a copy of your project, and then asks you.
 
-Everything runs on your machine: the GUI, the database, the reports. Code leaves the PC only if you point it at a cloud model and say so explicitly. No account, no SaaS, no code uploaded to be judged.
+It runs on your computer, with a model that runs on your computer too if you have one. No account, no service, no code sent away to be judged.
+
+<p align="center"><img src="docs/screenshots/problems.webp" width="92%" alt="The list of problems found in a small shop project"></p>
 
 <p align="center">part of the <a href="https://tadamoo.com">TaDaMoo</a> family<br><sub>⭐ Like it? A star helps other people find it.</sub></p>
 
+## A review in three passes
+
+<img align="right" width="180" src="assets/vignettes/how-it-works.webp" alt="">
+
+You choose what to look at: the files you are about to commit, one commit, everything since last week, a couple of folders, or the whole project. Then `aigit` goes over it in three passes, each one cheaper than the next, and you can run just one of them.
+
+The **first pass** is done by tools that never get tired and never guess. They know the rules of each language, the classic security mistakes, the passwords left in a file by accident. For Python, Go, Rust, C#, Java, JavaScript and TypeScript it uses the checkers that professionals already trust.
+
+The **second pass** runs your own tests and notes which lines nobody ever tried.
+
+In the **third pass** a model reads the code, one piece at a time, together with the code that calls it. It knows what the first two passes found and looks for what they cannot see: an error that is swallowed in silence, a check that is missing, a function that does three jobs. A second, sceptical reading then tries to prove the serious findings wrong before they reach you.
+
+Results show up while the work goes on, so you can start fixing the first file while it is still reading the last. And if a tool could not run, it says so: an empty list never pretends to be good news.
+
+<p align="center"><img src="docs/screenshots/live.webp" width="92%" alt="A review in progress, with the findings as they arrive"></p>
 
 <br clear="right">
+
+## A solution for every problem, and three answers for you
+
+<img align="right" width="180" src="assets/vignettes/fixes.webp" alt="">
+
+A list of a hundred problems is a burden. So for each one the model writes the change that solves it, across as many files as it takes, and tries it in a throw-away copy of your project: does it still run, is the problem gone, has a new one appeared, do the tests pass? You see the result next to the change, coloured line by line the way GitHub does.
+
+Then you answer. **Accept**, and it is written to your files, with no commit. **Refuse**, and say why if you like. Or **ask for it differently**, in your own words, such as "keep the name of the function" or "put the shared part in its own file", and the model does it again. You can also just edit the text by hand.
+
+Problems that sit in the same piece of code get one change that solves them together, so you never have to choose between two corrections of the same line. And since code keeps moving, every proposal remembers the code it was written for. When you accept one, the others notice: those that still fit stay, those that were overtaken are written again.
+
+<p align="center"><img src="docs/screenshots/change.webp" width="92%" alt="A proposed change, with its checks and the box to ask for something different"></p>
+
+<br clear="right">
+
+## The functions nobody calls any more
+
+<img align="right" width="180" src="assets/vignettes/state.webp" alt="">
+
+When code is written quickly, with or without an AI, things come loose. A function that took days to get right loses its only caller in an unrelated change, nothing breaks, no test fails, and the feature is simply gone.
+
+`aigit` finds the functions that nobody calls, and does not stop at the list. For each one it explains what it does, looks for another function that is connected and does the same job, tells you how the two differ, and goes back through the history to find the day and the commit in which it was cut off. Then it gives its opinion: this one was lost by mistake and should be connected again, that one was replaced by something better and can go.
+
+<p align="center"><img src="docs/screenshots/orphans.webp" width="92%" alt="A function that lost its caller, with the commit that disconnected it"></p>
+
+<br clear="right">
+
+## The same thing written five times
+
+<img align="right" width="180" src="assets/vignettes/generative.webp" alt="">
+
+The same loader copied into three files. A chain of twenty `if` that grows at every new case. Four classes with the same methods and no common parent. Five values that always travel together from one function to the next. None of these is a bug, and each of them will become one the day you fix it in one place and forget the others.
+
+`aigit` finds these repetitions all over the project and asks the model what they have in common. The answer is concrete: which design pattern joins them, what the shared part looks like, how many lines it saves. Sometimes the answer is that they only look alike and are better left as they are, and it tells you that too. If you like the plan, one click prepares the change, in all the places at once.
+
+<p align="center"><img src="docs/screenshots/patterns.webp" width="92%" alt="Three near-identical functions and the way to join them"></p>
+
+<br clear="right">
+
+## The tests you never wrote
+
+<img align="right" width="180" src="assets/vignettes/deterministic.webp" alt="">
+
+`aigit` measures how much of your project your tests really run, folder by folder, and puts the most neglected functions at the top, including the files that no test has ever opened. From there it can write the missing tests for you, a few at a time.
+
+Each test is tried before you see it, and it has to pass a little exam: it must **fail when the function is emptied**. A test that passes anyway proves nothing, and it is labelled that way. You read them and accept them one by one.
+
+<p align="center"><img src="docs/screenshots/tests.webp" width="92%" alt="The coverage of the project and the tests waiting for a decision"></p>
+
+<br clear="right">
+
+## The libraries you depend on
+
+Most of the code in a project was written by someone else. `aigit` lists every library and version you use and checks each one against the public archives of known vulnerabilities. It tells you which are dangerous, whether somebody is already exploiting the flaw, and which version fixes it. A library that was checked last week is not checked again today, unless you ask.
+
+<p align="center"><img src="docs/screenshots/libraries.webp" width="92%" alt="The libraries of the project with their vulnerabilities"></p>
+
+## Your own rules, in your own words
+
+Every team has rules that no tool knows: "prices are never stored as decimals", "every message to the customer goes through the translation file". Write them in plain language in a file called `reviews.md`. The model divides them by theme and checks each theme on its own, so the tenth rule gets the same attention as the first. What a model looks for, such as security, simplicity, performance or the handling of errors, is described in text files that you can read, switch on and rewrite.
+
+## A gate at the door
+
+Once installed in a project, `aigit` also stands at the door. When you type `git push` it looks at what is leaving, and if something serious is in there the push stops and you are told why. You decide how serious is serious, tool by tool, and whether the opinion of the model may block at all: by default it only advises.
+
+It has a good memory. If you say that a finding is a false alarm, or a risk you accept, it stays in the list in grey and never bothers you again. You can also take a picture of all the problems of an old project, so that only the new ones count. And if `aigit` itself breaks, your push goes through: a broken gate must not become a wall.
+
+## From the ticket to the code
+
+<img align="right" width="180" src="assets/vignettes/tickets.webp" alt="">
+
+If your branch is named after a ticket, in Jira, GitHub, GitLab, Linear, Azure DevOps or YouTrack, `aigit` reads it, turns it into a list of things that must be true when the work is done, and checks your change against each of them. It can study a ticket before you start: what it really asks, which code is involved, a plan, the questions worth asking, and even a first draft of the implementation. Comments, replies and changes of state are prepared for you and leave only when you approve them, one at a time.
+
+<br clear="right">
+
+## Use it the way you like
+
+**From the browser.** `aigit gui` opens a page that only your computer can see. It works on a phone screen as well as on a wide monitor, in light and dark.
+
+**From an assistant.** `aigit` was built to be used by AI agents too. Claude Code, TaDaMoo and any other agent that speaks MCP can start a review, follow it while it runs, explain the findings to you in a conversation, and prepare the changes you ask for. The decisions stay yours: the instructions it comes with tell the agent to show and wait.
+
+**From the command line.** Everything the page does is also a command, and every command can answer in JSON.
+
+**On paper.** A review can be saved as a document with diagrams, in HTML, PDF or Markdown, or in the format that other tools read.
+
+<p align="center">
+<img src="docs/screenshots/phone-orphans.webp" width="30%" alt="Functions nobody calls, on a phone"> 
+<img src="docs/screenshots/phone-change.webp" width="30%" alt="A proposed change, on a phone"> 
+<img src="docs/screenshots/phone-new.webp" width="30%" alt="A new review, on a phone">
+</p>
+
+## What leaves your computer
+
+Nothing, unless you decide otherwise. With a local model the code never goes out. If you choose a model in the cloud, `aigit` asks for your consent first, removes passwords and keys from what it sends, and never sends the files that hold secrets. The check of the libraries sends only their names and versions.
 
 ## Install
 
 <img align="right" width="180" src="assets/vignettes/install.webp" alt="">
 
-
-Python 3.10+. Install from source:
+You need Python 3.10 or newer.
 
 ```
 git clone https://github.com/nuspy/AI-Review && cd AI-Review
-pip install -e ".[analyzers,gui]"     # Ruff, Bandit, coverage + the local GUI
-aigit install                          # installs the pre-push hook in your project
-aigit review                           # or run a review by hand, any time
-aigit gui                              # local page on 127.0.0.1
+pip install -e ".[analyzers,gui,mcp]"
 ```
 
-The deterministic stage needs no model and no network. The LLM stage is optional and uses a model you choose — local, or a provider you configure; it is wired through the author's `llmswitch` library, which today you install alongside (see Honest limits). If `aigit` itself fails, the push is **not** blocked (fail-open — a broken gate must not become a wall); `AIGIT_SKIP=1 git push` bypasses it on purpose, in the open.
-
-
-<br clear="right">
-
-## How it works
-
-
+Then, in the project you want to look after:
 
 ```
-scope (commit / range / staged / directory / whole project)
-  → language detection
-  → deterministic analyzers            Ruff, Bandit, Gitleaks, …
-  → dependency audit                   OSV.dev + CISA KEV + EPSS, state kept between runs
-  → LLM stage (optional)               triage → review sessions per unit of code → judge
-  → state per finding                  false positive / accepted risk / debt survive between reviews
-  → gate                               exit code 1 blocks the push
-  → review document                    Markdown with Mermaid diagrams, exportable
+aigit install        # the gate on git push
+aigit gui            # the page
 ```
 
-The pre-push hook calls the same pipeline, so a plain `git push` is gated too. **You decide** the scope, what severity blocks, per analyzer, and whether the model may block at all.
-
-
-<br clear="right">
-
-## What it checks, concretely
-
-<img align="right" width="180" src="assets/vignettes/how-it-works.webp" alt="">
-
-
-
-<br clear="right">
-
-### Deterministic — no model needed
-
-<img align="right" width="180" src="assets/vignettes/deterministic.webp" alt="">
-
-
-- **Python:** Ruff (bugs, style) and Bandit (security), severity mapped to `info … critical`. Optional test coverage with two thresholds — whole project and the executable lines your push touches — reporting uncovered new lines file by file; a failing test is a finding of its own. Off by default, because it runs your test suite: you switch it on.
-- **Go:** `go vet`, plus staticcheck and gosec when installed, per module; build errors are reported, not swallowed.
-- **Rust:** `cargo clippy` per crate. First run compiles, so it is slow; later runs use the build cache.
-- **C#:** `dotnet build` with the .NET analyzers (CAxxxx security and quality rules) and compiler warnings.
-- **JavaScript/TypeScript:** your project's own ESLint with your own configuration. `aigit` never downloads code from the network inside a hook: without ESLint or a config, it says why and skips.
-- **Java:** PMD, reading sources without compiling — built for Spring/Maven projects whose dependencies are not resolved here.
-- **Any language:** Semgrep (off by default; a local rules file works offline) and Gitleaks for secrets when installed. A missing tool is reported and skipped, never silently ignored — the review document lists which tool ran, which was skipped and why, and which failed.
-- **Dependencies:** inventory from `requirements*.txt`, `poetry.lock`, `uv.lock`, `package-lock.json`, `Cargo.lock`, `pom.xml`, `packages.lock.json`, `go.mod`/`go.sum`, checked against **OSV.dev**. Severity rises when the vulnerability is in the **CISA KEV** list (actively exploited), EPSS is shown, and optionally a public Exploit-DB exploit raises it further. Results are stored per `(ecosystem, name, version)`: a library already verified is not rechecked until its record expires (14 days by default) or you ask. Unpinned versions are reported as *unverified*, never as clean.
-
-
-<br clear="right">
-
-### Generative — a model of your choice
-
-<img align="right" width="180" src="assets/vignettes/generative.webp" alt="">
-
-
-- **Triage.** The model reads each static finding in its code and says *real*, *false positive* or *uncertain*, with a reason — so you stop wading through linter noise by hand.
-- **Review lenses.** Ten ship with the tool, each a separate call per **unit of code** (the function or class containing the changed lines, found with tree-sitter), not per file, so every check stays focused and the model sees the code that calls it and the code it calls. On by default: simplicity, application security, architecture. Available in Settings: design patterns (with before/after class diagrams), deployment and operability, library usage, test quality, performance and concurrency, correctness and error handling, API and backward compatibility. Lenses are Markdown files you can override per project. Only the security lens can block; the others advise.
-- **Judge.** A second, skeptical pass confirms or refutes the serious findings before they reach you.
-- **Your team's rules, `reviews.md`.** Write extra criteria in plain language at the project root. The model **splits the file into separate review sessions**, one theme each, so a long list does not get diluted; the split is redone when the file changes. Requests that cannot be checked by reading code are listed as such instead of silently dropped.
-
-LLM findings are **advisory by default**: they appear in the report and never block. In `blocking` mode they block only above a confidence and severity threshold you set, and only for lenses marked blocking. Secrets are stripped from prompts, sensitive files are never sent, and cloud models — CLI subscriptions included — need an explicit consent setting before a single line leaves the machine.
-
-
-<br clear="right">
-
-## Fixes that are tested before you see them
-
-<img align="right" width="180" src="assets/vignettes/fixes.webp" alt="">
-
+To give it a model, open Settings in the page, or see [the reference](docs/reference.md). To give it to an assistant:
 
 ```
-aigit fix propose <fingerprint>     # the model proposes a change, possibly across several files
-aigit fix show <id>                 # explanation, checks, unified diff
-aigit fix apply <id>                # writes it to your working tree; never commits
+aigit skill install
+claude mcp add -s user aigit -- aigit mcp
 ```
-
-The model answers with search-and-replace edits that must match **exactly once** in files it was shown — far more reliable than free-form patches. Nothing touches your project until `apply`. Before that, the proposal is tried in a temporary copy: syntax on every changed file, the same analyzer no longer reporting the problem, no new problems of medium severity or more, and your tests run (a failure counts only if the tests passed before). The result is `verified`, `partial`, `unverified` or `failed`; the last two need `--force`. The code graph supplies the callers of the changed code, so a fix can update them too. **You decide** every application; `aigit` never commits.
-
-
-<br clear="right">
-
-## Tickets, tests, and the GUI
-
-<img align="right" width="180" src="assets/vignettes/tickets.webp" alt="">
-
-
-`aigit` reads the Jira, GitHub, GitLab or Linear issue named in your branch or commits, turns it into acceptance criteria, checks the diff against each one, and writes a pre-study — code involved, plan, questions, Mermaid diagrams, even a proposed implementation as a diff. Proposed comments or status changes are sent only after you approve them one by one. It also proposes tests for changed functions, kept only if they fail when the function is emptied, and written only when you accept them.
-
-`aigit gui` opens a local page on `127.0.0.1`, guarded by a per-launch token and a Host check. Problems sorted by severity in words as well as colour; false positives stay visible, greyed out, and never block; a fix shown as a GitHub-style diff you can edit inline before applying; libraries with their state and last verification; your `reviews.md` rules and the sessions derived from them; export to HTML, Markdown, PDF, SARIF or JSON. The same actions exist as commands, and a skill lets an AI agent run them in JSON — this tool is built to be driven by agents as well as by you.
-
-State survives between reviews: a finding you marked false positive, accepted risk or deferred stays marked, greyed out, and never blocks again. A gate that re-alarms on settled decisions trains people to bypass it; this one remembers.
-
 
 <br clear="right">
 
@@ -129,28 +155,16 @@ State survives between reviews: a finding you marked false positive, accepted ri
 
 <img align="right" width="180" src="assets/vignettes/honest-limits.webp" alt="">
 
+An opinion of a model is an opinion. That is why it advises and does not block, why the serious ones are read twice, and why every change is tried before you see it. Coverage is measured for Python projects only. The connections to ticket systems were tested against simulated servers, not yet against the real ones. The model connects through [llmswitch](https://github.com/nuspy/llmswitch), which for now is installed next to `aigit`; everything that needs no model works without it. The page speaks Italian. It is a young tool by one author: expect some sharp edges.
 
-- **Ticket integrations are built and tested against simulated servers**, not yet against a real Jira, GitHub, GitLab or Linear (Linear is the least certain). The analyzers, by contrast, were all run for real, and an acceptance script drives the real program — hook, remote, GUI at three widths.
-- **The LLM stage depends on `llmswitch`**, the author's provider-routing library, installed alongside rather than from a package index today. The deterministic gate works without it.
-- First Rust run compiles; coverage runs your whole test suite when enabled; Semgrep's default rules download from a registry (a local rules file avoids that).
-- An LLM review is judgement, not proof: that is why findings are advisory by default, a skeptical judge re-checks the serious ones, and only thresholds you set can block.
-- It is a young tool by one author, version 0.1.0. Expect sharp edges; the fail-open design means a bug in `aigit` never stops your push.
+Free for individuals and for organisations with revenue below 10 million dollars a year; the exact terms are in the [license](LICENSE).
 
-
-<br clear="right">
-
-## State
-
-<img align="right" width="180" src="assets/vignettes/state.webp" alt="">
-
-
-Working and tested: engine, command line, pre-push gate, deterministic analyzers for the main languages, dependency audit with memory, LLM triage/lenses/judge, tested fixes, local GUI, exports. Built and tested against simulated servers: ticket integration, pre-study, test generation. Not yet: real ticket-system validation, package-index distribution.
+All the details, the settings and the full list of commands are in the [reference](docs/reference.md).
 
 <br clear="right">
 
 ---
 
-*AI-Review is part of a small solar system of local-first AI products by Andrea Taini — the harness that runs the agents is [TaDaMoo](https://tadamoo.com); this is the gate that checks their code, and yours, before it ships.*
+*AI-Review is part of a small solar system of local-first AI products by Andrea Taini. The harness that runs the agents is [TaDaMoo](https://tadamoo.com); this is the gate that checks their code, and yours, before it ships.*
 
----
 <p align="center"><sub>Part of the <a href="https://github.com/nuspy">nuspy</a> solar system · built by Andrea Taini, AI systems architect</sub></p>

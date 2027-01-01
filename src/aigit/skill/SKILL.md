@@ -27,7 +27,7 @@ The levels of a review can run one at a time: `steps=["static"]` (tools, librari
 
 Then read and decide: `findings`, `gate`, `dependencies`, `orphans`, `patterns`, `fixes`, `show_fix`, `coverage`, `tests`. `propose_fix` prepares one change. Only on the user's yes: `apply_fix`, `reject_fix`, `mark_finding`, `accept_test`, `discard_test`.
 
-A large review needs room: the defaults stop at 30 units and 80 calls (`units.left_out` says how many were left out). Raise them for that run, for example `settings={"llm.max_units": 2000, "llm.max_calls": 10000}`; `llm.packet_lines` (for example 250) reviews neighbouring functions together and `llm.lenses_per_call: 0` asks everything about a piece of code in one question: fewer calls. `llm.workers` above 1 only if the model's server answers several requests at a time. The address of the model must be a plain chat-completions endpoint, never an agent that answers with its own tools and instructions.
+A large review needs room: the defaults stop at 30 units and 80 calls (`units.left_out` says how many were left out). Raise them for that run, for example `settings={"llm.max_units": 2000, "llm.max_calls": 10000}`; `llm.packet_lines` (120 by default) is how much neighbouring code goes in one question: 250 means fewer calls, 0 one function at a time. `llm.workers` above 1 only if the model's server answers several requests at a time. The address of the model must be a plain chat-completions endpoint, never an agent that answers with its own tools and instructions.
 
 `not_run` names the tools that failed and why: with something in it, few or no findings prove nothing.
 
