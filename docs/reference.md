@@ -36,7 +36,7 @@ Tools are found in the `PATH`, in Go's and Cargo's bin folders, or at `analyzers
 **Generative (a model of your choice)**
 - **Triage:** the model looks at each static finding in its code and says *real*, *false positive* or *uncertain*, with a reason.
 - **Review lenses:** eleven ship with the tool, asked together (or one at a time, `llm.lenses_per_call`) about each **unit of code** (the function or class containing the changed lines, found with tree-sitter), not per file, so every check stays focused. On by default: simplicity, application security and architecture. Available to switch on in Settings: logic and purpose (does this code do what it is for?), design patterns (a catalogue with *how to recognise it* and *how to transform it*, with before/after class diagrams), deployment and operability, library usage, test quality, performance and concurrency, correctness and error handling, API and backward compatibility. Lenses are Markdown files you can override per project in `.aigit/lenses/`. Only the security lens can block; the others advise.
-- **Two levels of attention:** the claims of a piece are judged together in front of the whole file, then each one left is checked **alone**: the line, the case step by step, who uses it, what the code is for. See [fixes.md](fixes.md).
+- **Two levels of attention:** what the first reading claims is checked **one claim at a time**: the line, the case step by step, who uses it, what the code is for. See [fixes.md](fixes.md).
 - **Your own rules, `reviews.md`:** a Markdown file at the project root where the team writes extra review criteria in plain language. The model **splits it into separate review sessions** (one theme each, run as their own calls with only their own instructions), so a long list of requests does not get diluted. The split is redone automatically when the file changes, and on request (`aigit plan refresh`). Requests that cannot be checked by reading code are listed as such instead of being silently dropped.
 
 LLM findings are **advisory by default**: they appear in the report and never block. In `blocking` mode they block only above a confidence and severity threshold, and only for lenses marked blocking.
@@ -70,6 +70,8 @@ In their own page: [fixes.md](fixes.md). In short: each change is tried in a cop
 - **Rules (`reviews.md`):** view and edit the file, see the review sessions the model derived from it, and rebuild them with a button.
 - **Charts:** a collapsible «Grafici» panel above the list: open problems by category stacked by severity (every segment carries its number, and a text line under the bar names the severities, so colour is never the only signal), and problems by folder; tapping a folder filters the list.
 - **Settings:** what blocks the push, the model controls (mode, thresholds, budgets, cloud consent behind a confirmation), the related-code mode and depth, library rules, fix behaviour, the lenses, each analyzer, which provider serves each role (and **adding, testing and removing providers**: the key is stored in aigit's local registry outside the repository and never sent back to the page; a cloud provider stays unused until you give the cloud consent), the **text of each lens** (edited in place: saved as a file in `.aigit/lenses/` that you can commit, validated before saving, with «restore default»), and installing or removing the git hooks. Every change is validated and written to `.aigit/config.yml`; commands and paths cannot be set from the page.
+
+**Language:** English or Italian, for page, commands, documents, MCP answers and the texts the model writes: the EN and IT buttons at the top, `aigit lang en|it`, or the variable `AIGIT_LANG`; without a choice it is the computer's. `--json` answers of the commands stay as they are stored. What the model wrote earlier is not translated. The texts live in Italian in the code, with their English in `src/aigit/lang/en.json`; a test fails when one is missing.
 
 The review document uses the same diff: a `diff` block that GitHub colours by itself in Markdown, and the same table in the HTML export. The same actions exist as commands: `aigit review`, `aigit fix show|apply [--file path]|discard`, `aigit deps --recheck`, `aigit export`, `aigit install`, `aigit spec open`, `aigit plan refresh`.
 
@@ -128,6 +130,7 @@ git push                           # now gated
 | `aigit fix propose\|all\|show\|revise\|apply [--file path]\|discard\|list` | proposed changes, applied only on your say-so |
 | `aigit orphans find\|list` · `aigit patterns find [--deep]\|list` | functions nobody calls; repeated structures |
 | `aigit coverage [--run]` | what the tests never run |
+| `aigit lang [it\|en]` | the language of everything a person reads |
 | `aigit mcp` | the MCP server |
 | `aigit gui [--open spec\|finding/N\|fix/N]` | the local GUI |
 | `aigit spec init\|show\|open [--editor]` · `aigit plan show\|refresh` | `reviews.md` (opens in the GUI) and its review sessions |

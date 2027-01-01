@@ -1,7 +1,7 @@
 /* aigit GUI, parti comuni: richieste al server, caricamento, gravita', differenze. Espone window.Aigit. */
 (function () {
   const { useState, useEffect, useMemo, useRef, useCallback } = React;
-  const html = htm.bind(React.createElement);
+  const html = htm.bind(AigitLang.element);
   const TOKEN = document.querySelector('meta[name="aigit-token"]').content;
   const SEV_IT = { critical: "critica", high: "alta", medium: "media", low: "bassa", info: "info" };
   const SEV_N = { critical: 4, high: 3, medium: 2, low: 1, info: 0 };

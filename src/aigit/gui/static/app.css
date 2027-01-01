@@ -33,6 +33,7 @@ header.top { position: sticky; top: 0; z-index: 5; background: var(--panel); bor
   display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; padding: 6px 16px; }
 .brand { font-weight: 700; font-size: 18px; letter-spacing: .2px; }
 .repo { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+.langs { margin-left: auto; display: inline-flex; gap: 8px; } .langs button { min-width: 44px; min-height: 44px; padding: 0 8px; } .langs button[aria-pressed="true"] { border-color: var(--accent); font-weight: 600; }
 nav.tabs { display: flex; gap: 4px; margin-left: auto; }
 nav.tabs a { display: inline-flex; align-items: center; min-height: 48px; padding: 0 14px; text-decoration: none; color: var(--fg);
   border-bottom: 3px solid transparent; font-weight: 600; }

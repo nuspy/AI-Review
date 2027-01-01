@@ -56,7 +56,8 @@ Always pass `--json` and read the JSON. Run every command from the repository ro
 | Show / list / refuse / do again | `aigit fix show <id> --json`, `aigit fix list [<fingerprint>] --json`, `aigit fix discard <id> --why "..." --json`, `aigit fix revise <id> --say "..." --json` | |
 | Functions nobody calls, repeated structures | `aigit orphans find`, `aigit orphans list --json`; `aigit patterns find [--deep]`, `aigit patterns list --json` | |
 | Coverage and the missing tests | `aigit coverage --run --json`, `aigit tests generate --uncovered --limit 10 --json` | |
-| Read again what nobody judged | `aigit reread --json` (`--min-severity`, `--file`, `--limit`, `--live`) | `{confirmed, refuted, uncertain, gone, failed[]}` |
+| The language a person reads | `aigit lang [it\|en] --json` (MCP: `language`), changed only when the person asks | `{language, available}` |
+| Read again what nobody judged | `aigit reread --json` (`--min-severity`, `--file`, `--limit`, `--live`) | `{confirmed, refuted, idle, uncertain, gone, failed[]}` |
 | How far a piece of code reaches | `aigit reach src/a.py:40-62 --json` | `{uses[{file, line, symbol, name, how, text}], more}` |
 | Corrections to apply all at once | `aigit bulk find --json`, `aigit bulk list --json`, `aigit bulk off\|on <number\|rule\|file> --json`, `aigit bulk apply --json` | tried together in a copy; never commits |
 | Apply a fix to the working tree | `aigit fix apply <id> [--file F] --json` | `{ok, applied[], committed:false}`; never commits |
@@ -88,7 +89,7 @@ Fields: `fingerprint`, `source` (analyzer name or `llm`), `rule_id`, `category`,
 
 - Only findings with `blocking: true` stop a push. Findings with another status are kept in the list but never block.
 - LLM findings are advisory by default; only the `security` lens can block, and only if the project set `gate.llm_mode: blocking`.
-- Every finding of the model (from `llm.judge_from`) is read a second time in front of the whole file: `extra.judge` has `verdict` (`confirm`, `refute`, `uncertain`), `reason` and the `case` followed through the lines. A refuted one is set aside by itself as `false_positive`. A confirmed one is likelier, not certain: the model can be sure of a wrong fact about the language or a library, so still read the code before you report or fix it.
+- Every finding of the model (from `llm.judge_from`) is then checked alone, with a question of its own: `extra.judge` has `verdict` (`confirm`, `refute`, `uncertain`), `reason`, what the code is for (`purpose`), the `case` followed through the lines, the `effect` a person sees, what a correction brings (`gain`) and how big it is (`work`: `spot`, `wide`, `none`). A refuted one is set aside by itself as `false_positive`, a small true one with nothing to gain as `accepted`, both with the reason. A confirmed one is likelier, not certain: the model can be sure of a wrong fact about the language or a library, so still read the code before you report or fix it.
 - `[RIMOSSO]` in an evidence or a suggestion is where aigit hid a possible secret from the model: it is not in the file, and a proposal that would write it is refused.
 - `on_changed_line: 0` findings come from old code: mention them, do not treat them as caused by the current change.
 

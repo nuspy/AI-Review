@@ -112,6 +112,8 @@ If your branch is named after a ticket, in Jira, GitHub, GitLab, Linear, Azure D
 
 **From the command line.** Everything the page does is also a command, and every command can answer in JSON.
 
+**In English or in Italian.** The page, the commands, the documents and what the model writes come in the language you choose, with a button at the top of the page or with `aigit lang en`.
+
 **On paper.** A review can be saved as a document with diagrams, in HTML, PDF or Markdown, or in the format that other tools read.
 
 <p align="center">

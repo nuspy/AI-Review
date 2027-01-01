@@ -8,7 +8,9 @@ import sys
 import time
 from pathlib import Path
 
+from .lang import print  # noqa: A004
 from . import config as cfgmod
+from . import lang
 from . import gitutil, hooks, scope as scopemod
 from .models import STATUS_DEFERRED, STATUS_FALSE_POSITIVE, STATUS_ACCEPTED, Severity
 from .pipeline import STEPS, finding_rows, run_review, unfinished
@@ -534,6 +536,14 @@ def cmd_bulk(args) -> int:
         store.close()
 
 
+def cmd_lang(args) -> int:
+    """`aigit lang [it|en]`: la lingua di comandi, pagina, documenti e testi del modello."""
+    if args.language:
+        lang.choose(args.language)
+    print(json.dumps({"language": lang.current(), "available": lang.LANGS}, ensure_ascii=False) if args.json else f"{lang.LANGS[lang.current()]} ({lang.current()})")
+    return 0
+
+
 def cmd_reach(args) -> int:
     """`aigit reach FILE:RIGA`: fin dove arriva quel pezzo di codice nel progetto."""
     from . import reach
@@ -575,7 +585,7 @@ def cmd_reread(args) -> int:
                 print(f"  {e['done']}/{e['total']} {e['file']} " + ", ".join(x["verdict"] for x in e["judged"]), flush=True)
         out = reread.reread(store, LlmGateway(cfg, store), cfg, repo, rows, on_event=say)
         print(json.dumps(out, indent=2, ensure_ascii=False) if args.json else
-              f"{out['confirmed']} confermate, {out['refuted']} falsi allarmi messi da parte, {out['uncertain']} incerte, {out['gone']} il cui codice non c'e' piu'" + (f", {len(out['failed'])} pezzi senza risposta" if out["failed"] else ""))
+              f"{out['confirmed']} confermate, {out['refuted']} falsi allarmi messi da parte, {out['idle']} vere ma senza niente da guadagnare, {out['uncertain']} incerte, {out['gone']} il cui codice non c'e' piu'" + (f", {len(out['failed'])} pezzi senza risposta" if out["failed"] else ""))
         return 0
     except (LlmUnavailable, ValueError) as e:
         print(json.dumps({"error": str(e)}) if args.json else str(e), file=sys.stdout if args.json else sys.stderr)
@@ -1096,6 +1106,10 @@ def build_parser() -> argparse.ArgumentParser:
             a.add_argument("--all", action="store_true", help="anche quelle che e' meglio lasciare come sono e quelle chiuse")
             a.add_argument("--json", action="store_true")
         s.set_defaults(fn=cmd_structure)
+    s = sub.add_parser("lang", help="la lingua di comandi, pagina, documenti e testi del modello: mostra quella di adesso o la cambia")
+    s.add_argument("language", nargs="?", choices=sorted(lang.LANGS))
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_lang)
     s = sub.add_parser("reach", help="fin dove arriva un pezzo di codice: chi lo usa, chi usa quelli, lo stato e i nomi che condivide con altri file")
     s.add_argument("where", metavar="FILE:RIGA", help="o FILE:DA-A")
     s.add_argument("--top", type=int, default=60)
@@ -1181,7 +1195,7 @@ def main(argv: list[str] | None = None) -> int:
             stream.reconfigure(encoding="utf-8", errors="replace")
         except Exception:
             pass
-    args = build_parser().parse_args(argv)
+    args = lang.parser(build_parser()).parse_args(argv)
     return args.fn(args)
 
 

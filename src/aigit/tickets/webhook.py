@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from ..lang import print  # noqa: A004
 from ..store import Store
 from . import events
 from .base import TicketError

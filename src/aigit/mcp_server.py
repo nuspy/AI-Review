@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config as cfgmod
-from . import gitutil, runs
+from . import gitutil, lang, runs
 from .models import Severity
 from .runs import RunError as ToolError
 
@@ -261,8 +261,16 @@ def lenses(repo: str) -> dict:
     return {"model": {"ready": ok, "detail": who}, "lenses": [{"id": x.id, "name": x.name, "on": x.id in on} for x in load_lenses(root).values()]}
 
 
+def language(choose: str = "") -> dict:
+    """The language of everything a person reads: commands, page, documents, answers of these tools and the texts the model writes. `choose`: "it" or "en" to change it, only when the person asks; empty tells the current one."""
+    try:
+        return {"language": lang.choose(choose) if choose else lang.current(), "available": lang.LANGS}
+    except ValueError as e:
+        raise ToolError(str(e)) from None
+
+
 TOOLS = (review_start, search_start, fixes_start, tests_start, coverage_start, progress, stop, findings, gate, mark_finding, patterns, orphans, propose_fix, fixes, show_fix, revise_fix,
-         reject_fix, apply_fix, reread_start, reach, bulk_start, bulk, bulk_tick, bulk_apply, coverage, tests, accept_test, discard_test, dependencies, lenses)
+         reject_fix, apply_fix, reread_start, reach, bulk_start, bulk, bulk_tick, bulk_apply, coverage, tests, accept_test, discard_test, dependencies, lenses, language)
 
 
 def build():
@@ -275,11 +283,11 @@ def build():
         @functools.wraps(fn)
         def call(*a, **k):
             try:
-                return fn(*a, **k)
+                return lang.tree(fn(*a, **k))
             except ToolError as e:
-                raise Shown(str(e)) from e
+                raise Shown(lang.tr(str(e))) from e
             except Exception as e:  # noqa: BLE001
-                raise Shown(f"errore interno di aigit: {type(e).__name__}: {e}") from e
+                raise Shown(lang.tr(f"errore interno di aigit: {type(e).__name__}: {e}")) from e
         return call
 
     server = MCPServer("aigit", instructions="Code review of a git repository on this PC: linters, security scanners, known vulnerabilities, what the tests do not cover, functions nobody calls, repeated structures and the "

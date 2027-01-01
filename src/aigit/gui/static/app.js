@@ -377,10 +377,11 @@
 
   // ---------------------------------------------------------------- la verifica di questo problema
   const VERDICT = { confirm: ["problema vero", "warn"], refute: ["falso allarme", "ok"], uncertain: ["incerto", ""] };
+  const WORK_SIZE = { spot: "poche righe", wide: "lavoro più largo", none: "niente da guadagnare" };
   function Checked({ j }) {
     const [name, cls] = VERDICT[j.verdict] || [j.verdict, ""];
-    const rows = [["Il problema, più preciso", j.restated], ["A cosa serve questo codice", j.purpose], ["Il caso, passo per passo", j.case], ["Cosa vede chi lo usa", j.effect], ["Da non cambiare", j.keep]].filter((r) => r[1]);
-    return html`<details className="acc"><summary><span className=${"chip " + cls}>${name}</span> ${j.reason} <span className="muted">· ${j.checked === "one" ? "verificato da solo" : "ricontrollato insieme agli altri"}</span></summary>
+    const rows = [["Il problema, più preciso", j.restated], ["A cosa serve questo codice", j.purpose], ["Il caso, passo per passo", j.case], ["Cosa vede chi lo usa", j.effect], ["Cosa si guadagna", j.gain], ["Da non cambiare", j.keep]].filter((r) => r[1]);
+    return html`<details className="acc"><summary><span className=${"chip " + cls}>${name}</span> ${j.reason} <span className="muted">${WORK_SIZE[j.work] ? "· " + WORK_SIZE[j.work] + " " : ""}· ${j.checked === "one" ? "verificato da solo" : "ricontrollato insieme agli altri"}</span></summary>
       <dl className="checked">${rows.map(([k, v]) => html`<div key=${k}><dt className="muted">${k}</dt><dd>${v}</dd></div>`)}</dl>
       ${(j.also || []).length > 0 && html`<p><b>Lo stesso errore anche qui</b></p><ul className="places">${j.also.map((p) => html`<li key=${p.file + p.line}><code>${p.file}:${p.line}</code> <span className="muted">${p.why}</span></li>`)}</ul>`}</details>`;
   }
@@ -671,6 +672,11 @@
 
   // ---------------------------------------------------------------- app
   const WORK = ["review", "finding", "fix", "fixes", "bulk", "patterns", "orphans", "tests"];
+  function Language({ toast }) {
+    const { now, all } = window.AIGIT_LANG;
+    const pick = (code) => api("POST", "/lang", { language: code }).then(() => location.reload()).catch((e) => toast(e.message, true));
+    return html`<span className="langs" role="group" aria-label="Lingua">${Object.keys(all).map((c) => html`<button key=${c} type="button" translate="no" lang=${c} title=${all[c]} aria-label=${all[c]} aria-pressed=${c === now} onClick=${() => c !== now && pick(c)}>${c.toUpperCase()}</button>`)}</span>`;
+  }
   function App() {
     const route = useRoute();
     const [st] = useLoad(() => api("GET", "/state"), []);
@@ -681,7 +687,7 @@
     const page = route.page;
     const section = { finding: "review", fix: "fixes" }[page] || page;
     return html`<div>
-      <header className="top"><span className="brand">aigit</span><span className="repo">${state ? state.repo + (state.branch ? " · " + state.branch : "") : ""}</span></header>
+      <header className="top"><span className="brand">aigit</span><span className="repo">${state ? state.repo + (state.branch ? " · " + state.branch : "") : ""}</span><${Language} toast=${toast} /></header>
       <nav className="tabs" aria-label="Sezioni">
         <a href="#/" aria-current=${WORK.includes(page) ? "page" : undefined}><span aria-hidden="true">▤</span>Problemi</a>
         <a href="#/new" aria-current=${["new", "run"].includes(page) ? "page" : undefined}><span aria-hidden="true">▶</span>Nuova</a>

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import markdown as mdlib
 
-from .. import diffview
+from .. import diffview, lang
 
 from ..sarif import to_sarif
 
@@ -198,7 +198,7 @@ def export(store, review_id: int, cfg: dict, fmt: str, out: Path | None = None) 
     else:
         stem = f"review-{review_id}"
     out_dir.mkdir(parents=True, exist_ok=True)
-    md = document.build(store, review_id, cfg)
+    md = lang.document(document.build(store, review_id, cfg))
     title = md.splitlines()[0].lstrip("# ").strip()
     browser = find_browser(cfg.get("report", {}).get("browser", ""))
     rows = store.finding_dicts(review_id)

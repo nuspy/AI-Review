@@ -5,6 +5,7 @@ import json
 import sys
 import time
 
+from .lang import print  # noqa: A004
 from . import config as cfgmod
 from . import testgen
 from .llm import LlmGateway

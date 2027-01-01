@@ -26,7 +26,7 @@ aigit = "aigit.cli:main"
 
 [tool.setuptools.package-data]
 "aigit.report" = ["vendor/*.js"]
-"aigit" = ["lenses/*.md", "skill/SKILL.md"]
+"aigit" = ["lenses/*.md", "skill/SKILL.md", "lang/*.json"]
 "aigit.gui" = ["static/*.html", "static/*.css", "static/*.js", "static/vendor/*.js"]
 
 [tool.setuptools.packages.find]

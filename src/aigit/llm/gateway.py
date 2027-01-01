@@ -12,6 +12,7 @@ import time
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
+from .. import lang
 from .redact import MASK, MASK_NOTE
 
 ROLES = ("triage", "review", "judge", "fix", "study")
@@ -139,6 +140,7 @@ class LlmGateway:
                  max_tokens: int | None = None, use_cache: bool = True, version: str = "1", as_json: bool = False,
                  timeout_s: float | None = None) -> LlmResult:
         res = self.resolve(role)
+        system = lang.asked_of_model(system)
         if MASK in user:
             system = f"{system}\n\n{MASK_NOTE}"
         key = hashlib.sha256(json.dumps([res.model, role, lens, version, system, user]).encode()).hexdigest()

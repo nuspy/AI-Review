@@ -5,7 +5,7 @@ import datetime as dt
 import json
 from pathlib import Path
 
-from .. import gitutil
+from .. import gitutil, lang
 from . import imports, mermaid
 from .mermaid import SEV_NAMES
 
@@ -370,7 +370,7 @@ def build(store, review_id: int, cfg: dict) -> str:
 def generate(store, review_id: int, cfg: dict) -> Path:
     rdir = store.repo / cfg.get("report", {}).get("dir", ".aigit/reports")
     rdir.mkdir(parents=True, exist_ok=True)
-    text = build(store, review_id, cfg)
+    text = lang.document(build(store, review_id, cfg))
     p = rdir / f"review-{review_id}.md"
     p.write_text(text, encoding="utf-8")
     (rdir / "latest.md").write_text(text, encoding="utf-8")

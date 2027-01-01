@@ -13,8 +13,9 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from ..lang import print  # noqa: A004
 from .. import config as cfgmod
-from .. import gitutil, plan as planmod, spec as specmod
+from .. import gitutil, lang, plan as planmod, spec as specmod
 from ..llm import LlmGateway
 from ..models import Severity
 from ..store import Store
@@ -55,7 +56,17 @@ def create_app(repo: Path, token: str | None = None, host: str = "127.0.0.1", po
     @app.get("/", response_class=HTMLResponse)
     def index():
         html = (STATIC / "index.html").read_text(encoding="utf-8")
-        return html.replace("__AIGIT_TOKEN__", token).replace("__AIGIT_REPO__", repo.name)
+        now = lang.current()
+        words = json.dumps({"now": now, "all": lang.LANGS, "words": lang.catalogue(now)}, ensure_ascii=False).replace("</", "<\\/")
+        html = html.replace('<html lang="it">', f'<html lang="{now}">').replace("Caricamento…", lang.tr("Caricamento…")).replace("__AIGIT_REPO__", repo.name)
+        return html.replace("__AIGIT_TOKEN__", token).replace("__AIGIT_LANG__", words)
+
+    @app.post("/api/lang")
+    async def language(request: Request):
+        try:
+            return {"language": lang.choose(str((await request.json()).get("language", "")))}
+        except (ValueError, AttributeError) as e:
+            fail(400, str(e))
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 

@@ -5,6 +5,7 @@ import json
 import sys
 from pathlib import Path
 
+from .lang import print  # noqa: A004
 from . import config as cfgmod
 from .store import Store
 from .tickets import actions, criteria as crit, db, events, keys as keymod, messages, reconcile, stage as tstage, study

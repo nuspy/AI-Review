@@ -1,5 +1,6 @@
 """La pagina aperta in un browser vero: si premono i bottoni e si guarda cosa arriva al programma e cosa cambia nel progetto."""
 import json
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -204,6 +205,7 @@ def test_a_written_test_is_accepted_and_another_refused(gui):
 def test_a_setting_changed_on_the_page_is_kept(gui):
     b, url, proj, *_ = gui                                                 # noqa: F811
     b.open(url + "settings")
+    b.see("label input[type=checkbox]", css=True)
     before = (proj / ".aigit" / "config.yml").read_text(encoding="utf-8")
     label = b.js("const e = [...document.querySelectorAll('label.check, label')].find((x) => x.querySelector('input[type=checkbox]') && !x.querySelector('input').disabled && x.offsetParent); return e.innerText.trim()")
     b.press(label)
@@ -232,3 +234,35 @@ def test_the_block_of_corrections_is_looked_at_unticked_and_written_in_one_go(gu
     b.press("Sì, applicale")
     b.see("correzioni scritte in 1 file")
     assert b.calls("POST", "/bulk/apply")[-1]["force"] in (True, False) and "json" not in (proj / "extra.py").read_text()
+
+
+ITALIAN = r"[àèìòù]|\b(il|lo|gli|della|delle|degli|che|non|sono|nessun\w*|ogni|nella|nel|una|questo|questa|senza|perché)\b"
+
+
+def test_the_page_in_english_has_no_italian_left_and_goes_back(gui, monkeypatch, tmp_path):
+    from aigit import lang
+    b, url, *_ , finding = gui
+    monkeypatch.delenv("AIGIT_LANG")
+    monkeypatch.setenv("AIGIT_HOME", str(tmp_path / "home"))
+    lang.choose("it")
+    try:
+        b.open(url)
+        b.press("EN")
+        b.see("Settings")
+        assert lang.current() == "en"
+        left = {}
+        for s in [*SECTIONS, f"finding/{finding}"]:
+            b.open(url + s)
+            time.sleep(0.6)
+            b.js("document.querySelectorAll('details').forEach((d) => { d.open = true; }); return 1")
+            time.sleep(0.2)
+            text = b.js("""return [...document.querySelectorAll('main *, nav *')].filter((e) => !e.closest('code, pre, textarea, .aig-code'))
+              .flatMap((e) => [...[...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent), e.title, e.placeholder, e.getAttribute('aria-label')]).filter((x) => x && x.trim())""")
+            bad = sorted({t.strip()[:160] for t in text if re.search(ITALIAN, t, re.I)})
+            if bad:
+                left[s] = bad
+        assert not left, json.dumps(left, ensure_ascii=False, indent=1)
+        b.press("IT")
+        b.see("Impostazioni")
+    finally:
+        lang._now["lang"] = ""
