@@ -1,0 +1,97 @@
+"""Rileggere le segnalazioni gia' trovate: il modello segue il caso di ognuna nel codice di oggi, conferma quelle vere e mette da parte i falsi allarmi con il motivo.
+
+Serve per quelle che nessuno ha ancora giudicato, comprese le piccole: cosi' ogni segnalazione finisce corretta o scartata, e non torna alla prossima analisi."""
+from __future__ import annotations
+
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from . import gitutil, index
+from .graph import CodeGraph
+from .llm import stage
+from .llm.gateway import LlmBadResponse, LlmUnavailable
+from .llm.redact import is_sensitive_file, redact
+from .llm.units import build_units
+from .models import STATUS_FALSE_POSITIVE, STATUS_FIXED, STATUS_OPEN, Severity
+from .places import GONE, Finder
+
+
+def waiting(store, *, min_severity: str = "info", again: bool = False, fingerprints: list[str] | None = None) -> list[dict]:
+    """Le segnalazioni aperte del modello senza un giudizio (con `again` tutte)."""
+    floor, out = int(Severity.parse(min_severity)), []
+    for p in store.problems():
+        if not p["source"].startswith("llm:"):
+            continue
+        f = store.finding_by_fp(p["fingerprint"])
+        if f is None or f["status"] != STATUS_OPEN or f["severity"] < floor or not (again or fingerprints) and (f["extra"].get("judge") or {}).get("case"):
+            continue
+        if fingerprints and not any(p["fingerprint"].startswith(x) for x in fingerprints):
+            continue
+        out.append(f)
+    return out
+
+
+def reread(store, gw, cfg: dict, repo: Path, rows: list[dict], on_event=None, stop=lambda: False) -> dict:
+    """Un pezzo di codice per domanda, con tutte le sue segnalazioni. Torna quante confermate, scartate, incerte, sparite."""
+    ok, why = gw.available("judge")
+    if not ok:
+        raise LlmUnavailable(why)
+    tell = on_event or (lambda _e: None)
+    lcfg, lock = cfg["llm"], threading.Lock()
+    graph = CodeGraph.build(repo, gitutil.tracked_files(repo), cfg["paths"]["exclude"])
+    finder = Finder(repo)
+    out = {"confirmed": 0, "refuted": 0, "uncertain": 0, "gone": 0, "failed": []}
+    by_file: dict[str, list[tuple[dict, int, int]]] = {}
+    for f in rows:
+        place = index.where(store, finder, f["fingerprint"])
+        if place is None or place.state == GONE or is_sensitive_file(place.file):
+            out["gone"] += 1
+            store.mark(f["fingerprint"], STATUS_FIXED, "il codice di cui parlava non c'e' piu'")
+            continue
+        by_file.setdefault(place.file, []).append((f, place.start, place.end))
+    jobs = []
+    for file, xs in sorted(by_file.items()):
+        units, _ = build_units(repo, [file], {file: {a for _, a, _ in xs}}, max_lines=int(lcfg.get("max_unit_lines", 150)), max_units=10 ** 6)
+        left = sorted(xs, key=lambda x: x[1])
+        for u in sorted(units, key=lambda u: u.end - u.start):
+            mine = [x for x in left if u.start <= x[1] <= u.end]
+            left = [x for x in left if x not in mine]
+            jobs += [(u, mine[i:i + 8]) for i in range(0, len(mine), 8)]
+    total = sum(len(xs) for _, xs in jobs)
+    tell({"event": "reread_start", "findings": total})
+    done = [0]
+    silent = [0]
+
+    def one(job) -> None:
+        u, xs = job
+        if stop() or silent[0] >= 3:
+            return
+        related = stage.related_code(graph, repo, cfg, u)
+        claims = [{"topic": f["extra"].get("lens", ""), "start": a, "end": b, "severity": Severity(f["severity"]).label, "message": f["message"], "evidence": f.get("evidence") or ""} for f, a, b in xs]
+        got, said = [], ""
+        try:
+            got = stage.ask_judge(gw, cfg, repo, graph, u, claims, related, lambda t: redact(t)[0])
+            silent[0] = 0
+        except LlmUnavailable as e:
+            said = str(e)
+            silent[0] = 0 if isinstance(e, LlmBadResponse) else silent[0] + 1
+        with lock:
+            rows_ = []
+            for (f, a, _), j in zip(xs, got, strict=False):
+                out[{"confirm": "confirmed", "refute": "refuted", "uncertain": "uncertain"}[j["verdict"]]] += 1
+                store.judged(f["fingerprint"], j)
+                if j["verdict"] == "refute":
+                    store.mark(f["fingerprint"], STATUS_FALSE_POSITIVE, "falso allarme: " + j["reason"])
+                rows_.append({"fingerprint": f["fingerprint"], "line": a, "message": f["message"][:300], "severity": j.get("severity") or Severity(f["severity"]).label, "verdict": j["verdict"], "reason": j["reason"]})
+            if said:
+                out["failed"].append({"file": u.file, "line": u.start, "why": said})
+            done[0] += len(xs)
+            tell({"event": "reread", "done": done[0], "total": total, "file": u.file, "symbol": u.symbol, "judged": rows_, **({"why": said} if said else {})})
+    t0 = time.time()
+    with ThreadPoolExecutor(max_workers=max(1, int(lcfg.get("workers", 1)))) as pool:
+        list(pool.map(one, jobs))
+    if silent[0] >= 3:
+        out["stopped"] = out["failed"][-1]["why"]
+    return {**out, "seconds": round(time.time() - t0)}

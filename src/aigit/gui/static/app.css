@@ -183,3 +183,9 @@ details.acc > summary { flex-wrap: nowrap; }
   ul.plain > li.row.top { flex-wrap: wrap; } ul.plain > li.row.top > .grow { flex: 1 1 60%; }
   ul.plain > li.row.top > button { margin-left: auto; }
 }
+
+/* correzioni in blocco */
+.bulk .plain > li { border-top: 1px solid var(--line); padding: 8px 0; }
+pre.code.minus, pre.code.plus { margin: 2px 0; padding: 4px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+pre.code.minus { background: var(--aig-del-bg); } pre.code.plus { background: var(--aig-add-bg); }
+.bulk-bar { margin: 12px 0; border: 1px solid var(--line); border-radius: 8px; align-items: center; }

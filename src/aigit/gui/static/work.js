@@ -7,7 +7,7 @@
   const ID = (x) => x.fingerprint.slice(0, 8);
 
   // ---------------------------------------------------------------- sezioni del lavoro
-  const SECTIONS = [["review", "#/", "Problemi"], ["fixes", "#/fixes", "Modifiche proposte"], ["patterns", "#/patterns", "Pattern"], ["orphans", "#/orphans", "Funzioni scollegate"], ["tests", "#/tests", "Test e copertura"]];
+  const SECTIONS = [["review", "#/", "Problemi"], ["fixes", "#/fixes", "Modifiche proposte"], ["bulk", "#/bulk", "Correzioni in blocco"], ["patterns", "#/patterns", "Pattern"], ["orphans", "#/orphans", "Funzioni scollegate"], ["tests", "#/tests", "Test e copertura"]];
   function SubNav({ page }) {
     const box = useRef(null);
     useEffect(() => { const on = box.current && box.current.querySelector("[aria-current]"); if (on && on.scrollIntoView) on.scrollIntoView({ block: "nearest", inline: "center" }); }, [page]);
@@ -15,7 +15,7 @@
   }
 
   // ---------------------------------------------------------------- un lavoro lungo, seguito dal vivo
-  const KIND_IT = { review: "Review", fixes: "Modifiche proposte", tests: "Test da scrivere" };
+  const KIND_IT = { review: "Review", fixes: "Modifiche proposte", tests: "Test da scrivere", bulk: "Correzioni in blocco", reread: "Seconda lettura" };
   const TOOL_IT = { ok: ["✔", "ok"], skipped: ["–", "warn"], error: ["✘", "block"] };
   function useRun(run, onEnd) {
     const [s, setS] = useState(null);
@@ -44,6 +44,7 @@
   function Packet({ p }) {
     if (p.fix) return html`<li className="packet"><div className="row"><span className=${"verd " + p.fix.verification}>${VERD_IT[p.fix.verification]}</span><a href=${"#/fix/" + p.fix.id}><b>Modifica #${p.fix.id}</b></a> <span className="muted">${plural(p.fix.problems.length, "problema", "problemi")} · ${p.fix.files.join(", ")}</span></div><p>${p.fix.explanation}</p></li>`;
     if (p.test) { const st = TEST_ST[p.test.status] || ["?", p.test.status, ""]; return html`<li className="packet"><div className="row"><span className=${"chip " + st[2]}>${st[0]} ${st[1]}</span><b>${p.test.symbol || p.test.criterion}</b> <span className="muted">${p.test.file}</span></div></li>`; }
+    if (p.judged) return html`<li className="packet"><div className="where">${p.file}${p.symbol ? " · " + p.symbol : ""}</div>${p.why && html`<p>${p.why}</p>`}${p.judged.map((j) => html`<div key=${j.fingerprint} className="row top"><span className=${"chip " + ({ confirm: "warn", refute: "ok" }[j.verdict] || "")}>${{ confirm: "vero", refute: "falso allarme" }[j.verdict] || "incerto"}</span><span className="grow">${j.message}<br /><span className="muted">${j.reason}</span></span></div>`)}</li>`;
     if (p.not_fixed !== undefined) return html`<li className="packet"><span className="chip warn">non fatta</span> ${p.not_fixed.why || String(p.not_fixed)}</li>`;
     if (p.not_explained) return html`<li className="packet"><span className="chip warn">non spiegate</span> ${p.not_explained.symbols.join(", ")}: ${p.not_explained.why}</li>`;
     return html`<li className="packet">${p.file && html`<div className="where">${p.file}${p.symbol ? " · " + p.symbol : ""}${p.untested_lines ? ` · ${p.untested_lines} righe mai provate` : ""}</div>`}
@@ -60,8 +61,8 @@
     const title = search ? "Ricerca" : KIND_IT[s.kind], scope = s.scope.replace(/\ball$/, "tutto il progetto");
     const secs = Math.max(0, Math.round((going ? Date.now() / 1000 : s.finished || s.started) - s.started));
     const long = secs < 90 ? `${secs} s` : `${Math.round(secs / 60)} min`;
-    const bar = s.units || s.changes || s.tests_written;
-    const what = s.units ? "pezzi di codice letti dal modello" : s.changes ? "modifiche" : "test";
+    const bar = s.units || s.changes || s.tests_written || s.reread;
+    const what = s.units ? "pezzi di codice letti dal modello" : s.changes ? "modifiche" : s.reread ? "segnalazioni" : "test";
     return html`<section className="card run" aria-label=${title}>
       <div className="row"><b className="grow">${title} <span className="muted">${scope}</span></b>
         ${going ? html`<button onClick=${() => api("POST", `/runs/${s.run}/stop`).then((x) => { setS(x); toast("Fermato. Quello che il modello ha già detto resta."); if (onEnd) onEnd(x); }).catch((e) => toast(e.message, true))}>■ Ferma</button>` : ""}</div>
@@ -72,6 +73,8 @@
         ${s.tools.filter((t) => t.state !== "ok" && t.reason).map((t) => html`<p key=${t.name} className="muted small"><b>${t.name}</b> non ha girato: ${t.reason}</p>`)}`}
       ${!going && s.state === "done" && !search && s.review_id && html`<p className="row"><b>${s.blocked ? "Push bloccato" : "Push consentito"}</b> <span>${plural(s.findings_total, "problema", "problemi")}</span> <a className="btn primary" href=${"#/review/" + s.review_id}>Apri i risultati</a></p>`}
       ${!going && s.kind === "fixes" && s.state === "done" && html`<p>${plural(s.proposed.length, "modifica nuova", "modifiche nuove")}${s.redone.length ? `, ${s.redone.length} rifatte` : ""}${s.failed.length ? `, ${s.failed.length} non riuscite` : ""}${s.nothing_left ? `, ${s.nothing_left} già a posto` : ""}.</p>`}
+      ${!going && s.kind === "reread" && s.state === "done" && html`<p>${s.confirmed} confermate, <b>${plural(s.refuted, "falso allarme messo da parte", "falsi allarmi messi da parte")}</b>, ${s.uncertain} incerte.</p>`}
+      ${!going && s.kind === "bulk" && s.state === "done" && html`<p>${plural(s.found, "correzione", "correzioni")}, ${s.ticked} con la spunta${s.unticked ? `, ${s.unticked} senza` : ""}.</p>`}
       ${!going && s.kind === "tests" && (s.notes || []).map((n, i) => html`<p key=${i} className="muted">${n}</p>`)}
       ${packets.length > 0 && html`<details open=${going || undefined}><summary>Appena arrivati (${packets.length})</summary><ul className="packets">${packets.map((p, i) => html`<${Packet} key=${packets.length - i} p=${p} />`)}</ul></details>`}
     </section>`;
@@ -88,7 +91,7 @@
   function RunningElsewhere({ page }) {
     const [r, setR] = useState(null);
     useEffect(() => { const go = () => api("GET", "/runs").then((d) => setR(d.runs[0] && d.runs[0].state === "running" ? d.runs[0] : null)).catch(() => {}); go(); const t = setInterval(go, 5000); return () => clearInterval(t); }, []);
-    if (!r || ["run", "new", "fixes", "patterns", "orphans", "tests"].includes(page)) return null;
+    if (!r || ["run", "new", "review", "fixes", "bulk", "patterns", "orphans", "tests"].includes(page)) return null;
     return html`<a className="running" href=${"#/run/" + r.run}>${spin} ${KIND_IT[r.kind]} in corso: <b>${r.scope}</b> — segui</a>`;
   }
 
@@ -222,6 +225,61 @@
         return html`<li key=${f.id} className=${"finding s" + worst + (["proposed", "partial", "stale"].includes(f.status) ? "" : " grey")}><a className="item" href=${"#/fix/" + f.id}>
           <div className="row"><b>#${f.id}</b><span className=${"verd " + f.verification}>${VERD_IT[f.verification]}</span><span className=${"chip " + st[1]}>${st[0]}</span>${f.problems.length > 1 && html`<span className="chip">${f.problems.length} problemi insieme</span>`}${(f.same_code_as || []).length > 0 && html`<span className="chip">vicina a ${f.same_code_as.map((n) => "#" + n).join(", ")}</span>`}</div>
           <div className="where">${f.files.join(", ")}</div><p className="msg">${f.explanation || (f.problems[0] && f.problems[0].message)}</p>${f.reason && html`<p className="muted small" style=${{ margin: 0 }}>${f.reason}</p>`}</a></li>`; })}</ul></div>`;
+  }
+
+  // ---------------------------------------------------------------- seconda lettura delle segnalazioni mai giudicate
+  function RereadCard({ toast, onEnd }) {
+    const [s, reload] = useLoad(() => api("GET", "/reread"), []);
+    const [job, start] = useJob(toast, (r) => r.kind === "reread", () => { reload(); if (onEnd) onEnd(); });
+    const n = s.data ? s.data.waiting : 0;
+    if (!n && !job) return null;
+    return html`<div>${n > 0 && html`<section className="card"><div className="row"><span className="grow"><b>${plural(n, "segnalazione non è mai stata ricontrollata", "segnalazioni non sono mai state ricontrollate")}.</b> <span className="muted">Il modello segue ognuna nel codice e mette da parte i falsi allarmi, con il motivo.</span></span>
+      <button onClick=${() => start({ kind: "reread" })}>Ricontrollale</button></div></section>`}${job}</div>`;
+  }
+
+  // ---------------------------------------------------------------- correzioni in blocco
+  function Tick({ items, label, onPick, busy }) {
+    const box = useRef(null);
+    const n = items.filter((x) => x.on).length;
+    useEffect(() => { if (box.current) box.current.indeterminate = n > 0 && n < items.length; }, [n, items.length]);
+    return html`<label className="check"><input ref=${box} type="checkbox" checked=${n === items.length} disabled=${busy} onChange=${() => onPick(items, n < items.length)} /> ${label}</label>`;
+  }
+  function BulkGroup({ title, what, items, onPick, busy }) {
+    const [shown, setShown] = useState(20);
+    const on = items.filter((x) => x.on).length;
+    return html`<section className="card bulk"><div className="row"><${Tick} items=${items} busy=${busy} onPick=${onPick} label=${html`<b>${title}</b>`} /><span className="muted grow">${what}</span><span className="chip">${on} di ${items.length}</span></div>
+      <details><summary>Guardale una per una</summary><ul className="plain">${items.slice(0, shown).map((x) => html`<li key=${x.id} className=${"bulk-item" + (x.on ? "" : " grey")}>
+        <label className="check"><input type="checkbox" checked=${x.on} disabled=${busy} onChange=${() => onPick([x], !x.on)} /> <span className="where">${x.file}:${x.line}</span></label>
+        ${x.kind === "proved" ? html`<p>${x.message} <a href=${"#/fix/" + x.fix}>Guarda la modifica #${x.fix}</a></p>` : html`<p className="muted small">${x.message}</p><pre className="code minus">${x.before || " "}</pre><pre className="code plus">${x.after || "(tolta)"}</pre>`}
+        ${x.why && !x.on && html`<p><span className="chip warn">senza spunta</span> ${x.why}</p>`}</li>`)}</ul>
+      ${items.length > shown && html`<button onClick=${() => setShown(shown + 50)}>Mostra altre (${items.length - shown})</button>`}</details></section>`;
+  }
+  function BulkPage({ toast }) {
+    const [s, reload, setData] = useLoad(() => api("GET", "/bulk"), []);
+    const [job, start] = useJob(toast, (r) => r.kind === "bulk", reload);
+    const [busy, setBusy] = useState(false);
+    const [sure, setSure] = useState(false);
+    const d = s.data, items = (d && d.items) || [];
+    const on = items.filter((x) => x.on), risky = on.filter((x) => !x.passed), off = items.filter((x) => !x.on && x.why);
+    const act = (fn, ok) => { setBusy(true); return fn().then((x) => { setData(x); if (ok) toast(ok(x)); }).catch((e) => toast(e.message, true)).finally(() => { setBusy(false); setSure(false); }); };
+    const pick = (xs, v) => act(() => api("POST", "/bulk/choose", { ids: xs.map((x) => x.id), on: v }));
+    const groups = {};
+    items.filter((x) => x.kind === "formal").forEach((x) => { (groups[x.tool + " " + x.rule] = groups[x.tool + " " + x.rule] || []).push(x); });
+    const proved = items.filter((x) => x.kind === "proved");
+    return html`<div><h1>Correzioni in blocco</h1>
+      <p className="muted">Quelle che si possono applicare tutte in un colpo: le formali, calcolate dagli strumenti e che non cambiano cosa fa il programma, e le modifiche del modello che hanno passato ogni prova. Il blocco intero si prova in una copia del progetto: a chi rompe un test si toglie la spunta.</p>
+      <section className="card"><div className="row"><button className=${items.length ? "" : "primary"} onClick=${() => start({ kind: "bulk" })}>⌕ ${items.length ? "Cerca di nuovo" : "Cerca e prova le correzioni"}</button>
+        ${items.length > 0 && html`<span className="muted">${d.tried.state === "passed" ? `Provate insieme: ${d.tried.detail}, nessuno rotto.` : `Non provate con i test: ${d.tried.detail}.`}</span>`}</div></section>
+      ${job}
+      ${s.error && html`<p className="banner">${s.error}</p>`}
+      ${d && !items.length && html`<p className="muted">${d.made ? "Niente da applicare." : "Non le hai ancora cercate."}</p>`}
+      ${items.length > 0 && html`<div className="fix-actions bulk-bar" role="status">${sure
+        ? html`<span className="row grow"><span>${risky.length ? `${risky.length} non hanno passato le prove. Applico lo stesso? ` : ""}Scrivo ${on.length} correzioni in ${new Set(on.flatMap((x) => x.files)).size} file, senza commit.</span>
+            <button className="primary" disabled=${busy} onClick=${() => act(() => api("POST", "/bulk/apply", { force: risky.length > 0 }), (x) => `${x.done.applied} correzioni scritte in ${x.done.files.length} file`)}>${busy ? spin : ""} Sì, applicale</button><button onClick=${() => setSure(false)}>No</button></span>`
+        : html`<button className="primary" disabled=${busy || !on.length} onClick=${() => setSure(true)}>✔ Applica le ${on.length} con la spunta</button><span className="muted">su ${items.length}</span>`}</div>`}
+      ${off.length > 0 && html`<p className="banner">${plural(off.length, "correzione è rimasta", "correzioni sono rimaste")} senza spunta: il motivo è accanto a ognuna.</p>`}
+      ${proved.length > 0 && html`<${BulkGroup} title="Modifiche del modello verificate" what="ognuna ha passato tutte le prove" items=${proved} onPick=${pick} busy=${busy} />`}
+      ${Object.keys(groups).sort((a, b) => groups[b].length - groups[a].length).map((k) => html`<${BulkGroup} key=${k} title=${k} what=${groups[k][0].message} items=${groups[k]} onPick=${pick} busy=${busy} />`)}</div>`;
   }
 
   // ---------------------------------------------------------------- pattern e funzioni scollegate
@@ -400,5 +458,5 @@
 
   function RunPage({ id, toast }) { return html`<div><h1>Lavoro #${id}</h1><${RunCard} key=${id} run=${id} toast=${toast} /></div>`; }
 
-  Object.assign(window.Aigit, { SubNav, RunningElsewhere, RunPage, FixView, FixesPage, StructurePage, TestsPage, NewReviewPage, PatternBody, OrphanBody, FST });
+  Object.assign(window.Aigit, { plural, SubNav, RunningElsewhere, RunPage, FixView, FixesPage, BulkPage, RereadCard, StructurePage, TestsPage, NewReviewPage, PatternBody, OrphanBody, FST });
 })();

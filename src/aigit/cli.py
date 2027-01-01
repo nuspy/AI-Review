@@ -479,6 +479,112 @@ def cmd_structure(args) -> int:
         store.close()
 
 
+def _bulk_summary(d: dict) -> dict:
+    on = [x for x in d["items"] if x["on"]]
+    return {"found": len(d["items"]), "ticked": len(on), "proved": sum(x["kind"] == "proved" for x in d["items"]), "unticked": [{k: x[k] for k in ("id", "rule", "file", "line", "why")} for x in d["items"] if not x["on"]],
+            "tried": {k: v for k, v in d["tried"].items() if k != "tests"}}
+
+
+def cmd_bulk(args) -> int:
+    """`aigit bulk`: le correzioni sicure, provate insieme, da applicare in un colpo."""
+    from . import bulk
+    repo = _repo(args)
+    store = Store(repo)
+    try:
+        cfg = cfgmod.override(cfgmod.load(repo), getattr(args, "set", None) or [])
+        if args.what == "find":
+            sc = _parse_scope(repo, args.scope, cfg)
+            write, close = _writer(args.live)
+
+            def say(text: str) -> None:
+                if write:
+                    write({"event": "note", "text": text})
+                elif not args.json:
+                    print(text, file=sys.stderr, flush=True)
+            try:
+                d = bulk.find(repo, cfg, store, sc, say)
+            finally:
+                close()
+        elif args.what in ("on", "off"):
+            d = bulk.load(repo)
+            ids = [x["id"] for x in d["items"] if x["id"] in args.id or x["rule"] in args.id or x["file"] in args.id]
+            if not ids:
+                raise ValueError("nessuna correzione con questi numeri, regole o file")
+            d = bulk.choose(repo, ids, args.what == "on")
+        elif args.what == "apply":
+            r = bulk.apply(repo, cfg, store, rules=args.rule, force=args.force)
+            redo = _redo(repo, cfg, store)
+            print(json.dumps({"ok": True, **r, "committed": False, "redo": redo}, indent=2) if args.json else
+                  f"{r['applied']} correzioni scritte in {len(r['files'])} file, nessun commit: guarda `git diff`" + (f"\n{r['look_again']} altre negli stessi file: rilancia `aigit bulk find`" if r["look_again"] else ""))
+            return 0
+        else:
+            d = bulk.load(repo)
+        if args.json:
+            print(json.dumps(_bulk_summary(d) if args.what != "list" else d, indent=2, ensure_ascii=False))
+            return 0
+        for x in d["items"]:
+            print(f"  [{'x' if x['on'] else ' '}] {x['id']:>4} {x['rule'] or 'modello':<8} {x['file']}:{x['line']}  {x['message'][:110]}" + (f"\n           {x['why']}" if x["why"] and not x["on"] else ""))
+        s = _bulk_summary(d)
+        print(f"{s['found']} correzioni, {s['ticked']} con la spunta. Prova: {d['tried'].get('state', '-')} ({d['tried'].get('detail', '')}).\nPer toglierne: aigit bulk off NUMERO|REGOLA|FILE. Per applicarle tutte: aigit bulk apply")
+        return 0
+    except ValueError as e:
+        print(json.dumps({"ok": False, "error": str(e)}) if args.json else str(e), file=sys.stdout if args.json else sys.stderr)
+        return 1
+    finally:
+        store.close()
+
+
+def cmd_reach(args) -> int:
+    """`aigit reach FILE:RIGA`: fin dove arriva quel pezzo di codice nel progetto."""
+    from . import reach
+    from .graph import CodeGraph
+    repo, cfg = _repo(args), cfgmod.load(_repo(args))
+    file, _, rest = args.where.replace("\\", "/").rpartition(":")
+    a, _, b = rest.partition("-")
+    if not file or not a.isdigit() or b and not b.isdigit() or not (repo / file).is_file():
+        print("serve FILE:RIGA o FILE:DA-A, con un file del progetto", file=sys.stderr)
+        return 2
+    graph = CodeGraph.build(repo, gitutil.tracked_files(repo), cfg["paths"]["exclude"])
+    uses = reach.reach(repo, graph, file, int(a), int(b or a), most=args.top)
+    if args.json:
+        print(json.dumps({"uses": reach.rows(repo, uses), "more": uses.more}, indent=2, ensure_ascii=False))
+        return 0
+    for r in reach.rows(repo, uses):
+        print(f"  {r['file']}:{r['line']}  {r['symbol'] or '(livello del file)'}  {r['how']} «{r['name']}»\n      {r['text']}")
+    print(f"{len(uses)} punti" + (f", altri {uses.more} oltre il tetto (--top)" if uses.more else ""))
+    return 0
+
+
+def cmd_reread(args) -> int:
+    """`aigit reread`: le segnalazioni gia' trovate e mai giudicate si rileggono; i falsi allarmi si mettono da parte."""
+    from . import reread
+    from .llm import LlmGateway
+    from .llm.gateway import LlmUnavailable
+    repo = _repo(args)
+    store = Store(repo)
+    write, close = _writer(args.live)
+    try:
+        cfg = cfgmod.override(cfgmod.load(repo), args.set or [])
+        rows = reread.waiting(store, min_severity=args.min_severity, again=args.again, fingerprints=args.problem)
+        rows = [r for r in rows if (args.file or "") in r["file"]][:args.limit or None]
+
+        def say(e: dict) -> None:
+            if write:
+                write(e)
+            elif not args.json and e["event"] == "reread":
+                print(f"  {e['done']}/{e['total']} {e['file']} " + ", ".join(x["verdict"] for x in e["judged"]), flush=True)
+        out = reread.reread(store, LlmGateway(cfg, store), cfg, repo, rows, on_event=say)
+        print(json.dumps(out, indent=2, ensure_ascii=False) if args.json else
+              f"{out['confirmed']} confermate, {out['refuted']} falsi allarmi messi da parte, {out['uncertain']} incerte, {out['gone']} il cui codice non c'e' piu'" + (f", {len(out['failed'])} pezzi senza risposta" if out["failed"] else ""))
+        return 0
+    except (LlmUnavailable, ValueError) as e:
+        print(json.dumps({"error": str(e)}) if args.json else str(e), file=sys.stdout if args.json else sys.stderr)
+        return 1
+    finally:
+        close()
+        store.close()
+
+
 def cmd_coverage(args) -> int:
     from . import coverage_gaps
     repo = _repo(args)
@@ -990,6 +1096,37 @@ def build_parser() -> argparse.ArgumentParser:
             a.add_argument("--all", action="store_true", help="anche quelle che e' meglio lasciare come sono e quelle chiuse")
             a.add_argument("--json", action="store_true")
         s.set_defaults(fn=cmd_structure)
+    s = sub.add_parser("reach", help="fin dove arriva un pezzo di codice: chi lo usa, chi usa quelli, lo stato e i nomi che condivide con altri file")
+    s.add_argument("where", metavar="FILE:RIGA", help="o FILE:DA-A")
+    s.add_argument("--top", type=int, default=60)
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_reach)
+    s = sub.add_parser("reread", help="rilegge le segnalazioni gia' trovate e mai giudicate: conferma le vere, mette da parte i falsi allarmi con il motivo")
+    s.add_argument("--min-severity", default="info", choices=["info", "low", "medium", "high", "critical"])
+    s.add_argument("--problem", action="append", help="solo questa (inizio del fingerprint, ripetibile)")
+    s.add_argument("--file", help="solo quelle con questo testo nel percorso")
+    s.add_argument("--limit", type=int, default=0, help="quante al massimo")
+    s.add_argument("--again", action="store_true", help="anche quelle gia' giudicate")
+    s.add_argument("--set", action="append", metavar="VOCE=VALORE")
+    s.add_argument("--live", metavar="FILE", help="scrive qui i giudizi appena arrivano, una riga JSON per volta")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_reread)
+    s = sub.add_parser("bulk", help="correzioni in blocco: quelle sicure, provate tutte insieme, con una spunta per ognuna")
+    ws = s.add_subparsers(dest="what", required=True)
+    a = ws.add_parser("find", help="le cerca e le prova in una copia del progetto; a quelle che rompono un test toglie la spunta")
+    a.add_argument("--scope", default="all", help="come in `aigit review`")
+    a.add_argument("--set", action="append", metavar="VOCE=VALORE")
+    a.add_argument("--live", metavar="FILE", help="scrive qui a che punto e', una riga JSON per volta")
+    ws.add_parser("list", help="quelle trovate, con prima e dopo (--json)")
+    for name, text in (("on", "mette la spunta"), ("off", "toglie la spunta")):
+        a = ws.add_parser(name, help=text)
+        a.add_argument("id", nargs="+", help="numero, regola (es. F401) o file")
+    a = ws.add_parser("apply", help="scrive nel progetto tutte quelle con la spunta; non committa")
+    a.add_argument("--rule", action="append", help="solo quelle di questa regola (ripetibile)")
+    a.add_argument("--force", action="store_true", help="anche quelle che non hanno passato le prove")
+    for a in ws.choices.values():
+        a.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_bulk)
     s = sub.add_parser("coverage", help="cosa i test non eseguono: per cartella, per file, per funzione (Python)")
     s.add_argument("--run", action="store_true", help="esegue prima i test del progetto e rimisura")
     s.add_argument("--file", help="solo i file con questo testo nel percorso")

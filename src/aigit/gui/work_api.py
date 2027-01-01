@@ -9,7 +9,7 @@ from pathlib import Path
 
 from fastapi import Body, Depends, FastAPI
 
-from .. import changes, coverage_gaps, fixes, runs, structure
+from .. import bulk, changes, coverage_gaps, fixes, runs, structure
 from .. import config as cfgmod
 from ..llm import LlmGateway
 from ..llm.gateway import LlmUnavailable
@@ -38,7 +38,7 @@ def register(app: FastAPI, repo: Path, ctx, fail, build_scope, check) -> None:
     # ------------------------------------------------------------------ lavori
     @app.post("/api/runs")
     def run_start(body: dict = Body(...), c=Depends(ctx)):
-        """`kind`: review, patterns, orphans, coverage, fixes, tests."""
+        """`kind`: review, patterns, orphans, coverage, fixes, tests, bulk, reread."""
         cfg, _ = c
         kind = body.get("kind")
         if kind == "review":
@@ -65,6 +65,11 @@ def register(app: FastAPI, repo: Path, ctx, fail, build_scope, check) -> None:
                            [kind, "find", "--scope", spec, *(["--no-model"] if body.get("no_model") else []), *(["--deep"] if body.get("deep") and kind == "patterns" else [])])
         if kind == "coverage":
             return started(runs.start, repo, "review", "copertura dei test", ["coverage", "--run"])
+        if kind == "reread":
+            return started(runs.start, repo, "reread", "quelle mai giudicate", ["reread"])
+        if kind == "bulk":
+            spec = scope_of({"spec": body.get("spec") or "all"}, cfg)
+            return started(runs.start, repo, "bulk", spec, ["bulk", "find", "--scope", spec])
         if kind == "fixes":
             floor, chosen = body.get("min_severity", "low"), body.get("fingerprints") or []
             if floor not in [s.label for s in Severity] or not isinstance(chosen, list) or not all(isinstance(x, str) and x.isalnum() for x in chosen):
@@ -101,6 +106,11 @@ def register(app: FastAPI, repo: Path, ctx, fail, build_scope, check) -> None:
     @app.post("/api/runs/{run}/stop")
     def run_stop(run: int):
         return runs.stop(find(run))
+
+    @app.get("/api/reread")
+    def reread_waiting(c=Depends(ctx)):
+        from .. import reread
+        return {"waiting": len(reread.waiting(c[1]))}
 
     # ------------------------------------------------------------------ modifiche proposte
     def view(store, cfg: dict, fix_id: int) -> dict:
@@ -212,6 +222,38 @@ def register(app: FastAPI, repo: Path, ctx, fail, build_scope, check) -> None:
         except ValueError as e:
             fail(404 if c[1].get_fix(fix_id) is None else 409, str(e))
         return view(c[1], c[0], fix_id)
+
+    # ------------------------------------------------------------------ correzioni in blocco
+    def block(d: dict) -> dict:
+        return {"made": d["made"], "scope": d["scope"], "tried": {**d["tried"], "tests": len(d["tried"].get("tests", []))},
+                "items": [{k: x[k] for k in ("id", "kind", "tool", "rule", "file", "line", "message", "before", "after", "fix", "files", "on", "why", "passed")} for x in d["items"]]}
+
+    @app.get("/api/bulk")
+    def bulk_list():
+        return block(bulk.load(repo))
+
+    @app.post("/api/bulk/choose")
+    def bulk_choose(body: dict = Body(...)):
+        ids = body.get("ids")
+        if not isinstance(ids, list) or not isinstance(body.get("on"), bool):
+            fail(422, "servono «ids» e «on»")
+        try:
+            return block(bulk.choose(repo, [str(x) for x in ids], body["on"]))
+        except ValueError as e:
+            fail(409, str(e))
+
+    @app.post("/api/bulk/apply")
+    def bulk_apply(body: dict = Body(default={}), c=Depends(ctx)):
+        cfg, store = c
+        try:
+            done = bulk.apply(repo, cfg, store, force=bool(body.get("force", False)))
+        except ValueError as e:
+            fail(409, str(e))
+        try:
+            runs.redo_stale(repo, cfg, store)
+        except runs.RunError:
+            pass
+        return {**block(bulk.load(repo)), "done": done}
 
     # ------------------------------------------------------------------ struttura e copertura
     @app.get("/api/structure/{topic}")

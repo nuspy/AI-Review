@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -185,6 +186,43 @@ def apply_fix(repo: str, fix_id: int, even_if_unproven: bool = False) -> dict:
     return _cli(_repo(repo), "fix", "apply", str(int(fix_id)), *(["--force"] if even_if_unproven else []), "--json", timeout=3600)
 
 
+def reread_start(repo: str, min_severity: str = "info", fingerprints: list[str] | None = None, again: bool = False) -> dict:
+    """Read again in the background the model's findings nobody judged yet, the small ones included: the model follows each case through the code and who uses it, confirms the real ones and
+    sets the false alarms aside (status false_positive) with the reason. `again`: also those already judged. Follow it with progress."""
+    args = ["reread", "--min-severity", min_severity, *[x for fp in fingerprints or [] for x in ("--problem", fp)], *(["--again"] if again else [])]
+    return runs.start(_repo(repo), "reread", "segnalazioni scelte" if fingerprints else f"da {min_severity} in su", args)
+
+
+def reach(repo: str, file: str, line: int, last_line: int = 0) -> dict:
+    """How far a piece of code reaches in the whole project: who uses it, who uses those, the state it shares, and the names it agrees on with other files, other languages included
+    (routes, fields, events). Read it before you change a function or say what a problem causes."""
+    return _cli(_repo(repo), "reach", f"{file}:{line}" + (f"-{last_line}" if last_line else ""), "--json")
+
+
+def bulk_start(repo: str, scope: str = "all") -> dict:
+    """Collect in the background the corrections that can be applied all at once: the ones a tool computes and declares safe (Ruff, ESLint, Clippy) and the model's changes that passed
+    every check. The whole set is tried in a copy of the project with the tests; the ones that break something lose their tick, with the reason. Follow it with progress, then read `bulk`."""
+    return runs.start(_repo(repo), "bulk", scope, ["bulk", "find", "--scope", scope])
+
+
+def bulk(repo: str, rule: str = "", file: str = "", only_unticked: bool = False, offset: int = 0, limit: int = 30) -> dict:
+    """The corrections found by bulk_start, each with its tick (`on`), the lines before and after, and why it has no tick."""
+    d = _cli(_repo(repo), "bulk", "list", "--json")
+    rows = [x for x in d["items"] if (not rule or x["rule"] == rule) and file in x["file"] and not (only_unticked and x["on"])]
+    return {"total": len(rows), "ticked": sum(x["on"] for x in d["items"]), "by_rule": dict(Counter(x["rule"] or "model" for x in d["items"])), "tried": {k: v for k, v in d["tried"].items() if k != "tests"},
+            "items": [{k: x[k] for k in ("id", "kind", "rule", "file", "line", "message", "before", "after", "fix", "on", "why")} for x in _page(rows, offset, limit)]}
+
+
+def bulk_tick(repo: str, which: list[str], on: bool) -> dict:
+    """Put or remove the tick of some corrections of the set. `which`: their ids, rules (F401) or files."""
+    return _cli(_repo(repo), "bulk", "on" if on else "off", *which, "--json")
+
+
+def bulk_apply(repo: str, rules: list[str] | None = None, even_if_unproven: bool = False) -> dict:
+    """Write in the project every ticked correction (or only those of `rules`), all in one go. Only when the person said yes. Nothing is committed."""
+    return _cli(_repo(repo), "bulk", "apply", *[x for r in rules or [] for x in ("--rule", r)], *(["--force"] if even_if_unproven else []), "--json")
+
+
 def coverage(repo: str, file: str = "", top: int = 20) -> dict:
     """What the tests do not execute, from the last measure: by folder, by file and by function, the most uncovered first. Empty when it was never measured: coverage_start."""
     return _cli(_repo(repo), "coverage", "--json", "--top", str(int(top)), *(["--file", file] if file else []))
@@ -224,7 +262,7 @@ def lenses(repo: str) -> dict:
 
 
 TOOLS = (review_start, search_start, fixes_start, tests_start, coverage_start, progress, stop, findings, gate, mark_finding, patterns, orphans, propose_fix, fixes, show_fix, revise_fix,
-         reject_fix, apply_fix, coverage, tests, accept_test, discard_test, dependencies, lenses)
+         reject_fix, apply_fix, reread_start, reach, bulk_start, bulk, bulk_tick, bulk_apply, coverage, tests, accept_test, discard_test, dependencies, lenses)
 
 
 def build():

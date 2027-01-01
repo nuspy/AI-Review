@@ -1,7 +1,7 @@
 /* aigit GUI: React (UMD) + htm, nessun passaggio di build: core.js (parti comuni), work.js (lavori, modifiche, struttura, test), questo file (il resto e la pagina).
    Percorsi: #/  #/review/N  #/finding/N  #/fix/N  #/fixes  #/patterns  #/orphans  #/tests  #/run/N  #/new  #/libs  #/tickets  #/settings  #/spec */
 (function () {
-  const { html, TOKEN, SEV_IT, SEV_N, STATUS_IT, VERD_IT, api, useRoute, useLoad, Sev, SubNav, RunningElsewhere, RunPage, FixView, FixesPage, StructurePage, TestsPage, NewReviewPage, PatternBody, OrphanBody } = window.Aigit;
+  const { html, TOKEN, SEV_IT, SEV_N, STATUS_IT, VERD_IT, api, useRoute, useLoad, Sev, plural, SubNav, RunningElsewhere, RunPage, FixView, FixesPage, BulkPage, RereadCard, StructurePage, TestsPage, NewReviewPage, PatternBody, OrphanBody } = window.Aigit;
   const { useState, useEffect, useMemo, useRef, useCallback } = React;
 
   // ---------------------------------------------------------------- finding
@@ -79,9 +79,9 @@
 
   function ReviewPage({ id, reviews, toast }) {
     const rid = id || (reviews[0] && reviews[0].id);
-    const [s] = useLoad(() => (rid ? api("GET", `/reviews/${rid}`) : Promise.resolve(null)), [rid]);
+    const [s, refresh] = useLoad(() => (rid ? api("GET", `/reviews/${rid}`) : Promise.resolve(null)), [rid]);
     const [q, setQ] = useState("");
-    const [grey, setGrey] = useState(true);
+    const [grey, setGrey] = useState(false);
     const [sort, setSort] = useState("sev");
     const [o, setO] = useState({ cs: false, word: false, re: false });
     const [fmt, setFmt] = useState("html");
@@ -111,7 +111,7 @@
         <div><label className="muted" htmlFor="sort">Ordina</label><br/><select id="sort" value=${sort} onChange=${(e) => setSort(e.target.value)}>
           <option value="sev">gravità</option><option value="file">file</option><option value="rule">regola</option></select></div>
         <div className="row" style=${{ flexBasis: "100%" }}>${flag("cs", "Maiuscole/minuscole", "distingue A da a")}${flag("word", "Parola intera", "«log» non trova «login»")}${flag("re", "Espressione regolare", "ogni termine è una regex")}
-          <label className="check"><input type="checkbox" checked=${grey} onChange=${(e) => setGrey(e.target.checked)} /> mostra anche i grigi</label>
+          <label className="check"><input type="checkbox" checked=${grey} onChange=${(e) => setGrey(e.target.checked)} /> mostra anche ${plural(rv.findings.filter((f) => f.status !== "open").length, "quello messo da parte", "quelli messi da parte")} (falsi allarmi, corretti, rimandati)</label>
           ${o.re && matcher.invalid() && html`<span className="chip block">espressione non valida</span>`}</div>
       </div>
       <div className="row" style=${{ margin: "6px 0" }}>
@@ -120,6 +120,7 @@
         <select id="fmt" value=${fmt} onChange=${(e) => setFmt(e.target.value)}><option value="html">HTML</option><option value="md">Markdown</option><option value="pdf">PDF</option><option value="sarif">SARIF</option><option value="json">JSON</option><option value="bundle">Tutto (zip)</option></select>
         <button disabled=${exporting} onClick=${() => { setExporting(true); download(`/reviews/${rv.id}/export?format=${fmt}`, `review-${rv.id}.${fmt}`).then((n) => toast("Scaricato " + n)).catch((e) => toast(e.message, true)).finally(() => setExporting(false)); }}>${exporting ? html`<span className="spin"></span>` : "⭳"} Scarica</button>
       </div>
+      <${RereadCard} toast=${toast} onEnd=${refresh} />
       <${Charts} findings=${rv.findings} onPick=${setQ} />
       <${Compare} current=${rv.id} reviews=${reviews} toast=${toast} />
       <ul className="findings">${list.map((f) => html`<li key=${f.id} className=${`finding s${SEV_N[f.severity_label]}` + (f.status !== "open" ? " grey" : "")}>
@@ -221,13 +222,14 @@
     ["Come si fanno le domande al modello", ["llm.lenses_per_call", "llm.packet_lines", "llm.workers", "llm.max_units", "llm.max_calls", "llm.json_mode"]],
     ["Pattern e funzioni scollegate", ["analyzers.patterns.similarity", "analyzers.patterns.min_lines", "analyzers.patterns.min_branches", "analyzers.orphans.history"]],
     ["Copertura e test", ["analyzers.coverage.min_total", "analyzers.coverage.min_changed", "testgen.max_units"]],
-    ["Codice collegato mostrato al modello", ["llm.context.enabled", "llm.context.mode", "llm.context.depth", "llm.context.max_depth", "llm.context.min_score"]],
+    ["Codice collegato mostrato al modello", ["llm.context.enabled", "llm.context.mode", "llm.context.depth", "llm.context.max_depth", "llm.context.min_score", "llm.context.reach"]],
     ["Librerie", ["deps.enabled", "deps.mode", "deps.ttl_days", "deps.block_from", "deps.block_if_kev"]],
-    ["Modifiche proposte", ["fixes.min_severity", "fixes.redo", "fixes.join_max_lines", "fixes.join_max_problems", "fixes.max_files", "fixes.verify", "fixes.run_tests"]],
+    ["Modifiche proposte", ["fixes.min_severity", "fixes.redo", "fixes.join_max_lines", "fixes.join_max_problems", "fixes.max_files", "fixes.verify", "fixes.run_tests", "fixes.related_tests", "fixes.impact", "fixes.proof", "fixes.repairs"]],
+    ["Correzioni in blocco", ["bulk.formal", "bulk.proved", "bulk.tests", "bulk.tests_per_file"]],
     ["reviews.md", ["spec.enabled", "spec.max_steps"]],
   ];
   const ENUM_IT = { off: "spento", advisory: "solo consigli", blocking: "può bloccare", open: "non bloccare", closed: "bloccare", online: "rete", "cache-only": "solo stato salvato", offline: "offline", never: "mai", info: "info", low: "bassa", medium: "media", high: "alta", critical: "critica" };
-  const ENUM_KEY = { "llm.context.mode": { auto: "per coesione", depth: "numero fisso di salti" }, "fixes.run_tests": { auto: "automatico", never: "mai" } };
+  const ENUM_KEY = { "llm.context.mode": { auto: "per coesione", depth: "numero fisso di salti" }, "fixes.run_tests": { auto: "automatico", never: "mai" }, "bulk.tests": { related: "quelli che nominano i file toccati", all: "tutti", never: "nessuno" } };
   const enumLabel = (k, o) => (ENUM_KEY[k] && ENUM_KEY[k][o]) || ENUM_IT[o] || o;
 
   function Field({ k, sc, value, save, busy }) {
@@ -381,13 +383,14 @@
     const query = mode === "depth" ? `?mode=depth&depth=${depth}` : "?mode=auto";
     const [s] = useLoad(() => (open ? api("GET", `/findings/${id}/related${query}`) : Promise.resolve(null)), [open, id, query]);
     return html`<details className="card acc" onToggle=${(e) => setOpen(e.target.open)}>
-      <summary><b>Codice collegato</b> <span className="muted">chi usa questo codice e cosa usa</span></summary>
+      <summary><b>Fin dove arriva</b> <span className="muted">chi usa questo codice, cosa usa, cosa condivide con altri file</span></summary>
       <div className="row" style=${{ margin: "8px 0" }}>
         <label htmlFor="rmode" className="muted">Profondità</label>
         <select id="rmode" value=${mode} onChange=${(e) => setMode(e.target.value)}><option value="auto">per coesione</option><option value="depth">numero fisso di salti</option></select>
         ${mode === "depth" && html`<input aria-label="Salti" type="number" min="0" max="5" style=${{ width: 80 }} value=${depth} onChange=${(e) => setDepth(Math.max(0, Math.min(5, parseInt(e.target.value || "0", 10))))} />`}</div>
       ${open && s.loading && html`<p className="muted"><span className="spin"></span> Calcolo il grafo…</p>`}
       ${s.error && html`<p className="banner">${s.error}</p>`}
+      ${s.data && (s.data.uses || []).length > 0 && html`<ul className="places">${s.data.uses.map((u) => html`<li key=${u.file + u.line}><code>${u.symbol || "livello del file"}</code> <span className="muted">${u.file}:${u.line} · ${u.how} «${u.name}»</span><br /><span className="muted small">${u.text}</span></li>`)}</ul>${s.data.more > 0 && html`<p className="muted">e altri ${s.data.more}</p>`}`}
       ${s.data && !s.data.items.length && html`<p className="muted">${s.data.note || "Nessun codice collegato con questa profondità."}</p>`}
       ${s.data && s.data.items.map((r) => html`<div key=${r.file + r.start} className="aig-file">
         <div className="aig-file-head"><span className="aig-path">${r.file}:${r.start}-${r.end}</span><span className="aig-tag">${r.relation}</span><span className="aig-tag">${r.kind} ${r.symbol}</span><span className="aig-tag">salto ${r.hop} · coesione ${r.score}</span></div>
@@ -657,7 +660,7 @@
   }
 
   // ---------------------------------------------------------------- app
-  const WORK = ["review", "finding", "fix", "fixes", "patterns", "orphans", "tests"];
+  const WORK = ["review", "finding", "fix", "fixes", "bulk", "patterns", "orphans", "tests"];
   function App() {
     const route = useRoute();
     const [st] = useLoad(() => api("GET", "/state"), []);
@@ -683,6 +686,7 @@
         ${page === "finding" && route.id && html`<${FindingPage} id=${route.id} toast=${toast} />`}
         ${page === "fix" && route.id && html`<div><p><a href="#/fixes">← Tutte le modifiche proposte</a></p><${FixView} key=${route.id} fixId=${route.id} toast=${toast} /></div>`}
         ${page === "fixes" && html`<${FixesPage} toast=${toast} />`}
+        ${page === "bulk" && html`<${BulkPage} toast=${toast} />`}
         ${(page === "patterns" || page === "orphans") && html`<${StructurePage} key=${page} topic=${page} toast=${toast} />`}
         ${page === "run" && route.id && html`<${RunPage} id=${route.id} toast=${toast} />`}
         ${page === "spec" && html`<${SpecPage} toast=${toast} />`}

@@ -20,7 +20,7 @@ from test_llm import configure
 from test_testgen import GOOD as GOOD_TEST
 
 pytestmark = pytest.mark.skipif(not found(), reason="nessun browser su questo computer")
-SECTIONS = ["", "fixes", "patterns", "orphans", "tests", "new", "libs", "tickets", "settings", "spec"]
+SECTIONS = ["", "fixes", "bulk", "patterns", "orphans", "tests", "new", "libs", "tickets", "settings", "spec"]
 
 
 class ModelServer:
@@ -212,3 +212,23 @@ def test_a_setting_changed_on_the_page_is_kept(gui):
         assert time.time() < end, label
         time.sleep(0.1)
     assert b.calls("PUT", "/settings")
+
+
+def test_the_block_of_corrections_is_looked_at_unticked_and_written_in_one_go(gui):
+    b, url, proj, *_ = gui                                                 # noqa: F811
+    (proj / "extra.py").write_text("import json\nimport re\n\n\ndef f(x):\n    return re.escape(x)\n")
+    git(proj, "add", "extra.py")
+    b.open(url + "bulk")
+    b.press("Cerca e prova le correzioni")
+    b.see("Applica le 1 con la spunta")
+    before = (proj / "extra.py").read_text()
+    b.js("document.querySelector('.bulk details summary').click()")
+    b.js("document.querySelector('.bulk-item input').click()")
+    b.see("Applica le 0 con la spunta")
+    assert b.calls("POST", "/bulk/choose")[-1]["on"] is False and (proj / "extra.py").read_text() == before
+    b.js("document.querySelector('.bulk-item input').click()")
+    b.see("Applica le 1 con la spunta")
+    b.press("Applica le 1 con la spunta")
+    b.press("Sì, applicale")
+    b.see("correzioni scritte in 1 file")
+    assert b.calls("POST", "/bulk/apply")[-1]["force"] in (True, False) and "json" not in (proj / "extra.py").read_text()

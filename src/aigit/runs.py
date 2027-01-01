@@ -16,7 +16,7 @@ from typing import Any
 
 from .models import Severity
 
-KINDS = {"review": "review", "fixes": "modifiche proposte", "tests": "test da scrivere"}
+KINDS = {"review": "review", "fixes": "modifiche proposte", "tests": "test da scrivere", "bulk": "correzioni in blocco", "reread": "seconda lettura"}
 _PROCS: dict[int, subprocess.Popen] = {}          # i figli di questo processo: senza poll() uno finito sembra vivo
 NEW_GROUP = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
 
@@ -93,6 +93,10 @@ def _outcome(kind: str, res: dict) -> dict:
         return {"review_id": res["review_id"], "blocked": res["blocked"], "findings_total": len(res["findings"]), "not_run": res["not_run"]}
     if kind == "fixes":
         return {"proposed": res["proposed"], "redone": res["redone"], "nothing_left": len(res["nothing_left"]), "failed": res["failed"], **({"stopped": res["stopped"]} if res.get("stopped") else {})}
+    if kind == "reread":
+        return {k: v for k, v in res.items() if k != "seconds"}
+    if kind == "bulk":
+        return {"found": res["found"], "ticked": res["ticked"], "unticked": len(res["unticked"]), "tried": res["tried"]}
     return {"tests": [p["id"] for p in res["proposals"] if p.get("id")], "notes": res["notes"]}
 
 
@@ -137,6 +141,8 @@ def packet(e: dict, floor: int = 0) -> dict | None:
     what = e["event"]
     if what == "fix":
         return {"fix": e["fix"]} if e.get("fix") else {"not_fixed": e["problem"]} if e.get("problem") else None
+    if what == "reread":
+        return {"about": what, "file": e["file"], "symbol": e["symbol"], "judged": e["judged"], **({"why": e["why"]} if e.get("why") else {})}
     if what == "test":
         return {"test": e["test"]}
     if e.get("not_explained"):
@@ -180,6 +186,11 @@ def progress(d: Path, after: int = 0, wait_s: float = 0, floor: int = 0, limit: 
         if done and len(done) < begin[total] and now["state"] == "running":
             pace = (done[-1]["at"] - begin["at"]) / len(done)
             out[name]["minutes_left"] = round(pace * (begin[total] - len(done)) / 60, 1)
+    begin, last = next((e for e in every if e["event"] == "reread_start"), None), next((e for e in reversed(every) if e["event"] == "reread"), None)
+    if begin:
+        out["reread"] = {"done": last["done"] if last else 0, "total": begin["findings"]}
+        if last and last["done"] < begin["findings"] and now["state"] == "running":
+            out["reread"]["minutes_left"] = round((last["at"] - begin["at"]) / last["done"] * (begin["findings"] - last["done"]) / 60, 1)
     return out
 
 

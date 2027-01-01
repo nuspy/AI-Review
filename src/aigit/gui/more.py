@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse
 
 from .. import config as cfgmod
 from .. import context as ctxmod
-from .. import gitutil, hooks, scope as scopemod
+from .. import gitutil, hooks, reach, scope as scopemod
 from ..graph import CodeGraph
 from ..llm import LlmGateway
 from ..llm.gateway import ROLES
@@ -42,7 +42,7 @@ SETTINGS: dict[str, dict] = {
     "llm.triage": {"type": "bool", "label": "Il modello giudica i risultati degli strumenti"},
     "llm.triage_min_severity": {"enum": SEV, "label": "Triage da questa gravità"},
     "llm.triage_can_unblock": {"type": "bool", "label": "Il triage può togliere il blocco a un problema statico"},
-    "llm.judge_from": {"enum": SEV, "label": "Seconda passata di conferma da questa gravità"},
+    "llm.judge_from": {"enum": SEV, "label": "Seconda lettura, che scarta i falsi allarmi: da questa gravità"},
     "llm.judge_lines": {"type": "int", "min": 200, "max": 20000, "label": "Righe del file mostrate alla seconda passata"},
     "llm.block_from": {"enum": SEV, "label": "Finding del modello: gravità minima che blocca"},
     "llm.min_confidence": {"type": "float", "min": 0, "max": 1, "label": "Confidenza minima per bloccare"},
@@ -71,6 +71,15 @@ SETTINGS: dict[str, dict] = {
     "fixes.join_max_problems": {"type": "int", "min": 1, "max": 100, "label": "Problemi al massimo risolti insieme"},
     "fixes.max_files": {"type": "int", "min": 1, "max": 100, "label": "File al massimo toccati da una modifica"},
     "fixes.verify": {"type": "bool", "label": "Prova le correzioni in una copia temporanea"},
+    "fixes.impact": {"type": "bool", "label": "Dopo la correzione guarda uno per uno i punti che usano ciò che cambia"},
+    "llm.context.reach": {"type": "int", "min": 0, "max": 200, "label": "Fin dove arriva il codice: quanti punti del progetto mostrare al modello"},
+    "fixes.repairs": {"type": "int", "min": 0, "max": 10, "label": "Quante volte il modello rifà da solo una correzione che non supera le prove"},
+    "fixes.proof": {"type": "bool", "label": "Dimostra ogni errore con un test che fallisce prima e passa dopo"},
+    "fixes.related_tests": {"type": "int", "min": 1, "max": 200, "label": "File di test eseguiti per ogni correzione"},
+    "bulk.formal": {"type": "bool", "label": "Nel blocco: le correzioni formali degli strumenti"},
+    "bulk.proved": {"type": "bool", "label": "Nel blocco: le modifiche del modello verificate"},
+    "bulk.tests": {"enum": ["related", "all", "never"], "label": "Test con cui si prova il blocco"},
+    "bulk.tests_per_file": {"type": "int", "min": 1, "max": 50, "label": "File di test per ogni file toccato dal blocco"},
     "fixes.run_tests": {"enum": ["auto", "never"], "label": "Esegui i test nella verifica"},
     "spec.enabled": {"type": "bool", "label": "Usa reviews.md"},
     "spec.max_steps": {"type": "int", "min": 1, "max": 20, "label": "Sessioni al massimo ricavate da reviews.md"},
@@ -439,8 +448,9 @@ def register(app: FastAPI, repo: Path, ctx, fail) -> None:
         if not units:
             return {"items": [], "note": "nessuna unità di codice attorno alla riga"}
         u = units[0]
+        uses = reach.reach(repo, _graph(cfg), u.file, u.start, u.end, most=80)
         items = ctxmod.expand(_graph(cfg), repo, u.file, u.start, u.end, cfg, mode=mode or None, depth=depth)
-        return {"unit": {"file": u.file, "start": u.start, "end": u.end, "symbol": u.symbol},
+        return {"unit": {"file": u.file, "start": u.start, "end": u.end, "symbol": u.symbol}, "uses": reach.rows(repo, uses), "more": uses.more,
                 "items": [{"file": r.file, "start": r.start, "end": r.end, "symbol": r.symbol, "kind": r.kind,
                            "relation": r.relation, "hop": r.depth, "score": r.score, "text": r.text} for r in items]}
 
