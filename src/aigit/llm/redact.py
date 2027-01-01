@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fnmatch
+import functools
 import re
 from pathlib import PurePosixPath
 
@@ -26,6 +27,7 @@ _TOKENS = [
 ]
 
 
+@functools.lru_cache(maxsize=100_000)
 def is_sensitive_file(path: str) -> bool:
     name = PurePosixPath(path).name
     return any(fnmatch.fnmatch(name, pat) for pat in SENSITIVE_FILES)

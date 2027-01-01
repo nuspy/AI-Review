@@ -77,6 +77,7 @@ def reread(store, gw, cfg: dict, repo: Path, rows: list[dict], on_event=None, st
     tell({"event": "reread_start", "findings": total})
     done = [0]
     silent = [0]
+    around: dict[tuple, str] = {}                                                                  # il codice intorno a un pezzo, lo stesso per tutti i suoi errori
 
     def row(job) -> None:
         for piece in job:
@@ -86,7 +87,10 @@ def reread(store, gw, cfg: dict, repo: Path, rows: list[dict], on_event=None, st
         u, xs = piece
         if stop() or silent[0] >= 3:
             return
-        related = stage.related_code(graph, repo, cfg, u)
+        key = (u.file, u.start, u.end)
+        if key not in around:
+            around[key] = stage.related_code(graph, repo, cfg, u)
+        related = around[key]
         claims = [{"topic": f["extra"].get("lens", ""), "start": a, "end": b, "severity": Severity(f["severity"]).label, "message": f["message"], "evidence": f.get("evidence") or ""} for f, a, b in xs]
         got, said = [], ""
         try:

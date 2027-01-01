@@ -73,16 +73,18 @@ class About:
     """Cosa si sa dello scopo di un pezzo: la documentazione che lo nomina, i test, i commit che lo hanno scritto."""
     def __init__(self, repo: Path):
         self.repo = repo
+        self._said: dict[tuple, str] = {}
         tracked = [f for f in gitutil.tracked_files(repo) if not is_sensitive_file(f)]
         self.docs = self._read([f for f in tracked if f.lower().endswith((".md", ".rst")) and not re.search(r"(?i)changelog|licen[sc]e|diary|history", f)][:600])
         self.tests = self._read([f for f in tracked if re.search(r"(^|/)(tests?|__tests__|spec)(/|$)|(^|/)test_|[._]test\.|_test\.", f) and f.endswith((".py", ".js", ".ts", ".tsx", ".go", ".rs", ".java", ".cs"))][:3000])
 
-    def _read(self, files: list[str]) -> list[tuple[str, list[str]]]:
+    def _read(self, files: list[str]) -> list[tuple[str, str, list[str]]]:
         out = []
         for f in files:
             try:
                 if (self.repo / f).stat().st_size < 400_000:
-                    out.append((f, (self.repo / f).read_text(encoding="utf-8", errors="replace").splitlines()))
+                    text = (self.repo / f).read_text(encoding="utf-8", errors="replace")
+                    out.append((f, text, text.splitlines()))
             except OSError:
                 continue
         return out
@@ -90,7 +92,9 @@ class About:
     @staticmethod
     def _naming(files, words: list[str], most: int) -> list[str]:
         out, word = [], re.compile("|".join(rf"(?<![\w]){re.escape(w)}(?![\w])" for w in words))
-        for f, rows in files:
+        for f, text, rows in files:
+            if not any(w in text for w in words):          # la ricerca semplice e' cento volte piu' svelta di quella riga per riga
+                continue
             hits = [f"{f}:{i}: {r.strip()[:220]}" for i, r in enumerate(rows, 1) if word.search(r)][:2]
             out += hits
             if len(out) >= most:
@@ -98,6 +102,12 @@ class About:
         return out[:most]
 
     def of(self, file: str, symbol: str, start: int, end: int) -> str:
+        key = (file, symbol, start, end)
+        if key not in self._said:
+            self._said[key] = self._of(*key)
+        return self._said[key]
+
+    def _of(self, file: str, symbol: str, start: int, end: int) -> str:
         name = symbol.split(".")[-1].strip("()")
         words = [w for w in dict.fromkeys([name if len(name) > 4 and name.isidentifier() else "", file, Path(file).name]) if w]
         parts = []
