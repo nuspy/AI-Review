@@ -4,8 +4,10 @@ I test girano con il Python del progetto (il suo ambiente virtuale, se c'e') e c
 tiene nei dati dell'utente non si tocca."""
 from __future__ import annotations
 
+import ast
 import atexit
 import contextlib
+import difflib
 import functools
 import os
 import re
@@ -131,6 +133,26 @@ def _is_py_test(rel: str) -> bool:
     return n.endswith(".py") and (n.startswith("test_") or n.endswith("_test.py"))
 
 
+def touched(old: str, new: str) -> list[str]:
+    """I nomi che una modifica Python tocca: le funzioni delle righe cambiate e, per un valore del modulo, le funzioni dello stesso file che lo leggono (i test nominano quelle)."""
+    names: dict[str, None] = {}
+    ops = [o for o in difflib.SequenceMatcher(None, old.splitlines(), new.splitlines(), autojunk=False).get_opcodes() if o[0] != "equal"]
+    for text, a, b in ((old, 1, 2), (new, 3, 4)):
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError, RecursionError):
+            continue
+        lines = {n for o in ops for n in range(o[a] + 1, o[b] + 1)}
+        defs = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        names.update(dict.fromkeys(d.name for d in defs if any(d.lineno <= n <= d.end_lineno for n in lines)))
+        for stmt in tree.body:
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and any(stmt.lineno <= n <= stmt.end_lineno for n in lines):
+                held = {t.id for t in ast.walk(stmt) if isinstance(t, ast.Name) and isinstance(t.ctx, ast.Store)}
+                names.update(dict.fromkeys(held))
+                names.update(dict.fromkeys(d.name for d in defs if any(isinstance(x, ast.Name) and x.id in held for x in ast.walk(d))))
+    return list(names)
+
+
 def related_tests(repo: Path, files: list[str], symbols: list[str], most: int) -> list[str]:
     """I file di test Python che riguardano questi file: prima quelli che nominano i pezzi cambiati, poi quelli che importano il modulo."""
     score: dict[str, int] = {}
@@ -180,6 +202,8 @@ def pytest(b: Bench, py: str, rels: list[str], timeout: int, args: list[str] = (
 def check_tests(b: Bench, cfg: dict, new: dict[str, str], crlf: dict[str, bool], symbols: list[str]) -> tuple[bool | None, str]:
     """I test che riguardano i file di una correzione, sulla copia dove e' gia' scritta. Cio' che falliva gia' prima non e' colpa sua."""
     fcfg = cfg.get("fixes", {})
+    was = {rel: (b.repo / rel).read_bytes().decode("utf-8", errors="replace").replace("\r\n", "\n") for rel in new if rel.endswith(".py") and (b.repo / rel).is_file()}
+    symbols = [*symbols, *(n for rel, text in was.items() for n in touched(text, new[rel]))]
     rels = related_tests(b.repo, sorted(new), symbols, int(fcfg.get("related_tests", 6)))
     if not rels:
         return None, "nessun test nomina questi file"
