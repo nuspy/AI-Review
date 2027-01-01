@@ -122,6 +122,6 @@ def test_the_tests_about_a_file_are_found_by_who_imports_it(project):
 
 def test_a_change_that_takes_away_what_the_old_line_was_for_is_written_again(project):
     lost = [{"line": 1, "purpose_kept": False, "who_is_right": "old", "why": "chi legge si aspetta un intero", "breaks": "riceve 1.5"}]
-    p, gw, store = run(project, [edit("    return n / 2\n"), edit(GOOD)], [{"content": PROOF}], blind=[lost])
+    p, gw, store = run(project, [edit("    return (n / 2) + 0\n"), edit(GOOD)], [{"content": PROOF}], blind=[lost])
     redo = [user for lens, user in gw.asked if lens == "fix"][1]
-    assert "riceve 1.5" in redo and "n / 2\n" not in p.diff and p.verification == "verified"
+    assert "riceve 1.5" in redo and "+ 0" not in p.diff and p.verification == "verified"
