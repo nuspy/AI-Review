@@ -90,6 +90,8 @@ DEFAULTS: dict[str, Any] = {
     },
     "fixes": {
         "min_severity": "low",         # il livello `fixes` della review propone una modifica per i problemi da questa gravita'
+        "new_calls": True,             # le funzioni di sistema o di libreria che la correzione comincia a usare: vanno bene li' e su quei sistemi? (Python)
+        "systems": [],                 # i sistemi su cui gira il programma, es. ["Windows 11", "Linux"]; vuoto = questo computer
         "blind": True,                 # chi non sa della modifica spiega le righe vecchie; se la modifica ne toglie lo scopo non passa
         "blind_lines": 16,             # righe per domanda
         "read_first": True,            # prima di correggere ricontrolla da sola ogni segnalazione del modello mai ricontrollata; spento = quelle restano fuori

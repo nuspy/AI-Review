@@ -24,7 +24,7 @@ from pathlib import Path
 
 from . import bench, blind, commits, proof, reach, testgen
 from . import context as ctxmod
-from . import diffview, gitutil, installed, lostnames, places
+from . import diffview, gitutil, installed, lostnames, newcalls, places
 from .graph import CodeGraph
 from .llm.gateway import LlmGateway, LlmUnavailable
 from .llm.redact import MASK, is_sensitive_file, redact
@@ -575,6 +575,15 @@ def verify_fix(repo: Path, cfg: dict, members: list[dict], new: dict[str, str], 
             if tests_ok is False:
                 return "failed", checks
 
+        if gw is not None and fcfg.get("new_calls", True):
+            try:
+                works, said = newcalls.look(gw, cfg, repo, was, new, lambda t: redact(t)[0])
+            except LlmUnavailable as e:
+                works, said = None, f"non si è potuto guardare: {e}"
+            if works is not None or "non si" in said:
+                add("funzioni nuove", works, said)
+            if works is False:
+                return "failed", checks
         if gw is not None and fcfg.get("blind", True) and any(str(f["source"]).startswith("llm:") for f in members):
             try:
                 kept, said = blind.look(gw, cfg, repo, was, new, diff, lambda t: redact(t)[0])

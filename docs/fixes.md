@@ -45,6 +45,7 @@ The model answers with search-and-replace edits (`old` → `new`) that must matc
 | syntax | tree-sitter / `compile` on every changed file |
 | problem resolved | the same analyzer no longer reports it (for model findings, a second opinion) |
 | no new problems | the analyzers find nothing new of medium severity or more |
+| new functions | the system and library functions the change starts to use: do they work there, with that argument, on the systems the program runs on (`fixes.systems`; empty = this computer)? Tests with fake parts do not see it. Python only (`fixes.new_calls`) |
 | purpose of the old lines | somebody who knows neither the problem nor the change explains what the lines it replaces are there for, with the code of the libraries they call and the other files, in any language, that name the same values. A change that takes that purpose away does not pass (`fixes.blind`) |
 | names still in use | read from the code, without the model: a name the change takes away and that the same file or another one still uses stops it |
 | tests | the test files that concern the changed files (`fixes.related_tests`) run with the Python of the project; a failure counts only if they passed before |

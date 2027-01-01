@@ -71,6 +71,7 @@ SETTINGS: dict[str, dict] = {
     "fixes.join_max_lines": {"type": "int", "min": 20, "max": 5000, "label": "Righe al massimo di una modifica che unisce più problemi"},
     "fixes.join_max_problems": {"type": "int", "min": 1, "max": 100, "label": "Problemi al massimo risolti insieme"},
     "fixes.max_files": {"type": "int", "min": 1, "max": 100, "label": "File al massimo toccati da una modifica"},
+    "fixes.new_calls": {"type": "bool", "label": "Controlla che le funzioni di sistema o di libreria nuove vadano bene sui sistemi del programma"},
     "fixes.blind": {"type": "bool", "label": "Fai spiegare le righe vecchie a chi non sa della modifica, e controlla che il loro scopo resti"},
     "fixes.read_first": {"type": "bool", "label": "Prima di correggere ricontrolla le segnalazioni mai ricontrollate"},
     "fixes.commit": {"type": "bool", "label": "Applicare una correzione fa anche il suo commit"},
