@@ -538,6 +538,12 @@ def _save(store, **v) -> int:
     return int(cur.lastrowid)
 
 
+def save_proof(store, fix_id: int, file: str, symbol: str, path: str, content: str, model: str, covers: list[str]) -> int:
+    """Il test che fallisce prima della correzione `fix_id` e passa dopo: si accetta dopo averla applicata."""
+    return _save(store, kind="proof", file=file, symbol=symbol, criterion=f"modifica #{fix_id}", path=path, content=content, covers=covers, status="verified", model=model,
+                 notes=f"Mostra il problema che la modifica #{fix_id} risolve: si aggiunge dopo averla applicata.")
+
+
 def _row(r) -> dict:
     d = dict(r)
     d["covers"] = json.loads(d["covers"] or "[]")
@@ -744,6 +750,10 @@ def accept(store, repo: Path, tid: int, *, allow_unverified: bool = False) -> st
         raise ValueError(f"proposta #{tid} ({t['status']}): {why}. Se la vuoi lo stesso: --force")
     if t["accepted"]:
         raise ValueError(f"proposta #{tid} gia' accettata in {t['path']}")
+    if t["kind"] == "proof" and not allow_unverified:
+        row = store.get_fix(int(t["criterion"].rsplit("#", 1)[1]))
+        if row is None or row["status"] != "applied":
+            raise ValueError(f"questo test passa solo con la {t['criterion']}: prima applica quella")
     rel, n = t["path"], 1
     if t["path"].endswith((".java", ".cs")) and (repo / rel).exists():     # il nome della classe e' scritto nel file: non si puo' rinominare
         raise ValueError(f"{rel} esiste gia': rigenera la proposta")
