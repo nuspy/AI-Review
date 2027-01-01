@@ -99,7 +99,10 @@ def test_every_section_opens_and_nothing_goes_out_of_the_side(gui, width, height
         b.open(url + s)
         time.sleep(0.5)
         assert b.js("return document.documentElement.scrollWidth - document.documentElement.clientWidth") <= 0, s
-        assert b.js("return document.querySelector('main').innerText.trim().length") > 20, s
+        end = time.time() + 20
+        while b.js("return document.querySelector('main').innerText.trim().length") <= 20:             # su un computer carico la sezione arriva dopo
+            assert time.time() < end, s
+            time.sleep(0.2)
 
 
 def test_a_review_is_started_followed_and_its_problems_filtered(gui):

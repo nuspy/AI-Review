@@ -205,7 +205,8 @@
   // ---------------------------------------------------------------- tutte le modifiche proposte
   function FixesPage({ toast }) {
     const [every, setEvery] = useState(false);
-    const [floor, setFloor] = useState("medium");
+    const [floor, setFloor] = useState("low");
+    const [wide, setWide] = useState(false);
     const [s, reload] = useLoad(() => api("GET", `/fixes${every ? "?every=true" : ""}`), [every]);
     const [job, start] = useJob(toast, (r) => r.kind === "fixes", reload);
     const d = s.data;
@@ -213,9 +214,11 @@
       <p className="muted">Per ogni problema il modello scrive una modifica e la prova in una copia del progetto. Problemi che toccano lo stesso codice ne hanno una sola. Niente cambia finché non la accetti; se intanto il codice cambia, le proposte superate se ne accorgono da sole.</p>
       <section className="card"><div className="row">
         <label htmlFor="floor">Problemi di gravità almeno</label><select id="floor" value=${floor} onChange=${(e) => setFloor(e.target.value)}>${["low", "medium", "high", "critical"].map((k) => html`<option key=${k} value=${k}>${SEV_IT[k]}</option>`)}</select>
-        <button className="primary" onClick=${() => start({ kind: "fixes", min_severity: floor })}>✨ Proponi le modifiche che mancano</button>
+        <button className="primary" onClick=${() => start({ kind: "fixes", min_severity: floor, wide })}>✨ Proponi le modifiche che mancano</button>
         ${d && d.stale > 0 && html`<button onClick=${() => start({ kind: "fixes", only_redo: true })}>↻ Rifai le superate (${d.stale})</button>`}</div>
-        ${d && html`<p className="muted small" style=${{ margin: "6px 0 0" }}>${plural(d.without, "problema aperto non ha", "problemi aperti non hanno")} ancora una proposta.</p>`}</section>
+        ${d && html`<p className="muted small" style=${{ margin: "6px 0 0" }}>${plural(d.without, "problema aperto non ha", "problemi aperti non hanno")} ancora una proposta.</p>`}
+        ${d && d.left.uncertain > 0 && html`<p className="muted small" style=${{ margin: "6px 0 0" }}>${plural(d.left.uncertain, "è incerto", "sono incerti")}: si corregge aprendolo, se decidi che è vero.</p>`}
+        ${d && d.left.wide > 0 && html`<label className="check"><input type="checkbox" checked=${wide} onChange=${(e) => setWide(e.target.checked)} /> anche i lavori larghi (${d.left.wide}): dividere una funzione, cambiare molti punti insieme</label>`}</section>
       ${job}
       ${s.error && html`<p className="banner">${s.error}</p>`}
       <label className="check"><input type="checkbox" checked=${every} onChange=${(e) => setEvery(e.target.checked)} /> mostra anche quelle già decise</label>

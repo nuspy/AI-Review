@@ -77,12 +77,13 @@ def search_start(repo: str, what: str, scope: str = "all", deep: bool = False) -
     return runs.start(_repo(repo), "review", f"{what} in {scope}", [what, "find", "--scope", scope, *(["--deep"] if deep and what == "patterns" else [])])
 
 
-def fixes_start(repo: str, min_severity: str = "low", fingerprints: list[str] | None = None, again: bool = False, only_redo: bool = False) -> dict:
+def fixes_start(repo: str, min_severity: str = "low", fingerprints: list[str] | None = None, again: bool = False, only_redo: bool = False, wide: bool = False) -> dict:
     """Write in the background a proposed change for every open problem that has none (or only for `fingerprints`), and write again those the code has overtaken.
     Problems that touch the same code get ONE change. Nothing is written in the project: each proposal waits for the person. `again`: also problems whose
-    change was refused. `only_redo`: only the overtaken ones. Follow it with progress: each change comes as soon as it is ready and tried."""
+    change was refused. `only_redo`: only the overtaken ones. Left out and counted in `left`: uncertain findings and those
+    that need a wide work (`wide`: take them too); naming one in `fingerprints` always takes it. Follow it with progress: each change comes as soon as it is ready and tried."""
     args = ["fix", "all", "--min-severity", min_severity, *[x for fp in fingerprints or [] for x in ("--problem", fp)]]
-    return runs.start(_repo(repo), "fixes", "problemi scelti" if fingerprints else f"da {min_severity} in su", [*args, *(["--again"] if again else []), *(["--only-redo"] if only_redo else [])])
+    return runs.start(_repo(repo), "fixes", "problemi scelti" if fingerprints else f"da {min_severity} in su", [*args, *(["--again"] if again else []), *(["--only-redo"] if only_redo else []), *(["--wide"] if wide else [])])
 
 
 def tests_start(repo: str, scope: str = "all", uncovered: bool = True, ticket: str = "", limit: int = 5) -> dict:

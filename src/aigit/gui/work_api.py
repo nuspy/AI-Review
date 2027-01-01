@@ -76,7 +76,7 @@ def register(app: FastAPI, repo: Path, ctx, fail, build_scope, check) -> None:
                 fail(422, "gravità o problemi non validi")
             return started(runs.start, repo, "fixes", f"{len(chosen)} problemi scelti" if chosen else "tutti i problemi aperti",
                            ["fix", "all", "--min-severity", floor, *[x for fp in chosen for x in ("--problem", fp)],
-                            *(["--again"] if body.get("again") else []), *(["--only-redo"] if body.get("only_redo") else [])])
+                            *(["--again"] if body.get("again") else []), *(["--only-redo"] if body.get("only_redo") else []), *(["--wide"] if body.get("wide") else [])])
         if kind == "tests":
             spec, limit = scope_of({"spec": body.get("spec") or "all"}, cfg), body.get("limit", 5)
             if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 200:
@@ -133,8 +133,8 @@ def register(app: FastAPI, repo: Path, ctx, fail, build_scope, check) -> None:
     def fix_list(every: bool = False, c=Depends(ctx)):
         cfg, store = c
         rows = changes.listing(store, repo, tuple(changes.STATUS_IT) if every else changes.OPEN)
-        waiting = changes.pending(store, cfg, min_severity=cfg["fixes"].get("min_severity", "low"))
-        return {"items": [{**r, "status_it": changes.STATUS_IT[r["status"]]} for r in rows], "without": len(waiting), "stale": sum(r["status"] == "stale" for r in rows)}
+        waiting, left = changes.split(changes.pending(store, cfg, min_severity=cfg["fixes"].get("min_severity", "low")))
+        return {"items": [{**r, "status_it": changes.STATUS_IT[r["status"]]} for r in rows], "without": len(waiting), "left": left, "stale": sum(r["status"] == "stale" for r in rows)}
 
     @app.post("/api/findings/{finding_id}/fix")
     def propose(finding_id: int, body: dict = Body(default={}), c=Depends(ctx)):

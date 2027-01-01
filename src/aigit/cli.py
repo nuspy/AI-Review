@@ -678,12 +678,13 @@ def cmd_fix(args) -> int:
                     print(f"  {e['done']}/{e['total']} " + (f"#{fx['id']} {fx['verification']} {', '.join(fx['files'])}" if fx else f"non fatta: {e['problem'].get('why', '') if isinstance(e['problem'], dict) else ''}"), flush=True)
             try:
                 out = changes.solve(store, LlmGateway(cfg, store), cfg, repo, min_severity=args.min_severity, fingerprints=args.problem or None,
-                                    again=args.again, redo=not args.no_redo, new=not args.only_redo, on_event=on_event)
+                                    again=args.again, redo=not args.no_redo, new=not args.only_redo, wide=args.wide, on_event=on_event)
             except LlmUnavailable as e:
                 return fail(str(e))
             finally:
                 close()
-            print(json.dumps(out, indent=2) if js else f"{len(out['proposed'])} proposte nuove, {len(out['redone'])} rifatte, {len(out['nothing_left'])} gia' a posto, {len(out['failed'])} non riuscite")
+            print(json.dumps(out, indent=2) if js else f"{len(out['proposed'])} proposte nuove, {len(out['redone'])} rifatte, {len(out['nothing_left'])} gia' a posto, {len(out['failed'])} non riuscite"
+                  + "".join(f", {n} {say}" for n, say in ((out["left"]["wide"], "lavori larghi lasciati a te (--wide li prende)"), (out["left"]["uncertain"], "incerte lasciate a te")) if n))
             return 0
         if args.fix_cmd == "revise":
             try:
@@ -1071,6 +1072,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--min-severity", default="low", choices=["info", "low", "medium", "high", "critical"])
     a.add_argument("--problem", action="append", help="solo questo finding (inizio del fingerprint, ripetibile)")
     a.add_argument("--again", action="store_true", help="anche i problemi la cui correzione e' stata rifiutata")
+    a.add_argument("--wide", action="store_true", help="anche i problemi che chiedono un lavoro largo (dividere una funzione, cambiare molti punti)")
     a.add_argument("--no-redo", action="store_true", help="non rifare quelle superate da un cambiamento del codice")
     a.add_argument("--only-redo", action="store_true", help="solo quelle superate")
     a.add_argument("--live", metavar="FILE", help="scrive qui ogni correzione appena pronta, una riga JSON per volta")

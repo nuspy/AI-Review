@@ -25,6 +25,8 @@ What the check found goes to who writes the correction and to who verifies it. `
 
 ## Fixes that are tested before you see them
 
+`aigit fix all` writes one for every open problem, several at a time (`fixes.workers`). Two kinds are left to you and counted: the uncertain ones, and those that need a wide work, such as splitting a function (`--wide` takes them too). A fix that passes every check joins the corrections in bulk, already ticked.
+
 ```
 aigit fix propose <fingerprint>     # the model proposes a change, possibly across several files
 aigit fix show <id>                 # explanation, checks, unified diff

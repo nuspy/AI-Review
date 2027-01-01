@@ -239,3 +239,16 @@ def test_a_false_problem_gets_no_edit_not_even_a_comment(work):
         fixes.propose_fix(store, gw, cfg, w, f)
     assert "change only comments" in model.prompts[-1]
     assert store.finding_by_fp(f["fingerprint"])["extra"]["judge"]["reason"] == "la riga serve"
+
+
+def test_uncertain_and_wide_ones_are_left_to_the_person_and_several_are_written_together(work):
+    w, cfg, store, model, gw = work
+    _review(w, cfg, store, model)
+    cfg["fixes"]["workers"] = 4
+    rows = changes.pending(store, cfg)
+    store.judged(rows[0]["fingerprint"], {"verdict": "uncertain", "confidence": .5, "reason": "non si vede", "work": "spot"})
+    store.judged(rows[1]["fingerprint"], {"verdict": "confirm", "severity": "low", "confidence": .9, "reason": "vera", "work": "wide"})
+    out = changes.solve(store, gw, cfg, w)
+    assert out["left"] == {"uncertain": 1, "wide": 1} and len({*out["proposed"]}) == len(out["proposed"]) and not out["failed"]
+    assert {r["fingerprint"] for r in changes.pending(store, cfg)} == {r["fingerprint"] for r in rows[:2]}
+    assert changes.solve(store, gw, cfg, w, wide=True)["left"]["wide"] == 0

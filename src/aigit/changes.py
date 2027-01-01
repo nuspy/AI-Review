@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -210,6 +212,19 @@ def pending(store, cfg: dict, *, min_severity: str = "low", fingerprints: list[s
     return out
 
 
+def split(rows: list[dict], wide: bool = False) -> tuple[list[dict], dict[str, int]]:
+    """Quelli che il modello corregge da solo, e quanti ne restano alla persona: gli incerti, e i lavori larghi se non li vuole."""
+    keep, left = [], {"uncertain": 0, "wide": 0}
+    for f in rows:
+        judge = f["extra"].get("judge") or {}
+        why = "uncertain" if judge.get("verdict") == "uncertain" else "wide" if judge.get("work") == "wide" and not wide else ""
+        if why:
+            left[why] += 1
+        else:
+            keep.append(f)
+    return keep, left
+
+
 # ---------------------------------------------------------------------------- proporre, rifare, cambiare
 def view(store, row, neighbours: list[int] | None = None) -> dict:
     """Una correzione come la leggono un agente e la GUI."""
@@ -295,8 +310,9 @@ def reject(store, fix_id: int, why: str = "") -> None:
 
 
 def solve(store, gw: LlmGateway, cfg: dict, repo: Path, *, min_severity: str = "low", fingerprints: list[str] | None = None, again: bool = False,
-          redo: bool = True, new: bool = True, progress=None, on_event=None, review_id: int | None = None) -> dict:
-    """Rifà le proposte superate (`redo`) e ne fa una per ogni gruppo di problemi che non ne ha (`new`). Un gruppo che non riesce non ferma gli altri."""
+          redo: bool = True, new: bool = True, wide: bool = False, progress=None, on_event=None, review_id: int | None = None) -> dict:
+    """Rifà le proposte superate (`redo`) e ne fa una per ogni gruppo di problemi che non ne ha (`new`). Un gruppo che non riesce non ferma gli altri.
+    Restano fuori, contati in `left`, quelli incerti e quelli che chiedono un lavoro largo (`wide` li prende): si fanno nominandoli."""
     def tell(event: dict) -> None:
         if on_event:
             on_event(event)
@@ -307,38 +323,61 @@ def solve(store, gw: LlmGateway, cfg: dict, repo: Path, *, min_severity: str = "
         raise LlmUnavailable(why)
     sync(store, repo)
     stale = [r["id"] for r in store.fixes() if r["status"] == "stale"] if redo else []
-    todo = group(store, repo, pending(store, cfg, min_severity=min_severity, fingerprints=fingerprints, again=again), cfg) if new else []
-    graph, head = None, None
-    total, silent = len(stale) + len(todo), 0
-    tell({"event": "fix_start", "changes": total, "problems": sum(len(g.members) for g in todo)})
-    for n, job in enumerate([*stale, *todo], 1):
-        stamp = [(rel, (repo / rel).stat().st_mtime_ns) for rel in (graph.info if graph else ()) if (repo / rel).is_file()]
-        if graph is None or stamp != head:                          # il codice e' cambiato mentre si lavorava: le mappe si rifanno
-            from .gitutil import tracked_files
-            from .graph import CodeGraph
-            graph = CodeGraph.build(repo, tracked_files(repo), cfg["paths"]["exclude"])
-            head = [(rel, (repo / rel).stat().st_mtime_ns) for rel in graph.info]
-        if progress:
-            progress(f"correzione {n} di {total}")
-        t0, row = time.time(), None
+    rows = pending(store, cfg, min_severity=min_severity, fingerprints=fingerprints, again=again) if new else []
+    rows, left = (rows, {"uncertain": 0, "wide": 0}) if fingerprints else split(rows, wide)
+    out["left"] = left
+    todo = group(store, repo, rows, cfg)
+    graph, head, lock = None, None, threading.Lock()
+    total, silent, done = len(stale) + len(todo), 0, 0
+    tell({"event": "fix_start", "changes": total, "problems": sum(len(g.members) for g in todo), **({"left": left} if any(left.values()) else {})})
+
+    def map_of_today():
+        """La mappa del codice, rifatta quando il codice e' cambiato mentre si lavorava."""
+        nonlocal graph, head
+        from .gitutil import tracked_files
+        from .graph import CodeGraph
+        with lock:
+            stamp = [(rel, (repo / rel).stat().st_mtime_ns) for rel in (graph.info if graph else ()) if (repo / rel).is_file()]
+            if graph is None or stamp != head:
+                graph = CodeGraph.build(repo, tracked_files(repo), cfg["paths"]["exclude"])
+                head = [(rel, (repo / rel).stat().st_mtime_ns) for rel in graph.info]
+            return graph
+
+    def one(job) -> None:
+        nonlocal silent, done
+        if silent >= 3:                                            # il modello non risponde: inutile provare con gli altri
+            return
+        t0, row, lost, quiet = time.time(), None, None, False
+        name = {"fix": job} if isinstance(job, int) else {"problems": [m["fingerprint"] for m in job.members], "file": job.places[0].file}
         try:
             if isinstance(job, int):
-                p = revise(store, gw, cfg, repo, job, graph=graph)
-                (out["redone"] if p else out["nothing_left"]).append(p.fix_id if p else job)
+                p = revise(store, gw, cfg, repo, job, graph=map_of_today())
             else:
-                p = fixes.propose_fix(store, gw, cfg, repo, job.members, graph=graph, review_id=review_id)
-                out["proposed"].append(p.fix_id)
+                p = fixes.propose_fix(store, gw, cfg, repo, job.members, graph=map_of_today(), review_id=review_id)
             row = store.get_fix(p.fix_id) if p else None
-            silent = 0
+            where, what = ("redone" if isinstance(job, int) else "proposed") if p else "nothing_left", p.fix_id if p else job
         except fixes.NoProblem as e:
-            out["nothing_left"].append({"problems": [m["fingerprint"] for m in job.members], "why": str(e)})
+            where = "nothing_left"
+            what = lost = {"problems": name.get("problems", []), "why": str(e)}
         except (LlmUnavailable, ValueError) as e:
-            out["failed"].append({"fix": job} if isinstance(job, int) else {"problems": [m["fingerprint"] for m in job.members], "file": job.places[0].file})
-            silent = silent + 1 if isinstance(e, LlmUnavailable) and not isinstance(e, LlmBadResponse) else 0
-            out["failed"][-1]["why"] = str(e)
-        tell({"event": "fix", "done": n, "total": total, "seconds": round(time.time() - t0, 1),
-              **({"fix": {**view(store, row), "diff": row["diff"]}} if row else {"problem": (out["failed"] or out["nothing_left"] or [""])[-1]})})
-        if silent >= 3:                                            # il modello non risponde: inutile provare con gli altri
-            out["stopped"] = out["failed"][-1]["why"]
-            break
+            where, quiet = "failed", isinstance(e, LlmUnavailable) and not isinstance(e, LlmBadResponse)
+            what = lost = {**name, "why": str(e)}
+        with lock:
+            out[where].append(what)
+            silent = silent + 1 if quiet else 0
+            done += 1
+            if progress:
+                progress(f"correzione {done} di {total}")
+            tell({"event": "fix", "done": done, "total": total, "seconds": round(time.time() - t0, 1),
+                  **({"fix": {**view(store, row), "diff": row["diff"]}} if row else {"problem": lost or ""})})
+
+    jobs, workers = [*stale, *todo], max(1, int(cfg["fixes"].get("workers") or cfg["llm"].get("workers", 1)))
+    if workers == 1:
+        for job in jobs:
+            one(job)
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            list(pool.map(one, jobs))
+    if silent >= 3:
+        out["stopped"] = out["failed"][-1]["why"]
     return out
