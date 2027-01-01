@@ -119,3 +119,11 @@ def test_the_map_of_an_unchanged_project_is_read_from_where_it_was_kept(repo):
     assert (repo / ".aigit" / "graph.json").is_file() and a.info == b.info
     (repo / "api.py").write_text("x = 1\n")
     assert not graph(repo).symbols("api.py")
+
+
+def test_many_answers_write_in_the_registry_at_the_same_time(repo):
+    from concurrent.futures import ThreadPoolExecutor
+    store = _problem(repo)
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda n: store.mark(f"x{n}", "false_positive", "y"), range(400)))
+    assert store.db.execute("SELECT count(*) FROM finding_state").fetchone()[0] == 400

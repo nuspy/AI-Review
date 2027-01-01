@@ -189,3 +189,4 @@ details.acc > summary { flex-wrap: nowrap; }
 pre.code.minus, pre.code.plus { margin: 2px 0; padding: 4px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
 pre.code.minus { background: var(--aig-del-bg); } pre.code.plus { background: var(--aig-add-bg); }
 .bulk-bar { margin: 12px 0; border: 1px solid var(--line); border-radius: 8px; align-items: center; }
+.checked { margin: 8px 0; } .checked dt { margin-top: 8px; } .checked dd { margin: 0; overflow-wrap: anywhere; }

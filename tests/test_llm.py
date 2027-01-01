@@ -86,6 +86,7 @@ class FakeLlm:
         self.severity = "high"
         self.confidence = 0.9
         self.judge = "confirm"
+        self.alone = "confirm"
         self.triage = "real"
         self.fail = None            # eccezione da sollevare
         self.garbage_first = False
@@ -105,6 +106,9 @@ class FakeLlm:
                    "suggestion": "usa subprocess senza shell"}
         elif "verify the findings" in system:
             out = {"answers": [{"n": int(n), "verdict": self.judge, "confidence": 0.9, "reason": "il codice lo conferma"} for n in re.findall(r"^Finding (\d+): ", user, re.M)]}
+        elif "check ONE finding" in system:
+            out = {"purpose": "a cosa serve", "case": "passo per passo", "effect": "cosa si vede", "keep": "il nome", "verdict": self.alone, "severity": "high", "confidence": 0.9, "reason": "guardato da solo",
+                   "also": [{"file": "app.py", "line": 1, "why": "uguale"}, {"file": "non-c-e.py", "line": 1, "why": ""}]}
         elif "called by nobody" in system:
             out = [{"n": int(n), "what": "prova", "same_as": 0, "difference": "", "verdict": "leftover", "why": "si cancella"} for n in re.findall(r"^Function (\d+): ", user, re.M)]
         elif "software architect" in system:
@@ -520,6 +524,25 @@ def test_the_judge_reads_the_whole_file_and_answers_about_all_the_claims_at_once
     asked = [c["user"] for c in fake.calls if "verify the findings" in c["system"]]
     assert asked and all("    1| " in u for u in asked), "dalla prima riga del file"
     assert max(len(re.findall(r"^Finding \d+: ", u, re.M)) for u in asked) >= 2
+
+
+def test_each_claim_left_is_then_checked_alone_with_what_the_code_is_for(repo, tmp_path):
+    cfg, fake = configure(repo, tmp_path), FakeLlm()
+    out, store = review(repo, cfg, fake)[:2]
+    store.close()
+    alone = [c["user"] for c in fake.calls if "check ONE finding" in c["system"]]
+    told = [f for f in out.findings if f.source.startswith("llm:") and f.extra.get("judge", {}).get("checked") == "one"]
+    assert alone and len(alone) == len(told) and all(u.count("The finding to check:") == 1 for u in alone)
+    assert "The commits that wrote these lines" in alone[0]
+    assert told[0].extra["judge"]["purpose"] == "a cosa serve" and all(p["file"] != "non-c-e.py" for p in told[0].extra["judge"].get("also", []))
+
+
+def test_a_claim_refuted_when_looked_at_alone_is_set_aside(repo, tmp_path):
+    cfg, fake = configure(repo, tmp_path), FakeLlm()
+    fake.alone = "refute"
+    out, store = review(repo, cfg, fake)[:2]
+    store.close()
+    assert all(f.status == "false_positive" for f in out.findings if f.extra.get("judge"))
 
 
 def test_a_piece_comes_with_its_decorators_and_the_names_around_it(tmp_path):

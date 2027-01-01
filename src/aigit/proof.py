@@ -19,6 +19,7 @@ Rules:
 - pytest and the standard library only, plus what the project imports; small fakes (monkeypatch, SimpleNamespace, tmp_path) for what is around the code, never for the code under test;
 - no network, no processes, no sleeping, no files outside tmp_path; deterministic; one or two tests; short comments in Italian;
 - if showing it needs a real service, a device or a race between threads, answer {"skip":"reason"};
+- when you are told that your test fails on the corrected code too, decide who is wrong: if the test asks for something else, or its fakes and numbers are wrong, write the test again; if the correction does not solve the problem, answer {"fix_wrong":"why, in Italian, with the line"};
 - if following the case you find that the problem cannot happen, answer {"not_a_problem":"why, in Italian"}.
 Output ONLY one JSON object, no prose: {"case":"input, steps, wrong result, right result, in Italian, short","content":"the whole python test module"}"""
 
@@ -34,7 +35,7 @@ class Proof:
 
 
 def _valid(obj):
-    if isinstance(obj, dict) and (obj.get("skip") or obj.get("not_a_problem")):
+    if isinstance(obj, dict) and (obj.get("skip") or obj.get("not_a_problem") or obj.get("fix_wrong")):
         return obj
     return testgen._validate(obj)
 
@@ -63,14 +64,16 @@ def prove(gw: LlmGateway, cfg: dict, repo: Path, b: bn.Bench, members: list[dict
     try:
         for _ in range(1 + int(cfg.get("fixes", {}).get("proof_retries", 2))):
             try:
-                obj, _r = gw.complete_json("fix", SYSTEM_PROOF, redact(ask + note)[0], _valid, lens="proof", version="1", max_tokens=int(cfg.get("fixes", {}).get("max_tokens", 16000)))
+                obj, _r = gw.complete_json("fix", SYSTEM_PROOF, redact(ask + note)[0], _valid, lens="proof", version="2", max_tokens=int(cfg.get("fixes", {}).get("max_tokens", 16000)))
             except LlmUnavailable as e:
                 return Proof(why=f"modello non disponibile: {e}")
             if obj.get("not_a_problem"):
                 return Proof(why=str(obj["not_a_problem"])[:400], absent=True)
             if obj.get("skip"):
                 return Proof(why=f"non si puo' provare con un test: {str(obj['skip'])[:300]}")
-            content = obj["content"]
+            if obj.get("fix_wrong") and content:
+                return Proof(False, f"la correzione non supera la prova: {str(obj['fix_wrong'])[:400]}", content, out)
+            content = obj.get("content") or ""
             bad = testgen.unsafe_reasons(content)
             if bad:
                 note = f"\n\nYour previous module was refused: {'; '.join(bad)}. Write it again without that."
@@ -93,7 +96,9 @@ def prove(gw: LlmGateway, cfg: dict, repo: Path, b: bn.Bench, members: list[dict
             ok2, _, out2 = bn.pytest(b, py, [rel], timeout)
             if ok2 is True:
                 return Proof(True, "il test fallisce sul codice di adesso e passa con la correzione", content, out, path=rel)
-            return Proof(False, "con la correzione il test che mostra il problema fallisce ancora", content, out2)
+            out = out2
+            note = (f"\n\nYour previous module:\n<code>\n{content}\n</code>\nfails on the code of now, and fails ALSO on the corrected code:\n<error>\n{out2[-2500:]}\n</error>\n"
+                    "Follow the error through the lines: is the test wrong, or the correction? Write the test again, or answer \"fix_wrong\".")
         return Proof(why=f"nessun test e' riuscito a mostrare il problema ({out[-300:]})", content=content)
     finally:
         b.put(rel, None)

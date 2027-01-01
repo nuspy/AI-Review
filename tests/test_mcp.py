@@ -91,7 +91,7 @@ def test_a_review_is_followed_to_its_end_and_each_finding_comes_once(project, mo
         assert {"review_start", "search_start", "fixes_start", "tests_start", "coverage_start", "progress", "stop", "findings", "gate", "mark_finding", "patterns", "orphans", "propose_fix", "fixes",
                 "show_fix", "revise_fix", "reject_fix", "apply_fix", "reread_start", "reach", "bulk_start", "bulk", "bulk_tick", "bulk_apply", "coverage", "tests", "accept_test", "discard_test", "dependencies", "lenses"} == names
         assert (await call("lenses", repo=str(project)))["model"]["ready"]
-        model.free = 3                                                       # dopo la prima funzione il modello aspetta
+        model.free = 4                                                       # dopo la prima funzione il modello aspetta
         model.hold.clear()
         started = await call("review_start", repo=str(project), scope="all", lenses=["security", "errors"], deps=False)
         assert started == {"run": 1, "kind": "review", "scope": "all", "state": "running"}
@@ -144,7 +144,7 @@ def test_a_stopped_review_goes_on_from_where_it_was(project, model):
             state = await call("progress", repo=str(project), after=state["next"], wait_s=20)
         assert state["state"] == "done" and state["units"]["done"] == 4
     talk(second)
-    assert len(model.fake.calls) - before < 8                                # le risposte gia' avute non si chiedono di nuovo
+    assert len(model.fake.calls) - before < 10                               # le risposte gia' avute non si chiedono di nuovo
 
 
 LOADER = "def load_{0}(path):\n    out = []\n    with open(path) as src:\n        for line in src:\n            name, _, value = line.strip().partition('=')\n            if name and value:\n                out.append((name.strip(), value.strip()))\n            elif name:\n                out.append((name.strip(), ''))\n    return sorted(out)\n"

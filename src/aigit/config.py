@@ -55,6 +55,8 @@ DEFAULTS: dict[str, Any] = {
         "triage_min_severity": "medium",
         "triage_can_unblock": False,   # il triage LLM puo' togliere il blocco a un finding statico (confidenza >= 0.8)
         "judge_from": "low",        # seconda passata di conferma, davanti al file intero, per i finding LLM da questa gravita'
+        "focus": True,                 # poi una domanda per ogni errore rimasto, tutta su quello: il punto, chi lo usa, la logica, lo scopo
+        "focus_rounds": 3,             # quante volte puo' chiedere altro codice
         "judge_rounds": 2,             # quante volte il giudice puo' chiedere altro codice prima di rispondere
         "judge_lines": 1500,           # righe del file mostrate al giudice: il file intero se ci sta, se no la parte attorno al pezzo
         "block_from": "high",          # gravita' minima dei finding LLM che bloccano (solo con gate.llm_mode: blocking)

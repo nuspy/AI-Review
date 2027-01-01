@@ -29,7 +29,7 @@
       ${f.pattern && html`<div className="card"><${PatternBody} p=${f.pattern} /></div>`}
       ${f.suggestion && !f.orphan && !f.pattern && html`<div className="card"><b>Suggerimento</b><p style=${{ margin: "4px 0 0" }}>${f.suggestion}</p></div>`}
       ${f.triage && html`<p className="muted">Triage del modello: <b>${f.triage.verdict}</b> — ${f.triage.reason}</p>`}
-      ${f.judge && html`<p className="muted">Giudice: <b>${f.judge.verdict}</b> — ${f.judge.reason}</p>`}
+      ${f.judge && html`<${Checked} j=${f.judge} />`}
       <div className="row" style=${{ margin: "12px 0" }}>
         ${f.status === "open"
           ? html`<button onClick=${() => mark("false_positive")}>Falso positivo</button><button onClick=${() => mark("accepted")}>Rischio accettato</button><button onClick=${() => mark("deferred")}>Rinvia</button>`
@@ -218,7 +218,7 @@
   // ---------------------------------------------------------------- impostazioni
   const GROUPS = [
     ["Cosa blocca il push", ["gate.block_from", "gate.block_preexisting", "gate.fail_on_tool_missing"]],
-    ["Controllo con il modello", ["gate.llm_mode", "gate.llm_unreachable", "llm.triage", "llm.triage_min_severity", "llm.triage_can_unblock", "llm.judge_from", "llm.judge_lines", "llm.block_from", "llm.min_confidence", "llm.cloud_consent"]],
+    ["Controllo con il modello", ["gate.llm_mode", "gate.llm_unreachable", "llm.triage", "llm.triage_min_severity", "llm.triage_can_unblock", "llm.judge_from", "llm.focus", "llm.judge_lines", "llm.block_from", "llm.min_confidence", "llm.cloud_consent"]],
     ["Come si fanno le domande al modello", ["llm.lenses_per_call", "llm.packet_lines", "llm.workers", "llm.max_units", "llm.max_calls", "llm.json_mode"]],
     ["Pattern e funzioni scollegate", ["analyzers.patterns.similarity", "analyzers.patterns.min_lines", "analyzers.patterns.min_branches", "analyzers.orphans.history"]],
     ["Copertura e test", ["analyzers.coverage.min_total", "analyzers.coverage.min_changed", "testgen.max_units"]],
@@ -373,6 +373,16 @@
         </div></li>`)}</ul>
       ${!items.length && html`<p className="muted">Nessuna libreria trovata nei file di dipendenze del progetto.</p>`}
     </div>`;
+  }
+
+  // ---------------------------------------------------------------- la verifica di questo problema
+  const VERDICT = { confirm: ["problema vero", "warn"], refute: ["falso allarme", "ok"], uncertain: ["incerto", ""] };
+  function Checked({ j }) {
+    const [name, cls] = VERDICT[j.verdict] || [j.verdict, ""];
+    const rows = [["Il problema, più preciso", j.restated], ["A cosa serve questo codice", j.purpose], ["Il caso, passo per passo", j.case], ["Cosa vede chi lo usa", j.effect], ["Da non cambiare", j.keep]].filter((r) => r[1]);
+    return html`<details className="acc"><summary><span className=${"chip " + cls}>${name}</span> ${j.reason} <span className="muted">· ${j.checked === "one" ? "verificato da solo" : "ricontrollato insieme agli altri"}</span></summary>
+      <dl className="checked">${rows.map(([k, v]) => html`<div key=${k}><dt className="muted">${k}</dt><dd>${v}</dd></div>`)}</dl>
+      ${(j.also || []).length > 0 && html`<p><b>Lo stesso errore anche qui</b></p><ul className="places">${j.also.map((p) => html`<li key=${p.file + p.line}><code>${p.file}:${p.line}</code> <span className="muted">${p.why}</span></li>`)}</ul>`}</details>`;
   }
 
   // ---------------------------------------------------------------- codice collegato (accordion nella pagina del problema)

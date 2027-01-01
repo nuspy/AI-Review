@@ -7,7 +7,7 @@ from aigit import config as cfgmod
 from aigit.llm import lenses as lensmod
 from aigit.models import Severity
 
-ALL = {"simplicity", "security", "architecture", "patterns", "deployment", "libraries", "tests", "performance", "errors", "api"}
+ALL = {"simplicity", "security", "architecture", "logic", "patterns", "deployment", "libraries", "tests", "performance", "errors", "api"}
 
 
 def test_all_builtin_lenses_load_and_match_their_file_names():
@@ -64,7 +64,7 @@ def test_enabling_every_lens_makes_one_call_per_lens_per_unit(tmp_path):
     fake = FakeLlm()
     out, _ = review(w, cfg, fake)
     calls = [c["system"] for c in fake.calls if "senior code reviewer" in c["system"]]
-    assert out.llm["units"] == 1 and len(calls) == len(ALL) == 10
+    assert out.llm["units"] == 1 and len(calls) == len(ALL) == len(ALL)
     focus = {s.split("Focus: ")[1].split(" ")[0] for s in calls}
     assert len(focus) >= 8                                                              # ogni lente porta le sue istruzioni, non tutte insieme
     assert all(s.count("Focus:") == 1 for s in calls)

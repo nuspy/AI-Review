@@ -12,9 +12,16 @@ A problem, and its correction, rarely end where they are. `aigit reach FILE:LINE
 
 Names that only look the same (`list(...)`, a method of another class, a local variable) are left out. The model sees this list in all three moments: when it looks for problems, when it judges them, when it writes a change. In the GUI it is «Fin dove arriva» on each problem; `llm.context.reach` is how many places it is told.
 
-## The second reading
+## Two levels of attention
 
-A finding of the model is a claim. Every one, the small ones included, is read a second time: the model follows its case through the code and through who uses it, and confirms it or sets it aside as a false alarm with the reason. `aigit reread` does it for the findings nobody has judged yet (`--min-severity`, `--file`, `--problem`, `--limit`, `--again`). Those set aside do not block and do not come back; they can be seen in the GUI with the tick above the list.
+The first reading looks at a piece of code and says everything it sees. What it says is a claim, and about half are wrong. So:
+
+1. **Together.** The claims of a piece are read again in front of the whole file; the plainly wrong ones are set aside (`llm.judge_from`).
+2. **One at a time.** Each one left gets a question of its own (`llm.focus`). The model starts from the exact line and widens: one concrete case followed from who starts it to what comes out; who uses the code; what the code is *for*, from its names, its callers, the documentation and the tests that name it and the commits that wrote it. It answers with the purpose, the case, what the person sees, the same mistake in other places, and what a correction must keep. If the problem is real but was described badly, it says it better. It may ask for more code (`llm.focus_rounds`).
+
+Running without an error is not enough: code that gives the wrong outcome for its purpose is a defect, and the lens `logic` looks for exactly that. Small is not false: a true, hardly noticeable problem stays, with severity `info` or `low`.
+
+What the check found goes to who writes the correction and to who verifies it. `aigit reread` does both levels for findings nobody has judged yet (`--min-severity`, `--file`, `--problem`, `--limit`, `--again`). Those set aside do not block and do not come back; the GUI shows them with the tick above the list.
 
 ## Fixes that are tested before you see them
 

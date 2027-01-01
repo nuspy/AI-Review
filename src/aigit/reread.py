@@ -8,7 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import gitutil, index
+from . import focus, gitutil, index
 from .graph import CodeGraph
 from .llm import stage
 from .llm.gateway import LlmBadResponse, LlmUnavailable
@@ -41,7 +41,7 @@ def reread(store, gw, cfg: dict, repo: Path, rows: list[dict], on_event=None, st
     tell = on_event or (lambda _e: None)
     lcfg, lock = cfg["llm"], threading.Lock()
     graph = CodeGraph.build(repo, gitutil.tracked_files(repo), cfg["paths"]["exclude"])
-    finder = Finder(repo)
+    about, finder = focus.about(cfg, repo), Finder(repo)
     out = {"confirmed": 0, "refuted": 0, "uncertain": 0, "gone": 0, "failed": []}
     by_file: dict[str, list[tuple[dict, int, int]]] = {}
     for f in rows:
@@ -72,7 +72,7 @@ def reread(store, gw, cfg: dict, repo: Path, rows: list[dict], on_event=None, st
         claims = [{"topic": f["extra"].get("lens", ""), "start": a, "end": b, "severity": Severity(f["severity"]).label, "message": f["message"], "evidence": f.get("evidence") or ""} for f, a, b in xs]
         got, said = [], ""
         try:
-            got = stage.ask_judge(gw, cfg, repo, graph, u, claims, related, lambda t: redact(t)[0])
+            got = stage.verdicts(gw, cfg, repo, graph, about, u, claims, related, lambda t: redact(t)[0])
             silent[0] = 0
         except LlmUnavailable as e:
             said = str(e)
@@ -84,7 +84,7 @@ def reread(store, gw, cfg: dict, repo: Path, rows: list[dict], on_event=None, st
                 store.judged(f["fingerprint"], j)
                 if j["verdict"] == "refute":
                     store.mark(f["fingerprint"], STATUS_FALSE_POSITIVE, "falso allarme: " + j["reason"])
-                rows_.append({"fingerprint": f["fingerprint"], "line": a, "message": f["message"][:300], "severity": j.get("severity") or Severity(f["severity"]).label, "verdict": j["verdict"], "reason": j["reason"]})
+                rows_.append({"fingerprint": f["fingerprint"], "line": a, "message": f["message"][:300], "severity": j.get("severity") or Severity(f["severity"]).label, "verdict": j["verdict"], "reason": j["reason"], **{k: j[k] for k in ("effect", "restated") if j.get(k)}})
             if said:
                 out["failed"].append({"file": u.file, "line": u.start, "why": said})
             done[0] += len(xs)

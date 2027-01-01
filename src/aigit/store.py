@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import threading
 import time
 import zlib
 from pathlib import Path
@@ -77,6 +78,25 @@ FIX_COLUMNS = {"overrides": "TEXT DEFAULT '{}'", "applied_files": "TEXT DEFAULT 
 _JSON = ("overrides", "applied_files", "files", "checks", "members", "base", "result", "seen", "guidance")
 
 
+class _Shared(sqlite3.Connection):
+    """Una connessione usata da piu' thread: un'istruzione per volta, altrimenti due che scrivono insieme aprono due transazioni."""
+    def __init__(self, *a, **kw):
+        self._turn = threading.RLock()
+        super().__init__(*a, **kw)
+
+    def execute(self, *a):
+        with self._turn:
+            return super().execute(*a)
+
+    def executemany(self, *a):
+        with self._turn:
+            return super().executemany(*a)
+
+    def commit(self):
+        with self._turn:
+            super().commit()
+
+
 class Store:
     def __init__(self, repo: Path):
         self.repo = repo
@@ -86,8 +106,8 @@ class Store:
         if not gi.exists():
             gi.write_text("aigit.db*\nreports/\ncache/\nruns/\n", encoding="utf-8")
         # il server della GUI crea lo Store in un thread e lo usa/chiude in altri: ogni richiesta ha il SUO Store e lo usa una cosa alla volta,
-        # quindi la condivisione tra thread e' sicura; senza questo meta' delle richieste parallele del browser rispondevano 500
-        self.db = sqlite3.connect(d / "aigit.db", check_same_thread=False, timeout=30)
+        # senza questo meta' delle richieste parallele del browser rispondevano 500. Dentro un lavoro piu' domande al modello scrivono insieme: _Shared le mette in fila
+        self.db = sqlite3.connect(d / "aigit.db", check_same_thread=False, timeout=30, factory=_Shared)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
         cols = {r["name"] for r in self.db.execute("PRAGMA table_info(fix)")}
@@ -237,7 +257,7 @@ class Store:
         row = self.finding_by_fp(fingerprint)
         if row is not None:
             level = int(Severity.parse(verdict["severity"])) if verdict["verdict"] == "confirm" and verdict.get("severity") else row["severity"]
-            kept = {k: verdict[k] for k in ("verdict", "confidence", "reason", "case") if k in verdict}
+            kept = {k: verdict[k] for k in ("verdict", "confidence", "reason", "case", "purpose", "effect", "restated", "keep", "also", "checked") if verdict.get(k) not in (None, "", [])}
             self.db.execute("UPDATE finding SET extra=?, severity=? WHERE id=?", (json.dumps({**row["extra"], "judge": kept}), level, row["id"]))
             self.db.commit()
 

@@ -137,6 +137,7 @@ Report them in this order, one by one with the difference, and let the user deci
 ## How far a problem and its correction reach
 
 Read `reach` before you say what a problem causes and before you change a function yourself: it crosses files and languages (a field the server returns and a page reads). A change is checked the same way: the check «chi lo usa» names the places that would break, and the model writes the change again with them in it. If that check is false in the last version, do not apply it: tell the user which place breaks.
+Each claim of the model is checked alone before you see it: `judge` holds `verdict`, `purpose` (what the code is for), `case` (followed step by step), `effect` (what the person sees), `also` (the same mistake elsewhere) and `keep` (what a correction must not change). Tell the user the effect, not only the line.
 Findings without a judgement are not yet worth anybody's time: `reread_start` first, then show the confirmed ones, the small ones too.
 
 ## Proposed changes
