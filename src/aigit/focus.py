@@ -124,6 +124,14 @@ def window(start: int, end: int, size: int, most: int) -> int:
     return max(1, min(round(((start + max(start, end)) / 2 - most / 2) / step) * step + 1, size - most + 1))
 
 
+def _ours(graph, question: str) -> list[str]:
+    """I nomi di funzioni e classi di questo progetto che la domanda cita."""
+    if graph is None or not question:
+        return []
+    said = re.findall(r"[A-Za-z_]\w{3,}(?=\()|\b_?[a-z]+(?:_[a-z0-9]+)+\b|\b[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+\b", question)
+    return [n for n in dict.fromkeys(said) if graph.by_name.get(n)][:4]
+
+
 def check(gw, cfg: dict, repo: Path, graph, about: About | None, unit, claim: dict, related: str, protect) -> dict:
     """Il giudizio su un errore solo. `claim`: topic, start, end, severity, message, evidence. LlmUnavailable se non arriva."""
     from .llm import stage
@@ -139,12 +147,18 @@ def check(gw, cfg: dict, repo: Path, graph, about: About | None, unit, claim: di
     base = [f"File: {unit.file} ({size} lines)", f"<code>\n{stage._wide(repo, near, most)}\n</code>", "What else the file holds, to ask for by name:\n" + "\n".join(others) if others else "", related, known]
     asked = f"The finding to check: topic {claim['topic']}, {unit.file} lines {claim['start']}-{claim['end']}, severity claimed {claim['severity']}.\n{claim['message'][:1200]}\nLine quoted: {claim['evidence'][:500]}"
     extra: list[str] = []
-    asked_more, fact, pressed = False, None, False
+    asked_more, fact, pressed, shown, question = False, None, False, False, ""
     for left in range(int(lcfg.get("focus_rounds", 3)), -1, -1):
         ask = "\n\n".join(x for x in (*base, *extra, asked, "" if left else "No more code can be asked for: answer now.") if x)
-        got, _ = gw.complete_json("judge", SYSTEM_FOCUS, protect(ask), lambda o: _validate(o, repo), lens="focus", version="7", max_tokens=2200)
+        got, _ = gw.complete_json("judge", SYSTEM_FOCUS, protect(ask), lambda o: _validate(o, repo), lens="focus", version="8", max_tokens=2200)
         if "need" not in got:
+            ours = _ours(graph, got["fact"]) if got["verdict"] != "refute" and fact is None and not shown and left else []
+            if ours:                                           # non e' un fatto di fuori: e' codice di questo progetto, e si guarda
+                shown = True
+                extra.append(f"You asked about the outside: {got['fact']}\nIt is code of this project, here it is. Judge again on it, without \"fact\" unless something outside is still needed.\n" + stage._more_code(graph, repo, cfg, ours))
+                continue
             if got["verdict"] != "refute" and got["fact"] and fact is None and left:
+                question = got["fact"]
                 fact = gw.complete_json("judge", SYSTEM_FACT, protect(got["fact"]), _validate_fact, lens="fact", version="1", max_tokens=2500)[0]      # a freddo: chi risponde non vede ne' il codice ne' la segnalazione
                 extra.append(f"A fact outside the project was asked to somebody who saw neither the code nor the finding.\nQuestion: {got['fact']}\nWorked out: {fact['steps']}\nAnswer: {fact['answer']}\n"
                              f"{'They are sure.' if fact['sure'] else 'They are not sure.'}\nYou had answered {got['verdict']} because: {got['reason']}\nCompare the code, line by line, with this answer and judge again: "
@@ -159,7 +173,7 @@ def check(gw, cfg: dict, repo: Path, graph, about: About | None, unit, claim: di
                 if fact is not None and not fact["sure"] and got["verdict"] == "confirm":
                     got.update(verdict="uncertain", reason=f"dipende da un fatto fuori dal progetto che nessuno ha potuto confermare. {got['reason']}"[:500])
                 if fact is not None:
-                    got["fact"] = f"{got['fact'] or 'fatto fuori dal progetto'} — {fact['answer']}"[:900]
+                    got["fact"] = f"{question} — {fact['answer']}"[:900]
                     got["outside"] = "sure" if fact["sure"] else "unsure"
                 return got
             extra.append(f"You answered uncertain: {got['reason']}\nAsk for the code that settles it with {{\"need\":[...]}}, or decide on what you see.")

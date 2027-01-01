@@ -552,6 +552,16 @@ def test_a_fact_outside_the_project_is_asked_cold_and_stays_written_with_the_pro
     assert any("Answer: prima A, poi B" in c["user"] for c in fake.calls if "check ONE finding" in c["system"])
 
 
+def test_a_question_about_the_projects_own_code_gets_the_code_and_not_a_memory(repo, tmp_path):
+    (repo / "helper_one.py").write_text("def put_away(x):\n    return x + 41\n", encoding="utf-8")
+    subprocess.run(["git", "add", "helper_one.py"], cwd=repo, check=True)
+    cfg, fake = configure(repo, tmp_path), FakeLlm()
+    fake.fact = "What does put_away() return?"
+    store = review(repo, cfg, fake)[1]
+    store.close()
+    assert any("It is code of this project" in c["user"] and "x + 41" in c["user"] for c in fake.calls if "check ONE finding" in c["system"])
+
+
 def test_a_claim_refuted_when_looked_at_alone_is_set_aside(repo, tmp_path):
     cfg, fake = configure(repo, tmp_path), FakeLlm()
     fake.alone = "refute"
