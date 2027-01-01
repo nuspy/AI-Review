@@ -42,6 +42,11 @@ def test_redact_keeps_line_count_and_hides_secrets():
     assert out.count("\n") == text.count("\n")
 
 
+def test_an_author_is_not_a_secret():
+    text = 'keys = {"author": "/Author", "authors": "many of them"}\n'
+    assert redact(text) == (text, 0) and redact('auth = "abcd1234"')[1] == 1
+
+
 def test_sensitive_files_are_recognised():
     assert all(is_sensitive_file(p) for p in (".env", "cfg/.env.production", "k/id_rsa", "a/server.pem", "credentials.json"))
     assert not any(is_sensitive_file(p) for p in ("app.py", "envelope.py", "src/keyboard.py"))
@@ -351,6 +356,8 @@ def test_secret_inside_sent_code_is_redacted_before_leaving(repo, tmp_path):
     assert out.llm["redactions"] >= 1
     sent = " ".join(c["user"] for c in fake.calls)
     assert "def pay" in sent and "abcd1234efgh5678ijkl" not in sent and "[RIMOSSO]" in sent
+    told = [c for c in fake.calls if "[RIMOSSO]" in c["user"]]
+    assert told and all("hidden before it was sent" in c["system"] for c in told)
 
 
 # ------------------------------------------------------------------------ dal vivo e in parallelo

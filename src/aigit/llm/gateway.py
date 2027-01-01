@@ -12,6 +12,8 @@ import time
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
+from .redact import MASK, MASK_NOTE
+
 ROLES = ("triage", "review", "judge", "fix", "study")
 # se al ruolo non e' assegnato nessun provider si prova con questi consumatori del registro
 FALLBACK = ("default", "chat")
@@ -137,6 +139,8 @@ class LlmGateway:
                  max_tokens: int | None = None, use_cache: bool = True, version: str = "1", as_json: bool = False,
                  timeout_s: float | None = None) -> LlmResult:
         res = self.resolve(role)
+        if MASK in user:
+            system = f"{system}\n\n{MASK_NOTE}"
         key = hashlib.sha256(json.dumps([res.model, role, lens, version, system, user]).encode()).hexdigest()
         if use_cache and self.store:
             with self._lock:

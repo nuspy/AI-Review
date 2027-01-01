@@ -24,7 +24,7 @@ from . import context as ctxmod
 from . import diffview, gitutil, places
 from .graph import CodeGraph
 from .llm.gateway import LlmGateway, LlmUnavailable
-from .llm.redact import is_sensitive_file, redact
+from .llm.redact import MASK, is_sensitive_file, redact
 from .llm.units import _parser, build_units
 from .models import STATUS_FIXED, Severity
 from .places import GONE, Finder, Place
@@ -125,6 +125,8 @@ def apply_edits(repo: Path, edits: list[dict], allowed: set[str], exclude: list[
             raise ValueError(f"modifica {i}: il testo «old» compare {n} volte in {rel} (deve comparire una sola volta, "
                              f"copiato alla lettera): {old[:80]!r}")
         new[rel] = text.replace(old, repl, 1)
+        if new[rel].count(MASK) > text.count(MASK):
+            raise ValueError(f"modifica {i}: «{MASK}» sta al posto di un valore nascosto, non va scritto nel file: lascia fuori quella riga da «old» e da «new»")
     for rel in list(new):
         if (repo / rel).is_file() and _read(repo, rel)[0] == new[rel]:
             del new[rel]                                      # modifica a vuoto

@@ -184,6 +184,7 @@ def test_line_number_prefix_copied_from_the_prompt_is_tolerated(proj):
     ({"file": "calc.py", "old": "", "new": "x"}, "esiste gia'"),
     ({"file": "calc.py", "old": "a", "new": "b"}, "compare"),                          # «a» compare piu' volte
     ({"file": "calc.py", "old": CALC, "new": CALC}, "non cambiano nulla"),
+    ({"file": "calc.py", "old": CALC, "new": CALC + 'TOKEN = "[RIMOSSO]"\n'}, "valore nascosto"),
 ])
 def test_edits_are_validated(proj, edit, why):
     with pytest.raises(ValueError, match=why):
