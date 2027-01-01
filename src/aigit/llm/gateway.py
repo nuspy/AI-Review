@@ -56,12 +56,27 @@ class LlmResult:
     seconds: float = 0.0
 
 
+RETURN_S, PAUSE_S = 600, 10                                    # quanto si aspetta un modello che stava rispondendo ed e' caduto, e ogni quanto si riprova
+_answered: set[str] = set()                                    # i server che in questo lavoro hanno gia' risposto
+
+
 def _http_transport(url: str, headers: dict, body: dict, timeout: float) -> dict:
+    """Una domanda. Se un server che rispondeva cade (riavvio, troppe richieste) si aspetta che torni; uno mai sentito si dichiara assente subito."""
     import requests
-    r = requests.post(url, headers={"Content-Type": "application/json", **headers}, json=body, timeout=timeout)
-    if r.status_code >= 400:
-        raise LlmUnavailable(f"HTTP {r.status_code} da {urlparse(url).netloc}: {r.text[:200]}")
-    return r.json()
+    where, until = urlparse(url).netloc, time.monotonic() + RETURN_S
+    while True:
+        try:
+            r = requests.post(url, headers={"Content-Type": "application/json", **headers}, json=body, timeout=timeout)
+        except requests.ConnectionError:
+            if where not in _answered or time.monotonic() > until:
+                raise
+        else:
+            if r.status_code < 400:
+                _answered.add(where)
+                return r.json()
+            if r.status_code not in (429, 502, 503, 504) or where not in _answered or time.monotonic() > until:
+                raise LlmUnavailable(f"HTTP {r.status_code} da {where}: {r.text[:200]}")
+        time.sleep(PAUSE_S)
 
 
 def _is_local(prov: dict, spec: dict) -> bool:

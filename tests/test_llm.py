@@ -613,3 +613,34 @@ def test_the_json_answer_says_when_the_model_did_not_read_everything(repo, tmp_p
     monkeypatch.setattr(pipeline, "run_stage", lambda *a, **kw: (_ for _ in ()).throw(IndexError("list index out of range")))
     cli.main(["review", "--scope", "range:HEAD~1..HEAD", "--json"])
     assert "IndexError" in json.loads(capsys.readouterr().out)["not_run"]["model"]
+
+
+def test_a_server_that_was_answering_and_falls_is_waited_for(monkeypatch):
+    import requests
+
+    from aigit.llm import gateway
+
+    class Said:
+        def __init__(self, code):
+            self.status_code, self.text = code, "giu'"
+
+        def json(self):
+            return {"ok": 1}
+
+    script = [503]
+    def post(url, **_):
+        x = script.pop(0)
+        if isinstance(x, Exception):
+            raise x
+        return Said(x)
+    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(gateway, "PAUSE_S", 0)
+    monkeypatch.setattr(gateway, "_answered", set())
+    ask = lambda: gateway._http_transport("http://127.0.0.1:1/v1/chat/completions", {}, {}, 1)            # noqa: E731
+    with pytest.raises(gateway.LlmUnavailable):
+        ask()                                                             # mai sentito: si dice subito
+    script[:] = [200, 503, requests.ConnectionError(), 200]
+    assert ask() == {"ok": 1} and ask() == {"ok": 1} and not script
+    script[:] = [400]
+    with pytest.raises(gateway.LlmUnavailable):
+        ask()                                                             # domanda sbagliata: riprovare non serve
