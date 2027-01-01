@@ -225,6 +225,13 @@ class Store:
         r = self.db.execute("SELECT * FROM finding WHERE fingerprint=? ORDER BY id DESC LIMIT 1", (fingerprint,)).fetchone()
         return (dict(r) | {"extra": json.loads(r["extra"] or "{}")}) if r else None
 
+    def doubt(self, fingerprint: str, why: str) -> None:
+        """Il modello, davanti al codice, dice che il problema non c'e': il parere si legge accanto al problema, che resta aperto finche' non decide la persona."""
+        row = self.finding_by_fp(fingerprint)
+        if row is not None:
+            self.db.execute("UPDATE finding SET extra=? WHERE id=?", (json.dumps({**row["extra"], "judge": {"verdict": "refute", "reason": why[:400], "by": "fix"}}), row["id"]))
+            self.db.commit()
+
     def set_fix_status(self, fix_id: int, status: str) -> None:
         self.db.execute("UPDATE fix SET status=? WHERE id=?", (status, fix_id))
         self.db.commit()

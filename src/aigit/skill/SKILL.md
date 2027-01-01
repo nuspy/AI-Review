@@ -94,6 +94,7 @@ Fields: `fingerprint`, `source` (analyzer name or `llm`), `rule_id`, `category`,
 2. **Triage**: take the findings with `blocking: true`, then the rest by severity. For each one read the code at `file:line_start` and decide whether the finding is real. Report to the user: location, rule, one-line explanation.
 3. **Fix**: for a real finding run `aigit fix propose <fingerprint> --json`.
    - `verification` is `verified` (syntax, analyzers and tests pass in a temporary copy), `partial` (nothing breaks, but a check could not run or one of its problems stays), `unverified` or `failed` (it breaks something or solves nothing). Each entry of `problems` has `solved`: true, false or null (no tool can tell); the ones with false stay open after the change is applied. Say which one it is; do not call a fix safe unless it is `verified`.
+   - Before writing, the model checks that the problem exists by following the case through the code. When it does not, no proposal is made: the answer says why, the same reason is kept in `extra.judge` (`verdict: refute`, `by: fix`) and the finding stays open. Read the code, tell the user, and mark it `false_positive` only if they agree.
    - Show the user the `diff` and the `explanation`.
    - Apply with `aigit fix apply <id>` **only after the user agrees**. The working tree is changed, nothing is committed.
 4. **Confirm**: after applying, run the review again and check that the finding is gone and no new blocking finding appeared.

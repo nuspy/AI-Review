@@ -226,3 +226,16 @@ def test_a_change_that_solves_only_some_problems_is_partial_and_the_others_stay_
     assert [p["solved"] for p in next(v for v in changes.listing(store, w) if v["id"] == row["id"])["problems"]] == [True, False]
     fixes.apply_fix(store, w, row["id"], cfg, gw=gw)
     assert [store.finding_state(fp) is not None and store.finding_state(fp)["status"] for fp in (first, second)] == ["fixed", False]
+
+
+def test_a_false_problem_gets_no_edit_not_even_a_comment(work):
+    w, cfg, store, model, gw = work
+    _review(w, cfg, store, model)
+    f = next(r for r in changes.pending(store, cfg) if r["file"] == "n.py")
+    edit = {"file": "n.py", "old": "    u4 = 4\n", "new": "    u4 = 4  # va bene così\n"}
+    model.script = [{"explanation": "chiarisco", "edits": [edit]},
+                    {"check": [{"problem": 1, "why": "la riga serve", "exists": False}], "explanation": "", "edits": [edit]}]
+    with pytest.raises(fixes.NoProblem, match="la riga serve"):
+        fixes.propose_fix(store, gw, cfg, w, f)
+    assert "change only comments" in model.prompts[-1]
+    assert store.finding_by_fp(f["fingerprint"])["extra"]["judge"]["reason"] == "la riga serve"
