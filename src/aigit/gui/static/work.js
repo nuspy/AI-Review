@@ -53,19 +53,21 @@
     const going = s && s.state === "running";
     useEffect(() => { if (!going) return; const t = setInterval(() => setTick((x) => x + 1), 1000); return () => clearInterval(t); }, [going]);
     if (!s) return html`<p className="muted">${spin} Apro il lavoro…</p>`;
+    const search = s.kind === "review" && /^(pattern|funzioni scollegate|copertura)/.test(s.scope);        // una ricerca, non un giudizio sul push
+    const title = search ? "Ricerca" : KIND_IT[s.kind], scope = s.scope.replace(/\ball$/, "tutto il progetto");
     const secs = Math.max(0, Math.round((going ? Date.now() / 1000 : s.finished || s.started) - s.started));
     const long = secs < 90 ? `${secs} s` : `${Math.round(secs / 60)} min`;
     const bar = s.units || s.changes || s.tests_written;
     const what = s.units ? "pezzi di codice letti dal modello" : s.changes ? "modifiche" : "test";
-    return html`<section className="card run" aria-label=${KIND_IT[s.kind] + " in corso"}>
-      <div className="row"><b className="grow">${KIND_IT[s.kind]} <span className="muted">${s.scope}</span></b>
+    return html`<section className="card run" aria-label=${title}>
+      <div className="row"><b className="grow">${title} <span className="muted">${scope}</span></b>
         ${going ? html`<button onClick=${() => api("POST", `/runs/${s.run}/stop`).then((x) => { setS(x); toast("Fermato. Quello che il modello ha già detto resta."); if (onEnd) onEnd(x); }).catch((e) => toast(e.message, true))}>■ Ferma</button>` : ""}</div>
       <p role="status" aria-live="polite">${going ? html`${spin} ${s.doing || "avvio"} · ${long}` : s.state === "done" ? html`<b>Finito</b> in ${long}.` : s.state === "stopped" ? "Fermato." : html`<span className="chip block">non riuscito</span> ${s.error}`}</p>
       ${bar && bar.total > 0 && html`<div><div className="meter" role="progressbar" aria-valuemin="0" aria-valuemax=${bar.total} aria-valuenow=${bar.done}><span style=${{ width: Math.round(bar.done / bar.total * 100) + "%" }}></span></div>
         <p className="muted small">${bar.done} di ${bar.total} ${what}${bar.minutes_left !== undefined ? ` · ancora ${bar.minutes_left < 1 ? "meno di un minuto" : "circa " + Math.round(bar.minutes_left) + " min"}` : ""}${bar.left_out ? ` · ${bar.left_out} lasciati fuori dal tetto` : ""}</p></div>`}
       ${s.tools && html`<ul className="tools">${s.tools.map((t) => html`<li key=${t.name} title=${t.reason} className=${"chip " + TOOL_IT[t.state][1]}>${TOOL_IT[t.state][0]} ${t.name}${t.state === "ok" ? ` ${t.findings}` : ""}</li>`)}</ul>
         ${s.tools.filter((t) => t.state !== "ok" && t.reason).map((t) => html`<p key=${t.name} className="muted small"><b>${t.name}</b> non ha girato: ${t.reason}</p>`)}`}
-      ${!going && s.state === "done" && s.review_id && html`<p className="row"><b>${s.blocked ? "Push bloccato" : "Push consentito"}</b> <span>${plural(s.findings_total, "problema", "problemi")}</span> <a className="btn primary" href=${"#/review/" + s.review_id}>Apri i risultati</a></p>`}
+      ${!going && s.state === "done" && !search && s.review_id && html`<p className="row"><b>${s.blocked ? "Push bloccato" : "Push consentito"}</b> <span>${plural(s.findings_total, "problema", "problemi")}</span> <a className="btn primary" href=${"#/review/" + s.review_id}>Apri i risultati</a></p>`}
       ${!going && s.kind === "fixes" && s.state === "done" && html`<p>${plural(s.proposed.length, "modifica nuova", "modifiche nuove")}${s.redone.length ? `, ${s.redone.length} rifatte` : ""}${s.failed.length ? `, ${s.failed.length} non riuscite` : ""}${s.nothing_left ? `, ${s.nothing_left} già a posto` : ""}.</p>`}
       ${!going && s.kind === "tests" && (s.notes || []).map((n, i) => html`<p key=${i} className="muted">${n}</p>`)}
       ${packets.length > 0 && html`<details open=${going || undefined}><summary>Appena arrivati (${packets.length})</summary><ul className="packets">${packets.map((p, i) => html`<${Packet} key=${packets.length - i} p=${p} />`)}</ul></details>`}
