@@ -165,19 +165,24 @@ def class_diagram(classes: list[dict], max_classes: int = 25) -> str:
 def pattern_diagram(pattern: dict, which: str) -> str:
     """Disegna `prima` o `dopo` di un pattern riconosciuto dalla lente LLM.
     Contratto: pattern[which] = {"classes": [{"name","stereotype","methods":[..]}], "relations": [["A","<|--","B"]]}"""
-    spec = pattern.get(which) or {}
-    if not spec.get("classes"):
+    spec = pattern.get(which)
+    spec = spec if isinstance(spec, dict) else {}
+    classes = [c for c in spec.get("classes") or [] if isinstance(c, dict) and isinstance(c.get("name"), str)]
+    if not classes:
         return ""
     lines = ["classDiagram"]
-    for c in spec["classes"]:
+    for c in classes:
         n = re.sub(r"[^A-Za-z0-9_]", "_", c["name"])
         lines.append(f"  class {n} {{")
         if c.get("stereotype"):
-            lines.append(f"    <<{re.sub(r'[^A-Za-z0-9_ ]', '', c['stereotype'])}>>")
-        for m in c.get("methods", [])[:8]:
-            lines.append(f"    +{re.sub(r'[^A-Za-z0-9_]', '_', m)}()")
+            lines.append(f"    <<{re.sub(r'[^A-Za-z0-9_ ]', '', str(c['stereotype']))}>>")
+        for m in (c.get("methods") or [])[:8]:
+            lines.append(f"    +{re.sub(r'[^A-Za-z0-9_]', '_', str(m))}()")
         lines.append("  }")
-    for a, rel, b in spec.get("relations", []):
+    for r in spec.get("relations") or []:                    # written by the model: one with a piece too many or too few is left out
+        if not isinstance(r, (list, tuple)) or len(r) < 3 or not all(isinstance(x, str) for x in r[:3]):
+            continue
+        a, rel, b = r[:3]
         if rel in ("<|--", "--|>", "*--", "o--", "-->", "..>", "..|>", "--"):
             lines.append(f"  {re.sub(r'[^A-Za-z0-9_]', '_', a)} {rel} {re.sub(r'[^A-Za-z0-9_]', '_', b)}")
     return "\n".join(lines)

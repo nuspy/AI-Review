@@ -36,3 +36,12 @@ def test_inheritance_arrows_appear_for_known_classes_only_and_python_is_left_to_
     assert imports.ts_classes(tmp_path, "x.py") == [] and imports.ts_classes(tmp_path, "notes.txt") == []
     (tmp_path / "bad.java").write_text("class { {{ ", encoding="utf-8")
     assert isinstance(imports.ts_classes(tmp_path, "bad.java"), list)                        # sorgente rotto: non solleva
+
+
+def test_a_diagram_the_model_wrote_badly_is_drawn_without_the_bad_parts():
+    from aigit.report.mermaid import pattern_diagram
+    spec = {"classes": [{"name": "A", "methods": None}, {"name": "B", "methods": ["run", 3]}, "C", {"methods": []}],
+            "relations": [["A", "<|--", "B", "extends"], ["A", "B"], "A --> B", ["A", "-->", "B"]]}
+    drawn = pattern_diagram({"after": spec}, "after")
+    assert drawn.count("class ") == 2 and "A <|-- B" in drawn and "A --> B" in drawn
+    assert pattern_diagram({"after": "none"}, "after") == ""
