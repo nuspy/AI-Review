@@ -84,6 +84,8 @@ Fields: `fingerprint`, `source` (analyzer name or `llm`), `rule_id`, `category`,
 
 - Only findings with `blocking: true` stop a push. Findings with another status are kept in the list but never block.
 - LLM findings are advisory by default; only the `security` lens can block, and only if the project set `gate.llm_mode: blocking`.
+- A finding of the model from medium up (`llm.judge_from`) is read a second time in front of the whole file: `extra.judge` has `verdict` (`confirm`, `refute`, `uncertain`) and `reason`. A confirmed one is likelier, not certain: the model can be sure of a wrong fact about the language or a library, so still read the code before you report or fix it.
+- `[RIMOSSO]` in an evidence or a suggestion is where aigit hid a possible secret from the model: it is not in the file, and a proposal that would write it is refused.
 - `on_changed_line: 0` findings come from old code: mention them, do not treat them as caused by the current change.
 
 ## Workflow
