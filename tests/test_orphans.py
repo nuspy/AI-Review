@@ -99,6 +99,13 @@ def test_only_what_nobody_calls_is_found(work):
     assert set(_found(work)) == {"Shell.sweep", "write_note", "recurse"}        # non: la rotta, _do_list, la tabella, il metodo di una classe di libreria
 
 
+def test_a_function_that_calls_one_with_its_own_name_is_a_caller(work):
+    (work / "service.py").write_text("class Service:\n    def status(self):\n        return 1\n\n    def alone(self):\n        return self.alone()\n")
+    (work / "api.py").write_text("from registry import route\nfrom service import Service\n\n\n@route('/status')\ndef status():\n    return Service().status()\n")
+    _sh(work, "add", "service.py", "api.py")
+    assert "Service.status" not in _found(work) and "Service.alone" in _found(work)
+
+
 def test_the_one_that_does_the_same_job_and_the_day_it_was_disconnected(work):
     o = _found(work)["write_note"].extra["orphan"]
     assert o["candidates"][0]["symbol"] == "save_note" and o["tests"] == 1

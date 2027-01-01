@@ -167,7 +167,10 @@ def find(graph: CodeGraph, repo: Path, tracked: list[str], exclude: list[str]) -
         real = [x for x in outside if not is_test(x[0])]
         if real:
             continue
+        inside = [(f, n) for f, n in uses.get(name, ()) if n and (f, n, name) not in defs and not is_test(f) and (f, n) not in outside]
         for s in mine:
+            if any(not (f == s.file and s.start <= n <= s.end) and _on_another(read(repo, f) or "", n, name) for f, n in inside):
+                continue                                                     # la chiama una funzione che si chiama come lei: la rotta «stato» che chiede servizio.stato()
             if name.startswith("_") and "_" in graph.info[s.file].prefixes:
                 continue                                                     # getattr(self, "_" + nome)
             lines = (read(repo, s.file) or "").split("\n")
@@ -177,6 +180,11 @@ def find(graph: CodeGraph, repo: Path, tracked: list[str], exclude: list[str]) -
                 continue                                                     # puo' essere la libreria a chiamarla per nome: la classe la eredita, o il metodo continua quello di una classe che non e' nel progetto
             out.append((s, len(outside)))
     return sorted(out, key=lambda x: (x[0].file, x[0].start))
+
+
+def _on_another(text: str, line: int, name: str) -> bool:
+    """Quella riga chiama `name` su un altro oggetto, non su sé stessa."""
+    return re.search(r"(?<!\bself)(?<!\bthis)\.\s*" + re.escape(name) + r"\b", (text.split("\n") + [""] * line)[line - 1]) is not None
 
 
 def _untracked(repo: Path, exclude: list[str], tracked: list[str]) -> list[str]:
