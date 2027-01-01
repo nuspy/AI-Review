@@ -48,9 +48,9 @@ def text_of(repo: Path, places: list[dict]) -> str:
 def recall(store, repo: Path, topic: Topic, found: list[Finding]) -> None:
     """La risposta già data, se il codice è ancora quello."""
     for f in found:
-        f.extra[topic.key]["sha"] = text_of(repo, topic.places(f))
+        f.extra[topic.key].update(sha=text_of(repo, topic.places(f)), asked=topic.version)
         old = (store.finding_by_fp(f.fingerprint) or {}).get("extra", {}).get(topic.key, {})
-        if old.get("answer") and old.get("sha") == f.extra[topic.key]["sha"]:
+        if old.get("answer") and old.get("sha") == f.extra[topic.key]["sha"] and old.get("asked") == topic.version:
             topic.put(f, old["answer"])
 
 

@@ -106,6 +106,7 @@ def _scan(path: str, text: str) -> _FileInfo:
     tree = parser.parse(src)
     info.parsed = True
     info.prefixes = set(_BUILT.findall(text))
+    renamed: list[tuple[str, str]] = []                              # (nome vero, nome dato all'import): chi usa il secondo usa il primo
     stack = [(tree.root_node, "", False)]
     while stack:                                                     # visita iterativa: niente limite di ricorsione
         node, parent, in_import = stack.pop()
@@ -132,6 +133,10 @@ def _scan(path: str, text: str) -> _FileInfo:
                     info.strings.update(names)
             elif js_like:
                 info.strings.update(_CALLED.findall(raw))
+        if node.type in ("aliased_import", "import_specifier", "use_as_clause"):
+            alias, whole = node.child_by_field_name("alias"), node.child_by_field_name("name") or node.child_by_field_name("path")
+            if alias is not None and whole is not None:
+                renamed.append((re.split(r"\W+", _text(whole, src))[-1], _text(alias, src)))
         in_import = in_import or "import" in node.type or node.type in _IMPORT_NODES
         if node.child_count == 0:
             if node.type.endswith("identifier") and len(node.text or b"") >= MIN_NAME and not in_import:
@@ -140,6 +145,8 @@ def _scan(path: str, text: str) -> _FileInfo:
         child_parent = symbol_name or parent
         for c in reversed(node.children):
             stack.append((c, child_parent, in_import))
+    for name, alias in renamed:
+        info.refs += [(line, name) for line, used in info.refs if used == alias != name]
     info.refs.sort()
     info.symbols.sort(key=lambda s: (s.start, -s.end))
     return info

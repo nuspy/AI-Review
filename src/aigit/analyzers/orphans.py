@@ -96,11 +96,23 @@ class Orphans(Analyzer):
         for s, tested in orphans:
             near = twins.of(s, int(self.options.get("candidates", 4)))
             lines = twins.lines(s.file)
-            info = {"symbol": s.qualified, "what": describe(lines, s.start, s.end), "lines": s.end - s.start + 1, "tests": tested, "candidates": near, "history": past.get(s.name)}
+            info = {"symbol": s.qualified, "what": describe(lines, s.start, s.end), "lines": s.end - s.start + 1, "tests": tested, "candidates": near, "history": past.get(s.name), "around": around(graph, s)}
             out.append(Finding(self.name, "orphan", "orphan", Severity.LOW, message(info), s.file, s.start, s.start, confidence=0.6 if s.parent else 0.8,
                                evidence=lines[s.start - 1].strip(), extra={"orphan": info, "symbol": s.qualified,
                                                                             "end": s.end}))
         return out
+
+
+def around(graph: CodeGraph, s: Symbol) -> list[str]:
+    """Chi usa le altre funzioni dello stesso file o della stessa classe: dice dove quel lavoro serve nel programma."""
+    family = {x.name for x in graph.info[s.file].symbols if x.kind in ("function", "method") and x.parent == s.parent and x.name != s.name and not x.name.startswith("_")}
+    seen = {}
+    for file, fi in graph.info.items():
+        if file != s.file and not is_test(file):
+            names = sorted({n for _, n in fi.refs if n in family and len(graph.by_name.get(n, ())) == 1})
+            if names:
+                seen[file] = names
+    return [f"{f}: {', '.join(names[:5])}" for f, names in sorted(seen.items(), key=lambda x: -len(x[1]))[:5]]
 
 
 def message(info: dict) -> str:
@@ -161,8 +173,8 @@ def find(graph: CodeGraph, repo: Path, tracked: list[str], exclude: list[str]) -
             lines = (read(repo, s.file) or "").split("\n")
             if s.start in graph.info[s.file].decorated and not all(_PLAIN.match(x) for x in _decorators(lines, s.start)):
                 continue                                                     # registrata da chi la decora: una rotta, un comando, un evento
-            if s.parent and _inherits(lines, graph, s, classes):
-                continue                                                     # puo' essere la libreria a chiamarla per nome
+            if s.parent and (_inherits(lines, graph, s, classes) or re.search(r"\bsuper\s*(\([^)]*\))?\s*\.\s*" + re.escape(name) + r"\b", "\n".join(lines[s.start - 1:s.end]))):
+                continue                                                     # puo' essere la libreria a chiamarla per nome: la classe la eredita, o il metodo continua quello di una classe che non e' nel progetto
             out.append((s, len(outside)))
     return sorted(out, key=lambda x: (x[0].file, x[0].start))
 

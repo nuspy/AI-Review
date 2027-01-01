@@ -153,3 +153,20 @@ def test_the_model_explains_them_once_and_the_answer_stays_until_the_code_change
     got, _ = review(("static",))
     assert "answer" not in got["write_note"].extra["orphan"] and "answer" in got["recurse"].extra["orphan"]
     store.close()
+
+
+def test_a_function_imported_under_another_name_or_continuing_one_of_a_library_is_called(tmp_path):
+    from aigit.analyzers.orphans import around, find
+    from aigit.graph import CodeGraph
+    (tmp_path / "memory.py").write_text("def tune():\n    return 1\n\n\ndef spare():\n    return 2\n\n\ndef used():\n    return 3\n", encoding="utf-8")
+    (tmp_path / "start.py").write_text("from memory import tune as _tune\nfrom memory import spare as _spare\nfrom memory import used\n_tune()\nused()\n", encoding="utf-8")
+    (tmp_path / "mixin.py").write_text("class Reading:\n    def parse_request(self):\n        return super().parse_request()\n\n    def lonely(self):\n        return 1\n", encoding="utf-8")
+    (tmp_path / "a.js").write_text('import {draw as paint} from "./b.js";\npaint();\n', encoding="utf-8")
+    (tmp_path / "b.js").write_text("export function draw() {\n  return 1;\n}\n", encoding="utf-8")
+    _sh(tmp_path, "init", "-q")
+    _sh(tmp_path, "add", ".")
+    files = ["memory.py", "start.py", "mixin.py", "a.js", "b.js"]
+    graph = CodeGraph.build(tmp_path, files, [])
+    found = [s for s, _ in find(graph, tmp_path, files, [])]
+    assert sorted(s.name for s in found) == ["lonely", "spare"]
+    assert around(graph, next(s for s in found if s.name == "spare")) == ["start.py: tune, used"]
