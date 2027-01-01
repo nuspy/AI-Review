@@ -30,7 +30,7 @@ Then decide:
 Do not trust the finding, and do not trust its tone: about half are wrong. Do not refute what your own steps show to be true.
 When the answer depends on code that is not shown (what a function returns, which values a caller passes, what a constant holds) ask for it: {"need":["path/file.py:Name","Name"]} and nothing else; you get it and go on.
 Output ONLY one JSON object: {"purpose":"","case":"","effect":"","restated":"","also":[{"file":"path","line":1,"why":""}],"keep":"","gain":"","work":"spot|wide|none","verdict":"confirm|refute|uncertain","severity":"info|low|medium|high|critical","confidence":0.0-1.0,"reason":"one or two sentences"}
-Write the texts in Italian: "case" within 90 words, each other text within 30. Keep code identifiers as they are."""
+Write the texts in Italian: "case" within 60 words, each other text within 20. Keep code identifiers as they are."""
 
 
 def _validate(obj, repo: Path) -> dict:
@@ -126,7 +126,7 @@ def check(gw, cfg: dict, repo: Path, graph, about: About | None, unit, claim: di
     asked_more = False
     for left in range(int(lcfg.get("focus_rounds", 3)), -1, -1):
         ask = "\n\n".join(x for x in (*base, *extra, asked, "" if left else "No more code can be asked for: answer now.") if x)
-        got, _ = gw.complete_json("judge", SYSTEM_FOCUS, protect(ask), lambda o: _validate(o, repo), lens="focus", version="3", max_tokens=2200)
+        got, _ = gw.complete_json("judge", SYSTEM_FOCUS, protect(ask), lambda o: _validate(o, repo), lens="focus", version="4", max_tokens=2200)
         if "need" not in got:
             if got["verdict"] != "uncertain" or asked_more or not left:
                 return got

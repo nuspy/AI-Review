@@ -72,6 +72,7 @@ def reread(store, gw, cfg: dict, repo: Path, rows: list[dict], on_event=None, st
             for x in mine:
                 seen.setdefault(focus.window(x[1], x[2], size, int(lcfg.get("focus_lines", 400))), []).append((u, [x]))
         jobs += seen.values()
+    jobs.sort(key=lambda job: -max(x[0]["severity"] for _, xs in job for x in xs))          # le piu' gravi per prime
     total = sum(len(xs) for job in jobs for _, xs in job)
     tell({"event": "reread_start", "findings": total})
     done = [0]

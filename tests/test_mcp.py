@@ -89,7 +89,7 @@ def test_a_review_is_followed_to_its_end_and_each_finding_comes_once(project, mo
     async def work(s, call):
         names = {t.name for t in (await s.list_tools()).tools}
         assert {"review_start", "search_start", "fixes_start", "tests_start", "coverage_start", "progress", "stop", "findings", "gate", "mark_finding", "patterns", "orphans", "propose_fix", "fixes",
-                "show_fix", "revise_fix", "reject_fix", "apply_fix", "reread_start", "reach", "bulk_start", "bulk", "bulk_tick", "bulk_apply", "coverage", "tests", "accept_test", "discard_test", "dependencies", "lenses"} == names
+                "show_fix", "revise_fix", "reject_fix", "apply_fix", "reread_start", "reach", "bulk_start", "bulk", "bulk_tick", "bulk_apply", "coverage", "tests", "accept_test", "discard_test", "language", "dependencies", "lenses"} == names
         assert (await call("lenses", repo=str(project)))["model"]["ready"]
         model.free = 5                                                       # dopo la prima funzione il modello aspetta
         model.hold.clear()
