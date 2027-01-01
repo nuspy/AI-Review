@@ -1,0 +1,55 @@
+# Corrections
+
+Back to the [reference](reference.md).
+
+## How far a piece of code reaches
+
+A problem, and its correction, rarely end where they are. `aigit reach FILE:LINE` lists:
+
+- who uses it, and who uses those;
+- who reads the state it writes (`self.rows`, `this.rows`);
+- who writes the same name inside a string: a route, a field, an event. This crosses the languages: a field returned by a Python server and read by a web page is one agreement.
+
+Names that only look the same (`list(...)`, a method of another class, a local variable) are left out. The model sees this list in all three moments: when it looks for problems, when it judges them, when it writes a change. In the GUI it is «Fin dove arriva» on each problem; `llm.context.reach` is how many places it is told.
+
+## The second reading
+
+A finding of the model is a claim. Every one, the small ones included, is read a second time: the model follows its case through the code and through who uses it, and confirms it or sets it aside as a false alarm with the reason. `aigit reread` does it for the findings nobody has judged yet (`--min-severity`, `--file`, `--problem`, `--limit`, `--again`). Those set aside do not block and do not come back; they can be seen in the GUI with the tick above the list.
+
+## Fixes that are tested before you see them
+
+```
+aigit fix propose <fingerprint>     # the model proposes a change, possibly across several files
+aigit fix show <id>                 # explanation, checks, unified diff
+aigit fix apply <id>                # writes it to your working tree; never commits
+```
+
+The model answers with search-and-replace edits (`old` → `new`) that must match **exactly once** in files it was shown, which makes them far more reliable than free-form patches. Nothing touches your project until `apply`. Before that, the proposal is tried in a temporary copy:
+
+| Check | Meaning |
+|---|---|
+| syntax | tree-sitter / `compile` on every changed file |
+| problem resolved | the same analyzer no longer reports it (for model findings, a second opinion) |
+| no new problems | the analyzers find nothing new of medium severity or more |
+| names still in use | read from the code, without the model: a name the change takes away and that the same file or another one still uses stops it |
+| tests | the test files that concern the changed files (`fixes.related_tests`) run with the Python of the project; a failure counts only if they passed before |
+| who uses it | the places that use what changed. First without the model: calls that no longer fit the parameters. Then the model looks at each place with the change in front of it and says what goes wrong there (`fixes.impact`, `fixes.impact_places`) |
+| problem shown | for a wrong result (Python): the model writes a test that must fail on the code of today and pass with the change; it waits among the proposed tests |
+
+Everything happens in a copy of the project with its own user folders, kept ready between one change and the next. When a check fails the model is told which one and writes the change again (`fixes.repairs`, twice); if, while writing the test, it sees that the problem cannot happen, no change is proposed and the reason stays with the finding. When the broken place is somewhere else, its code joins the question and the new change covers it too.
+
+The result is `verified`, `partial` (nothing breaks, but a check could not run or one of the problems stays), `unverified` or `failed` (it breaks something or solves nothing). A change for several problems says which ones it solves; the others stay open after it is applied. `failed` and `unverified` need `--force` to apply.
+
+- **Joined.** Problems in the same function, or within `fixes.join_gap` lines, get one change, up to `fixes.join_max_lines` lines and `fixes.join_max_problems` problems; beyond that they are queued one after the other.
+- **Revised.** `aigit fix revise <id> --say "…"` writes it again on the code of today with what you said, added to what you said before; `--without <fingerprint>` leaves a problem out. `aigit fix discard <id> --why "…"` refuses it.
+- **State.** Every change keeps the text of the files it was made for. At each reading it is compared with the code of today: `proposed` (still fits, also if the lines moved), `partial`, `stale` (must be made again), `obsolete` (the problem is gone), `applied`, `discarded`, `replaced`. After an accepted change the stale ones are made again (`fixes.redo`).
+- **All at once.** `aigit fix all [--min-severity medium]` prepares a change for every open problem; it is also the fourth level of a review (`--steps fixes`).
+
+## Corrections in bulk
+
+`aigit bulk find [--scope …]` collects what can be applied in one go, each with a tick:
+
+- **formal**: corrections a tool computes and declares safe (Ruff, the project's ESLint, Clippy); `bulk.ruff_rules` adds rules only for this, for example `UP,I`;
+- **proved**: the model's changes with verification `verified`.
+
+The whole set is written in a copy of the project and the tests that name the touched files run there (`bulk.tests`: `related`, `all`, `never`; `bulk.pytest_args: ["-n", "7"]` to run them in parallel). If a test breaks, aigit finds which correction did it, takes its tick away and says why; a test that failed before blames nobody. `aigit bulk list` shows them, `aigit bulk off F401` or `on 12` moves the ticks (number, rule or file), `aigit bulk apply` writes every ticked one and commits nothing. Those left without a tick are remembered. If a file changed since the trial nothing is written: search again.

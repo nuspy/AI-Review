@@ -19,13 +19,14 @@ The server `aigit` (`aigit mcp`, stdio) gives the same things as tools. Without 
 | find functions nobody calls, or structures written several times | `search_start(repo, "orphans")`, `search_start(repo, "patterns")` |
 | get a proposed change for every open problem | `fixes_start(repo)` |
 | measure what the tests never run, then have the missing tests written | `coverage_start(repo)`, `tests_start(repo, uncovered=true)` |
+| have the findings nobody judged read again, false alarms set aside | `reread_start(repo)` |
 | follow whichever is running | `progress(repo, after=next)` |
 | stop it | `stop(repo)`: started again, the model is not asked again what it already answered |
 
 `progress` gives the results **as they arrive**, in packets, each one once: call it again with the `next` of the answer before until `state` is `done`. It waits for news itself, do not pause between calls. Work on what came while the rest arrives.
 The levels of a review can run one at a time: `steps=["static"]` (tools, libraries, orphans, patterns), `["tests"]`, `["model"]` (told what the last static run found), `["fixes"]`.
 
-Then read and decide: `findings`, `gate`, `dependencies`, `orphans`, `patterns`, `fixes`, `show_fix`, `coverage`, `tests`. `propose_fix` prepares one change. Only on the user's yes: `apply_fix`, `reject_fix`, `mark_finding`, `accept_test`, `discard_test`.
+Then read and decide: `findings`, `gate`, `dependencies`, `orphans`, `patterns`, `fixes`, `show_fix`, `bulk`, `coverage`, `tests`, and `reach(repo, file, line)`: who uses a piece of code, who uses those, and the names it agrees on with other files. `propose_fix` prepares one change. Only on the user's yes: `apply_fix`, `bulk_apply`, `reject_fix`, `mark_finding`, `accept_test`, `discard_test`.
 
 A large review needs room: the defaults stop at 30 units and 80 calls (`units.left_out` says how many were left out). Raise them for that run, for example `settings={"llm.max_units": 2000, "llm.max_calls": 10000}`; `llm.packet_lines` (120 by default) is how much neighbouring code goes in one question: 250 means fewer calls, 0 one function at a time. `llm.workers` above 1 only if the model's server answers several requests at a time. The address of the model must be a plain chat-completions endpoint, never an agent that answers with its own tools and instructions.
 
@@ -55,6 +56,9 @@ Always pass `--json` and read the JSON. Run every command from the repository ro
 | Show / list / refuse / do again | `aigit fix show <id> --json`, `aigit fix list [<fingerprint>] --json`, `aigit fix discard <id> --why "..." --json`, `aigit fix revise <id> --say "..." --json` | |
 | Functions nobody calls, repeated structures | `aigit orphans find`, `aigit orphans list --json`; `aigit patterns find [--deep]`, `aigit patterns list --json` | |
 | Coverage and the missing tests | `aigit coverage --run --json`, `aigit tests generate --uncovered --limit 10 --json` | |
+| Read again what nobody judged | `aigit reread --json` (`--min-severity`, `--file`, `--limit`, `--live`) | `{confirmed, refuted, uncertain, gone, failed[]}` |
+| How far a piece of code reaches | `aigit reach src/a.py:40-62 --json` | `{uses[{file, line, symbol, name, how, text}], more}` |
+| Corrections to apply all at once | `aigit bulk find --json`, `aigit bulk list --json`, `aigit bulk off\|on <number\|rule\|file> --json`, `aigit bulk apply --json` | tried together in a copy; never commits |
 | Apply a fix to the working tree | `aigit fix apply <id> [--file F] --json` | `{ok, applied[], committed:false}`; never commits |
 | Mark a finding | `aigit mark <fingerprint> false-positive\|accepted\|deferred --note "why" --json` | `{fingerprint, status}` |
 | Undo a mark | `aigit unmark <fingerprint> --json` | |
@@ -84,7 +88,7 @@ Fields: `fingerprint`, `source` (analyzer name or `llm`), `rule_id`, `category`,
 
 - Only findings with `blocking: true` stop a push. Findings with another status are kept in the list but never block.
 - LLM findings are advisory by default; only the `security` lens can block, and only if the project set `gate.llm_mode: blocking`.
-- A finding of the model from medium up (`llm.judge_from`) is read a second time in front of the whole file: `extra.judge` has `verdict` (`confirm`, `refute`, `uncertain`) and `reason`. A confirmed one is likelier, not certain: the model can be sure of a wrong fact about the language or a library, so still read the code before you report or fix it.
+- Every finding of the model (from `llm.judge_from`) is read a second time in front of the whole file: `extra.judge` has `verdict` (`confirm`, `refute`, `uncertain`), `reason` and the `case` followed through the lines. A refuted one is set aside by itself as `false_positive`. A confirmed one is likelier, not certain: the model can be sure of a wrong fact about the language or a library, so still read the code before you report or fix it.
 - `[RIMOSSO]` in an evidence or a suggestion is where aigit hid a possible secret from the model: it is not in the file, and a proposal that would write it is refused.
 - `on_changed_line: 0` findings come from old code: mention them, do not treat them as caused by the current change.
 
@@ -93,7 +97,7 @@ Fields: `fingerprint`, `source` (analyzer name or `llm`), `rule_id`, `category`,
 1. **Review**: `aigit review --scope range:@{u}..HEAD --json` (use `--scope staged` before a commit). If there is no upstream, use `--scope all` or `--scope commit:HEAD`.
 2. **Triage**: take the findings with `blocking: true`, then the rest by severity. For each one read the code at `file:line_start` and decide whether the finding is real. Report to the user: location, rule, one-line explanation.
 3. **Fix**: for a real finding run `aigit fix propose <fingerprint> --json`.
-   - `verification` is `verified` (syntax, analyzers and tests pass in a temporary copy), `partial` (nothing breaks, but a check could not run or one of its problems stays), `unverified` or `failed` (it breaks something or solves nothing). Each entry of `problems` has `solved`: true, false or null (no tool can tell); the ones with false stay open after the change is applied. Say which one it is; do not call a fix safe unless it is `verified`.
+   - `verification` is `verified` (syntax, analyzers, names still in use and the tests that concern it pass in a copy; a wrong result was shown by a test that fails before the change and passes after), `partial` (nothing breaks, but a check could not run or one of its problems stays), `unverified` or `failed` (it breaks something or solves nothing). Each entry of `problems` has `solved`: true, false or null (no tool can tell); the ones with false stay open after the change is applied. Say which one it is; do not call a fix safe unless it is `verified`.
    - Before writing, the model checks that the problem exists by following the case through the code. When it does not, no proposal is made: the answer says why, the same reason is kept in `extra.judge` (`verdict: refute`, `by: fix`) and the finding stays open. Read the code, tell the user, and mark it `false_positive` only if they agree.
    - Show the user the `diff` and the `explanation`.
    - Apply with `aigit fix apply <id>` **only after the user agrees**. The working tree is changed, nothing is committed.
@@ -130,11 +134,18 @@ Report them in this order, one by one with the difference, and let the user deci
 
 `patterns` lists near-identical functions, long chains of comparisons, twin classes without a base and parameters that always travel together. The model names the pattern that joins them, the plan and the gain, or says it is better left alone (`worth: false`, hidden unless you ask for `every`). `propose_fix` on one of them rewrites **all** its places in one change. `search_start(repo, "patterns", deep=true)` also reads every piece of code with the catalogue of patterns: long.
 
+## How far a problem and its correction reach
+
+Read `reach` before you say what a problem causes and before you change a function yourself: it crosses files and languages (a field the server returns and a page reads). A change is checked the same way: the check «chi lo usa» names the places that would break, and the model writes the change again with them in it. If that check is false in the last version, do not apply it: tell the user which place breaks.
+Findings without a judgement are not yet worth anybody's time: `reread_start` first, then show the confirmed ones, the small ones too.
+
 ## Proposed changes
 
 - Problems that touch the same code are solved by **one** change (up to a size limit; beyond it they are queued one after the other). `problems` lists what a change solves, `same_code_as` the changes that touch nearby lines.
 - The user has three answers: accept (`apply_fix`), refuse (`reject_fix` with the reason) or "do it differently" (`revise_fix` with their words, or `without` to leave a problem out): the model writes it again on today's code.
 - Each change remembers the code it was made for. When a file changes, the state says so by itself: `proposed` still fits, `stale` must be made again, `obsolete` is no longer needed. After an accepted change the ones it overtook are made again on their own. Never apply a `stale` one.
+- The test that showed a problem waits in `tests` (`kind: proof`): offer it after the change is applied.
+- **In bulk**: `bulk_start` collects what is safe to apply in one go, the formal corrections of the tools and the model's `verified` changes, and tries the whole set in a copy of the project; what breaks a test loses its tick, with the reason. Show the user how many there are for each rule and the ones without a tick, move the ticks they want (`bulk_tick`), then `bulk_apply` on their yes. Do not apply the same corrections by hand one by one.
 - `apply_fix(even_if_unproven=true)` only if the user wants it after you said which check failed.
 
 ## Coverage
