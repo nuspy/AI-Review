@@ -102,3 +102,22 @@ def test_the_model_judges_them_and_one_change_joins_all_the_places(work, tmp_pat
     row = store.latest_fix(got["similar"].fingerprint)
     assert res and sorted(json.loads(row["files"])) == ["one.py", "two.py"]
     store.close()
+
+
+def test_a_group_the_model_does_not_explain_is_told(work, tmp_path, monkeypatch):
+    from aigit import runs
+    model, heard = Model(), []
+
+    def only_the_first(url, headers, body, timeout):
+        said = model(url, headers, body, timeout)
+        got = json.loads(said["choices"][0]["message"]["content"])
+        if isinstance(got, list) and len(got) > 1:
+            said["choices"][0]["message"]["content"] = json.dumps(got[0])
+        return said
+    store = Store(work)
+    out = run_review(store, scopemod.build(work, "all"), configure(work, tmp_path), with_deps=False, llm_transport=only_the_first, steps=("static", "model"), on_event=heard.append)
+    store.close()
+    failed = out.llm["patterns"]["failed"]
+    assert failed and "manca la risposta" in failed[0]["why"]
+    told = [runs.packet(e) for e in heard if e.get("not_explained") and e["event"] == "pattern"]
+    assert told and told[0]["not_explained"]["symbols"] == failed[0]["symbols"]

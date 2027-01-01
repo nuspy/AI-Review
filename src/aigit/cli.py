@@ -462,6 +462,8 @@ def cmd_structure(args) -> int:
             if args.live:                                  # chi segue dal vivo vuole la risposta di una review
                 print(json.dumps({"review_id": out.review_id, "blocked": out.blocked, "not_run": {r.name: r.error for r in out.runs if r.error}, "findings": finding_rows(store, out.review_id)}))
                 return 0
+            for x in out.llm.get(topic, {}).get("failed", []):
+                print(f"il modello non ha spiegato {', '.join(x['symbols'])}: {x['why']}", file=sys.stderr)
         rows = structure.listing(store, repo, topic, args.file or "", args.all)
         if args.json:
             print(json.dumps(rows, indent=2, ensure_ascii=False))

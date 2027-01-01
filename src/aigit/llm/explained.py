@@ -25,7 +25,7 @@ class Topic:
     put: Callable[[Finding, dict], None]
     lines: Callable[[Finding], int]
     places: Callable[[Finding], list[dict]]                      # il codice da cui dipende la risposta: {file, start, end}
-    version: str = "1"
+    version: str = "2"
     tokens: int = 1200
     most: int = 6                                                # problemi in una domanda
 
@@ -84,6 +84,8 @@ def explain(gw: LlmGateway, cfg: dict, repo: Path, topic: Topic, found: list[Fin
                 said = job.result()
             except (LlmUnavailable, LlmBadResponse, ValueError) as e:
                 out["failed"].append({"symbols": [f.extra.get("symbol", "") for f in group], "why": str(e)[:300]})
+                if on_event:
+                    on_event({"event": topic.key, "findings": [], "not_explained": out["failed"][-1]})
                 continue
             out["asked"] += 1
             for f, a in zip(group, said, strict=True):

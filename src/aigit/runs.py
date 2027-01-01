@@ -139,6 +139,8 @@ def packet(e: dict, floor: int = 0) -> dict | None:
         return {"fix": e["fix"]} if e.get("fix") else {"not_fixed": e["problem"]} if e.get("problem") else None
     if what == "test":
         return {"test": e["test"]}
+    if e.get("not_explained"):
+        return {"about": what, "not_explained": e["not_explained"]}
     if what in ("unit", "orphan", "pattern"):
         got = [f for f in e.get("findings", []) if int(Severity.parse(f["severity"])) >= floor]
         if got:

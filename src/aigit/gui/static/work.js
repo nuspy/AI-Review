@@ -43,6 +43,7 @@
     if (p.fix) return html`<li className="packet"><div className="row"><span className=${"verd " + p.fix.verification}>${VERD_IT[p.fix.verification]}</span><a href=${"#/fix/" + p.fix.id}><b>Modifica #${p.fix.id}</b></a> <span className="muted">${plural(p.fix.problems.length, "problema", "problemi")} · ${p.fix.files.join(", ")}</span></div><p>${p.fix.explanation}</p></li>`;
     if (p.test) { const st = TEST_ST[p.test.status] || ["?", p.test.status, ""]; return html`<li className="packet"><div className="row"><span className=${"chip " + st[2]}>${st[0]} ${st[1]}</span><b>${p.test.symbol || p.test.criterion}</b> <span className="muted">${p.test.file}</span></div></li>`; }
     if (p.not_fixed !== undefined) return html`<li className="packet"><span className="chip warn">non fatta</span> ${p.not_fixed.why || String(p.not_fixed)}</li>`;
+    if (p.not_explained) return html`<li className="packet"><span className="chip warn">non spiegate</span> ${p.not_explained.symbols.join(", ")}: ${p.not_explained.why}</li>`;
     return html`<li className="packet">${p.file && html`<div className="where">${p.file}${p.symbol ? " · " + p.symbol : ""}${p.untested_lines ? ` · ${p.untested_lines} righe mai provate` : ""}</div>`}
       ${p.findings.map((f, i) => html`<div key=${i} className="row top"><${Sev} label=${f.severity} /><span className="grow">${!p.file && f.file ? html`<code>${f.file}</code> ` : ""}${f.message}</span></div>`)}</li>`;
   }
