@@ -264,6 +264,7 @@ def test_who_reads_the_registry_does_not_stop_who_writes_it_from_another_process
         one.start_review("all")
     half_read = one.db.execute("SELECT * FROM review")
     half_read.fetchone()
+    one.keep_source("un testo scritto e basta")
     code = ("import sys; from pathlib import Path; from aigit.store import Store; s = Store(Path(sys.argv[1])); s.db.execute('PRAGMA busy_timeout=500'); "
             "print(s.start_review('all'))")
     got = subprocess.run([sys.executable, "-c", code, str(tmp_path / "a")], capture_output=True, text=True, timeout=60)
