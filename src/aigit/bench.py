@@ -112,11 +112,15 @@ def _has_pytest(py: str) -> bool:
         return False
 
 
+def own_pythons(repo: Path) -> list[str]:
+    """I Python degli ambienti virtuali dentro il progetto."""
+    return [str(p) for d in (".venv", "venv", "env") for x in ("Scripts/python.exe", "bin/python") if (p := repo / d / x).is_file()]
+
+
 def interpreter(repo: Path, cfg: dict) -> str | None:
     """Il Python con cui si provano i test: quello detto in `fixes.python`, l'ambiente virtuale del progetto, o quello di aigit. None se nessuno ha pytest."""
     said = str(cfg.get("fixes", {}).get("python") or "")
-    own = [repo / d / p for d in (".venv", "venv", "env") for p in ("Scripts/python.exe", "bin/python")]
-    for py in [said] if said else [*(str(p) for p in own if p.is_file()), python_exe() or ""]:
+    for py in [said] if said else [*own_pythons(repo), python_exe() or ""]:
         if py and _has_pytest(py):
             return py
     return None

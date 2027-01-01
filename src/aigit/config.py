@@ -57,6 +57,7 @@ DEFAULTS: dict[str, Any] = {
         "judge_from": "info",       # il secondo livello di attenzione, per i finding del modello da questa gravita'
         "focus": True,                 # una domanda per ogni errore, tutta su quello: il punto, chi lo usa, la logica, lo scopo; False = quelli di un pezzo insieme, davanti al file intero
         "focus_lines": 400,            # righe mostrate attorno all'errore; il resto il modello lo chiede per nome
+        "libraries_of": [],            # altri Python di cui leggere le librerie, oltre a quello del progetto (percorsi)
         "focus_rounds": 3,             # quante volte puo' chiedere altro codice
         "judge_rounds": 2,             # quante volte il giudice puo' chiedere altro codice prima di rispondere
         "judge_lines": 1500,           # righe del file mostrate al giudice: il file intero se ci sta, se no la parte attorno al pezzo
@@ -89,6 +90,8 @@ DEFAULTS: dict[str, Any] = {
     },
     "fixes": {
         "min_severity": "low",         # il livello `fixes` della review propone una modifica per i problemi da questa gravita'
+        "blind": True,                 # chi non sa della modifica spiega le righe vecchie; se la modifica ne toglie lo scopo non passa
+        "blind_lines": 16,             # righe per domanda
         "read_first": True,            # prima di correggere ricontrolla da sola ogni segnalazione del modello mai ricontrollata; spento = quelle restano fuori
         "redo": True,                  # dopo che una modifica e' scritta nel progetto rifa' da solo le proposte che ha superato
         "join_gap": 0,                 # righe in mezzo fino a cui due problemi si risolvono con una modifica sola (stessa funzione: sempre)

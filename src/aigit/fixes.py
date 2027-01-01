@@ -22,9 +22,9 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import bench, commits, proof, reach, testgen
+from . import bench, blind, commits, proof, reach, testgen
 from . import context as ctxmod
-from . import diffview, gitutil, lostnames, places
+from . import diffview, gitutil, installed, lostnames, places
 from .graph import CodeGraph
 from .llm.gateway import LlmGateway, LlmUnavailable
 from .llm.redact import MASK, is_sensitive_file, redact
@@ -296,6 +296,7 @@ def propose_fix(store, gw: LlmGateway, cfg: dict, repo: Path, f: dict | list[dic
                 parts.append(f"Top of {u.file} (imports, for context):\n<header>\n" + "\n".join(u.header) + "\n</header>")
             headed.add(u.file)
             parts.append(f"File: {u.file} (unit {u.symbol}, lines {u.start}-{u.end})\n<code>\n{u.numbered()}\n</code>")
+        parts += libraries
         if related:
             parts.append(ctxmod.render(related))
         if reached:
@@ -303,6 +304,7 @@ def propose_fix(store, gw: LlmGateway, cfg: dict, repo: Path, f: dict | list[dic
         return redact("\n\n".join([*parts, *extra_blocks, *notes, *tried]))[0]
 
     style = commits.recent(repo)
+    libraries = list(dict.fromkeys(s for p in at if (s := installed.source(repo, cfg, p.file, p.start, p.end))))[:3]
     notes: list[str] = []
     tried: list[str] = []                                      # com'e' andata la versione precedente di questa stessa correzione
     max_files = int(fcfg.get("max_files", 20))
@@ -571,6 +573,15 @@ def verify_fix(repo: Path, cfg: dict, members: list[dict], new: dict[str, str], 
             tests_ok, said = _tests(b, cfg, new, crlf, [u.symbol for u in units])
             add("test", tests_ok, said)
             if tests_ok is False:
+                return "failed", checks
+
+        if gw is not None and fcfg.get("blind", True) and any(str(f["source"]).startswith("llm:") for f in members):
+            try:
+                kept, said = blind.look(gw, cfg, repo, was, new, diff, lambda t: redact(t)[0])
+            except LlmUnavailable as e:
+                kept, said = None, f"non si è potuto guardare: {e}"
+            add("scopo delle righe vecchie", kept, said)
+            if kept is False:
                 return "failed", checks
 
         wrong = [f for f in members if f["source"].startswith("llm:") and (f.get("extra") or {}).get("lens") not in NO_WRONG_RESULT]

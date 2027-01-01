@@ -29,13 +29,16 @@ def project(tmp_path):
 class Model:
     """Risponde alla correzione, alla prova e al secondo parere con le risposte date, in ordine."""
     def __init__(self, fixes_, proofs):
-        self.fixes, self.proofs, self.asked = list(fixes_), list(proofs), []
+        self.fixes, self.proofs, self.asked, self.blind = list(fixes_), list(proofs), [], []
 
     def available(self, role):
         return True, ""
 
     def complete_json(self, role, system, user, validate, *, lens="", **kw):
         self.asked.append((lens, user))
+        if lens == "explain":                                  # chi spiega le righe vecchie, poi il confronto
+            said = {"points": self.blind.pop(0), "verdict": "bad"} if "<patch>" in user and self.blind else {"points": [], "verdict": "good"}
+            return validate({"lines": [], **said}), self
         if lens == "fixcheck":
             return validate({"verdict": "resolved", "reason": "ok"}), self
         return validate((self.proofs if lens == "proof" else self.fixes).pop(0)), self
@@ -47,9 +50,10 @@ def edit(new, old="    return n // 2\n"):
     return {"check": [{"problem": 1, "exists": True}], "explanation": "x", "edits": [{"file": "calc.py", "old": old, "new": new}]}
 
 
-def run(repo, fixes_, proofs):
+def run(repo, fixes_, proofs, blind=()):
     from aigit.models import Finding, Severity
     store, cfg, gw = Store(repo), load(repo), Model(fixes_, proofs)
+    gw.blind = list(blind)
     cfg["analyzers"] = {}
     f = Finding("llm:errors", "half", "bug", Severity.MEDIUM, "half arrotonda", "calc.py", 2, 2, extra={"lens": "errors"})
     f.fingerprint = "f1"
@@ -114,3 +118,10 @@ def test_the_tests_about_a_file_are_found_by_who_imports_it(project):
     assert bench.related_tests(project, ["calc.py"], ["use"], 5) == ["tests/test_calc.py"]
 
 
+
+
+def test_a_change_that_takes_away_what_the_old_line_was_for_is_written_again(project):
+    lost = [{"line": 1, "purpose_kept": False, "who_is_right": "old", "why": "chi legge si aspetta un intero", "breaks": "riceve 1.5"}]
+    p, gw, store = run(project, [edit("    return n / 2\n"), edit(GOOD)], [{"content": PROOF}], blind=[lost])
+    redo = [user for lens, user in gw.asked if lens == "fix"][1]
+    assert "riceve 1.5" in redo and "n / 2\n" not in p.diff and p.verification == "verified"

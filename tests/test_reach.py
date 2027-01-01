@@ -91,7 +91,7 @@ def test_a_fix_that_breaks_who_uses_it_is_redone_with_that_place_in_it(repo):
     core = ("core.py", "def size(path):\n", "def size(path, unit):\n")
     store = _problem(repo)
     cfg = load(repo)
-    cfg["analyzers"], cfg["fixes"]["proof"], cfg["fixes"]["run_tests"] = {}, False, "never"
+    cfg["analyzers"], cfg["fixes"]["proof"], cfg["fixes"]["blind"], cfg["fixes"]["run_tests"] = {}, False, False, "never"
     gw = Model(fix=[_edit(core), _edit(core, ("api.py", "core.size(p)", "core.size(p, 1)"))], fixcheck=[{"verdict": "resolved", "reason": "ok"}],
                impact=[{"places": [{"n": n, "why": "ok", "breaks": False} for n in range(1, 11)]}])
     p = fixes.propose_fix(store, gw, cfg, repo, store.finding_by_fp("f1"), graph=graph(repo))
