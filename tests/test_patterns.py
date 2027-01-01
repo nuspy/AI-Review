@@ -121,3 +121,12 @@ def test_a_group_the_model_does_not_explain_is_told(work, tmp_path, monkeypatch)
     assert failed and "manca la risposta" in failed[0]["why"]
     told = [runs.packet(e) for e in heard if e.get("not_explained") and e["event"] == "pattern"]
     assert told and told[0]["not_explained"]["symbols"] == failed[0]["symbols"]
+
+
+def test_a_search_is_not_the_last_review(work, tmp_path):
+    from aigit import structure
+    cfg, store = configure(work, tmp_path), Store(work)
+    full = run_review(store, scopemod.build(work, "all"), cfg, with_deps=False, with_llm=False, steps=("static",))
+    run_review(store, scopemod.build(work, "all"), structure.only(cfg, "patterns"), with_llm=False, steps=("static",))
+    assert store.latest_review()["id"] == full.review_id
+    store.close()

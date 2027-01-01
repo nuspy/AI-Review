@@ -485,7 +485,7 @@ def cmd_coverage(args) -> int:
         store = Store(repo)
         write, close = _writer(args.live)
         try:
-            out = run_review(store, _parse_scope(repo, "all", cfg), cfg, steps=("tests",), on_event=write)
+            out = run_review(store, _parse_scope(repo, "all", cfg), {**cfg, "search": "coverage"}, steps=("tests",), on_event=write)
             broken = {r.name: r.error or r.skipped_reason for r in out.runs if r.error or not r.available}
             failing = [f.message for f in out.findings if f.source == "coverage" and f.rule_id == "tests-failed"]
             if args.live:

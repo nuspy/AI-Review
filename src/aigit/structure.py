@@ -56,6 +56,6 @@ def listing(store, repo: Path, topic: str, file: str = "", every: bool = False) 
 
 def only(cfg: dict, topic: str, deep: bool = False) -> dict:
     """La configurazione di una review che cerca solo questo. `deep`: il modello legge anche ogni pezzo di codice con la lente dei pattern."""
-    return {**cfg, "deps": {**cfg["deps"], "enabled": False}, "spec": {**cfg["spec"], "enabled": False}, "tickets": {**cfg.get("tickets", {}), "enabled": False},
+    return {**cfg, "search": topic, "deps": {**cfg["deps"], "enabled": False}, "spec": {**cfg["spec"], "enabled": False}, "tickets": {**cfg.get("tickets", {}), "enabled": False},
             "analyzers": {n: {**a, "enabled": n == topic} for n, a in cfg["analyzers"].items()}, "report": {**cfg.get("report", {}), "enabled": False},
             "llm": {**cfg["llm"], "triage": False, "lenses": ["patterns"] if deep and topic == "patterns" else []}}

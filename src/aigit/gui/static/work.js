@@ -39,6 +39,8 @@
     return [s, packets, setS];
   }
 
+  const brief = (m) => (m.length > 240 ? m.slice(0, m.lastIndexOf(" ", 230)) + "…" : m);        // le spiegazioni lunghe si leggono intere nella pagina del problema
+
   function Packet({ p }) {
     if (p.fix) return html`<li className="packet"><div className="row"><span className=${"verd " + p.fix.verification}>${VERD_IT[p.fix.verification]}</span><a href=${"#/fix/" + p.fix.id}><b>Modifica #${p.fix.id}</b></a> <span className="muted">${plural(p.fix.problems.length, "problema", "problemi")} · ${p.fix.files.join(", ")}</span></div><p>${p.fix.explanation}</p></li>`;
     if (p.test) { const st = TEST_ST[p.test.status] || ["?", p.test.status, ""]; return html`<li className="packet"><div className="row"><span className=${"chip " + st[2]}>${st[0]} ${st[1]}</span><b>${p.test.symbol || p.test.criterion}</b> <span className="muted">${p.test.file}</span></div></li>`; }
@@ -127,7 +129,7 @@
       ${fix.reason && html`<p className="banner">${fix.status === "stale" ? "Da rifare: " : ""}${fix.reason}</p>`}
       ${fix.explanation && html`<p>${fix.explanation}</p>`}
       ${fix.problems.length > 1 && html`<div className="card flat"><b>${fix.problems.some((p) => p.solved === false) ? `Risolve ${fix.problems.filter((p) => p.solved !== false).length} problemi su ${fix.problems.length}` : `Risolve insieme ${fix.problems.length} problemi`}</b> <span className="muted">perché toccano lo stesso codice</span>
-        <ul className="plain">${fix.problems.map((p) => html`<li key=${p.fingerprint} className="row top"><${Sev} label=${p.severity || "info"} /><span className="grow">${p.finding ? html`<a href=${"#/finding/" + p.finding}>${p.message}</a>` : p.message}${p.solved === false ? html` <span className="chip warn">✘ resta da risolvere</span>` : p.solved ? html` <span className="chip ok">✔ risolto</span>` : ""}</span>
+        <ul className="plain">${fix.problems.map((p) => html`<li key=${p.fingerprint} className="row top"><${Sev} label=${p.severity || "info"} /><span className="grow">${p.finding ? html`<a href=${"#/finding/" + p.finding}>${brief(p.message)}</a>` : p.message}${p.solved === false ? html` <span className="chip warn">✘ resta da risolvere</span>` : p.solved ? html` <span className="chip ok">✔ risolto</span>` : ""}</span>
           ${open && fix.status !== "partial" && html`<button disabled=${!!busy} onClick=${() => revise({ without: [p.fingerprint] }, "Rifatta senza quel problema")}>Lascia fuori</button>`}</li>`)}</ul></div>`}
       ${(fix.same_code_as || []).length > 0 && html`<p className="muted">Tocca righe vicine a ${fix.same_code_as.map((n, i) => html`<span key=${n}>${i ? ", " : ""}<a href=${"#/fix/" + n}>#${n}</a></span>`)}: se ne applichi una, l'altra viene adattata o rifatta.</p>`}
       ${fix.indications.length > 0 && html`<p className="muted">Le tue indicazioni: ${fix.indications.map((g, i) => html`<span key=${i}>${i ? " · " : ""}«${g}»</span>`)}</p>`}

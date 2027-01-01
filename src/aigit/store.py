@@ -240,7 +240,8 @@ class Store:
         return self.db.execute("SELECT * FROM review_plan ORDER BY id DESC LIMIT 1").fetchone()
 
     def latest_review(self) -> sqlite3.Row | None:
-        return self.db.execute("SELECT * FROM review ORDER BY id DESC LIMIT 1").fetchone()
+        """L'ultima review vera: una ricerca (pattern, funzioni scollegate, copertura) guarda una cosa sola e non dice com'è il progetto."""
+        return self.db.execute("SELECT * FROM review WHERE json_extract(summary, '$.search') IS NULL ORDER BY id DESC LIMIT 1").fetchone()
 
     # --- stato per fingerprint (falso positivo, rinvio, rischio accettato) -----
     def finding_state(self, fingerprint: str) -> sqlite3.Row | None:

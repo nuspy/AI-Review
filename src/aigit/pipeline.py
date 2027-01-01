@@ -192,6 +192,7 @@ def run_review(store: Store, scope: Scope, cfg: dict, recheck_deps: bool = False
                                "reason": r.skipped_reason or r.error, "seconds": round(r.duration_s, 2)}
                       for r in out.runs},
         "steps": [s for s in ALL_STEPS if s in steps],
+        **({"search": cfg["search"]} if cfg.get("search") else {}),
         "scope": {"kind": scope.kind, "label": scope.label, "spec": scope.spec, "files": scope.files},
         "languages": sorted(languages(scope.repo, scope.files)),
         "branch": gitutil.current_branch(scope.repo),

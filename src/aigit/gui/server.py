@@ -69,7 +69,7 @@ def create_app(repo: Path, token: str | None = None, host: str = "127.0.0.1", po
         cfg, store = c
         reviews = []
         for r in store.db.execute("SELECT id, scope, started, finished, status, blocked, summary FROM review "
-                                  "ORDER BY id DESC LIMIT 30"):
+                                  "WHERE json_extract(summary, '$.search') IS NULL ORDER BY id DESC LIMIT 30"):
             s = json.loads(r["summary"] or "{}")
             reviews.append({"id": r["id"], "scope": r["scope"], "started": r["started"], "status": r["status"],
                             "blocked": bool(r["blocked"]), "findings": s.get("findings", 0), "blocking": s.get("blocking", 0)})
