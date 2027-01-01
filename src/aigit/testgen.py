@@ -20,13 +20,12 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import fixes, gitutil
+from . import coverage_gaps, fixes, gitutil
 from . import testlangs as tl
 from . import testlangs_more as tm
 from .llm import LlmGateway
@@ -358,10 +357,13 @@ def lang_of(rel: str) -> Lang | None:
     return next((L for L in langs().values() if ext in L.exts), None)
 
 
-def pick_units(repo: Path, scope, cfg: dict, *, include_tested: bool = False) -> tuple[list[Unit], list[str]]:
+def pick_units(repo: Path, scope, cfg: dict, *, include_tested: bool = False, uncovered: bool = False, limit: int | None = None) -> tuple[list[Unit], list[str]]:
     """(unita' da provare, note). Solo i linguaggi abilitati (testgen.languages) e provabili qui, solo file non di test,
-    di default solo cio' che nessun test nomina."""
+    di default solo cio' che nessun test nomina; con `uncovered` quelle che l'ultima misura della copertura dice mai eseguite, le piu' scoperte prima."""
     notes: list[str] = []
+    measured = coverage_gaps.load(repo) if uncovered else None
+    if uncovered and measured is None:
+        return [], ["la copertura non e' mai stata misurata: prima `aigit coverage --run`"]
     enabled = set(cfg.get("testgen", {}).get("languages") or ["python"])
     by_lang: dict[str, list[str]] = {}
     unsupported: set[str] = set()
@@ -386,7 +388,7 @@ def pick_units(repo: Path, scope, cfg: dict, *, include_tested: bool = False) ->
     out: list[Unit] = []
     for name, files in by_lang.items():
         L = langs()[name]
-        units, _ = build_units(repo, files, scope.lines, max_lines=120, max_units=60)
+        units, _ = build_units(repo, files, scope.lines, max_lines=120, max_units=60 if measured is None else 10 ** 6)
         # solo funzioni e classi: il «livello modulo» (righe fuori da ogni definizione) e i pezzi di classi enormi non si testano da soli
         units = [u for u in units if u.kind in L.kinds and not u.symbol.endswith("(parte)")]
         hidden = 0
@@ -397,14 +399,19 @@ def pick_units(repo: Path, scope, cfg: dict, *, include_tested: bool = False) ->
             if not L.pickable(repo, u):
                 hidden += 1
                 continue
-            if not include_tested and _referenced_by_tests(repo, sym):
+            if measured is not None:
+                if len(coverage_gaps.missing_in(repo, u.file, u.start + 1, u.end, measured)) * 2 < u.end - u.start:      # piu' di meta' gia' provata
+                    continue
+            elif not include_tested and _referenced_by_tests(repo, sym):
                 continue
             out.append(u)
         if hidden and name in ("javascript", "typescript"):
             notes.append(f"{name}: {hidden} funzioni non esportate o non dichiarate con `function` non si possono provare da fuori")
         elif hidden and name in ("rust", "java", "csharp"):
             notes.append(f"{name}: {hidden} unita' non pubbliche (o fuori da un crate libreria) non si possono provare da fuori")
-    limit = int(cfg.get("testgen", {}).get("max_units", 5))
+    if measured is not None:
+        out.sort(key=lambda u: -len(coverage_gaps.missing_in(repo, u.file, u.start + 1, u.end, measured)))
+    limit = limit or int(cfg.get("testgen", {}).get("max_units", 5))
     if len(out) > limit:
         notes.append(f"{len(out) - limit} unita' in piu' non considerate (testgen.max_units: {limit})")
     return out[:limit], notes
@@ -649,13 +656,17 @@ def _produce(store, gw, cfg, repo, *, kind, system, user, rel, meta, lang: Lang 
     return {"id": tid, "status": status, "path": rel, "notes": note, **meta}
 
 
-def generate_for_scope(store, gw: LlmGateway, cfg: dict, repo: Path, scope, *, include_tested: bool = False, fresh: bool = False) -> dict:
-    units, notes = pick_units(repo, scope, cfg, include_tested=include_tested)
+def generate_for_scope(store, gw: LlmGateway, cfg: dict, repo: Path, scope, *, include_tested: bool = False, fresh: bool = False, uncovered: bool = False,
+                       limit: int | None = None, on_event=None) -> dict:
+    units, notes = pick_units(repo, scope, cfg, include_tested=include_tested, uncovered=uncovered, limit=limit)
+    tell = on_event or (lambda e: None)
+    tell({"event": "test_start", "tests": len(units)})
     if not units and not notes:
         notes.append("nessuna funzione cambiata da provare (o tutte hanno gia' un test che le nomina: usa --all-units)")
     samples: dict[str, str] = {}
     made = []
-    for u in units:
+    for n, u in enumerate(units, 1):
+        tell({"event": "note", "text": f"test {n} di {len(units)}: {u.symbol} in {u.file}"})
         L = lang_of(u.file)
         if L.name not in samples:
             samples[L.name] = L.sample(repo)
@@ -663,6 +674,7 @@ def generate_for_scope(store, gw: LlmGateway, cfg: dict, repo: Path, scope, *, i
         user = L.unit_block(repo, u, rel, samples[L.name])
         made.append(_produce(store, gw, cfg, repo, kind="unit", system=L.system_unit, user=user, rel=rel, lang=L,
                              meta={"file": u.file, "symbol": u.symbol}, unit_ref=(u.file, u.symbol, u.start, u.end), fresh=fresh))
+        tell({"event": "test", "done": n, "total": len(units), "test": (get(store, made[-1]["id"]) if made[-1].get("id") else made[-1])})
     return {"proposals": made, "notes": notes}
 
 
@@ -678,7 +690,7 @@ def _ticket_lang(code: list[str], repo: Path) -> tuple[Lang | None, list[str]]:
     return None, []
 
 
-def generate_for_ticket(store, gw: LlmGateway, cfg: dict, repo: Path, key: str, *, max_criteria: int = 6, fresh: bool = False) -> dict:
+def generate_for_ticket(store, gw: LlmGateway, cfg: dict, repo: Path, key: str, *, max_criteria: int = 6, fresh: bool = False, on_event=None) -> dict:
     """Un test funzionale per criterio, scritto sul codice che il pre-studio ha indicato (o che la ricerca ha trovato)."""
     from .tickets import study
     tdb.ensure(store)
@@ -701,7 +713,10 @@ def generate_for_ticket(store, gw: LlmGateway, cfg: dict, repo: Path, key: str, 
         return {"proposals": [], "notes": [f"{key}: {L.name} e' spento in testgen.languages"]}
     scen = {t["criterion"]: t["scenario"] for t in ((saved or {}).get("data", {}).get("plan") or {}).get("tests", [])}
     made = []
-    for it in c["items"][:max_criteria]:
+    tell = on_event or (lambda e: None)
+    todo = c["items"][:max_criteria]
+    tell({"event": "test_start", "tests": len(todo)})
+    for n, it in enumerate(todo, 1):
         stem = f"{re.sub('[^A-Za-z0-9]', '_', key)}_{it['id']}"
         rel = L.dest(repo, cfg, stem, code[0])
         sources = "\n\n".join(f"### {f}  (import as: {L.modules_hint(repo, rel, f)})\n{redact((repo / f).read_text(encoding='utf-8', errors='replace')[:6000])[0]}" for f in code)
@@ -709,6 +724,7 @@ def generate_for_ticket(store, gw: LlmGateway, cfg: dict, repo: Path, key: str, 
                 f"<modules>\n{sources}\n</modules>")
         made.append(_produce(store, gw, cfg, repo, kind="criterion", system=L.system_scenario, user=user, rel=rel, lang=L,
                              meta={"ticket": key, "criterion": it["id"], "file": ", ".join(code)}, fresh=fresh))
+        tell({"event": "test", "done": n, "total": len(todo), "test": (get(store, made[-1]["id"]) if made[-1].get("id") else made[-1])})
     if len(c["items"]) > max_criteria:
         notes.append(f"{len(c['items']) - max_criteria} criteri in piu' non considerati")
     return {"proposals": made, "notes": notes}

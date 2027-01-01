@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 
 from . import config as cfgmod
 from . import testgen
@@ -25,14 +26,21 @@ def cmd_tests(args) -> int:
     cfg = cfgmod.load(repo)
     store = Store(repo)
     js = getattr(args, "json", False)
+    live = open(args.live, "a", encoding="utf-8") if getattr(args, "live", None) else None
+
+    def on_event(e: dict) -> None:
+        if live:
+            live.write(json.dumps({"at": round(time.time(), 1), **e}, ensure_ascii=False) + "\n")
+            live.flush()
     try:
         sub = args.tests_cmd
         if sub == "generate":
             gw = LlmGateway(cfg, store)
             if args.ticket:
-                res = testgen.generate_for_ticket(store, gw, cfg, repo, args.ticket, fresh=args.fresh)
+                res = testgen.generate_for_ticket(store, gw, cfg, repo, args.ticket, fresh=args.fresh, on_event=on_event)
             else:
-                res = testgen.generate_for_scope(store, gw, cfg, repo, _parse_scope(repo, args.scope, cfg), include_tested=args.all_units, fresh=args.fresh)
+                res = testgen.generate_for_scope(store, gw, cfg, repo, _parse_scope(repo, args.scope, cfg), include_tested=args.all_units, fresh=args.fresh,
+                                                 uncovered=args.uncovered, limit=args.limit, on_event=on_event)
             if js:
                 print(json.dumps(res, indent=2, ensure_ascii=False))
             else:
@@ -68,15 +76,20 @@ def cmd_tests(args) -> int:
         return 0
     finally:
         store.close()
+        if live:
+            live.close()
 
 
 def add_parser(sub) -> None:
     s = sub.add_parser("tests", help="test proposti dal modello (Python, Go, JavaScript, TypeScript, Rust, Java, C#): genera, guarda, accetta, scarta")
     ts = s.add_subparsers(dest="tests_cmd", required=True)
     a = ts.add_parser("generate", help="genera test per le funzioni cambiate (o per i criteri di un ticket); non tocca il progetto")
-    a.add_argument("--scope", default="range:@{u}..HEAD")
+    a.add_argument("--scope", default="range:@{u}..HEAD", help="come in `aigit review`, es. all o dir:src,tools")
     a.add_argument("--ticket", metavar="KEY", help="un test funzionale per ogni criterio del ticket")
     a.add_argument("--all-units", action="store_true", help="anche le funzioni che un test gia' nomina")
+    a.add_argument("--uncovered", action="store_true", help="le funzioni che l'ultima misura della copertura dice mai eseguite, le piu' scoperte prima (aigit coverage --run)")
+    a.add_argument("--limit", type=int, metavar="N", help="quanti test al massimo (predefinito: testgen.max_units)")
+    a.add_argument("--live", metavar="FILE", help="scrive qui ogni test appena pronto, una riga JSON per volta")
     a.add_argument("--fresh", action="store_true", help="non riusare le risposte salvate del modello (rigenera)")
     a.add_argument("--json", action="store_true")
     a = ts.add_parser("list", help="proposte generate")
