@@ -385,7 +385,7 @@
     if (s.error) return html`<p className="banner">${s.error}</p>`;
     if (!d) return html`<p className="muted">${spin} Carico la copertura…</p>`;
     const measure = html`<button className=${d.functions ? "" : "primary"} onClick=${() => start({ kind: "coverage" })}>▷ ${d.functions ? "Misura di nuovo" : "Misura la copertura"}</button>`;
-    if (!d.functions) return html`<section className="card"><h2 style=${{ marginTop: 0 }}>Copertura</h2><p className="muted">Esegue i test del progetto (Python) e dice quali righe non prova nessuno. Poi il modello scrive i test che mancano, cominciando dalle funzioni più scoperte.</p>${measure}</section>`;
+    if (!d.functions) return html`<section className="card"><h2 style=${{ marginTop: 0 }}>Copertura</h2><p className="muted">Esegue i test del progetto e dice quali righe non prova nessuno. Poi il modello scrive i test che mancano, cominciando dalle funzioni più scoperte.</p>${measure}</section>`;
     return html`<section className="card"><div className="row"><h2 className="grow" style=${{ margin: 0 }}>Copertura <b className="big">${d.percent}%</b></h2>${measure}</div>
       <${Meter} value=${d.percent} />
       <p className="muted small">Misurata il ${new Date(d.measured * 1000).toLocaleString("it-IT", { dateStyle: "short", timeStyle: "short" })}${d.changed_since.length ? ` · ${plural(d.changed_since.length, "file è cambiato", "file sono cambiati")} dopo` : ""}</p>

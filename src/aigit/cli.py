@@ -1184,7 +1184,7 @@ def build_parser() -> argparse.ArgumentParser:
     for a in ws.choices.values():
         a.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_bulk)
-    s = sub.add_parser("coverage", help="cosa i test non eseguono: per cartella, per file, per funzione (Python)")
+    s = sub.add_parser("coverage", help="cosa i test non eseguono: per cartella, per file, per funzione")
     s.add_argument("--run", action="store_true", help="esegue prima i test del progetto e rimisura")
     s.add_argument("--file", help="solo i file con questo testo nel percorso")
     s.add_argument("--top", type=int, default=30, help="quanti file e quante funzioni elencare")

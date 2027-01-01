@@ -95,7 +95,7 @@ def tests_start(repo: str, scope: str = "all", uncovered: bool = True, ticket: s
 
 
 def coverage_start(repo: str) -> dict:
-    """Run the project's tests in the background and measure which lines they execute (Python). Follow it with progress, then read `coverage`."""
+    """Run the project's tests in the background and measure which lines they execute (Python, and the JavaScript of the pages they open). Follow it with progress, then read `coverage`."""
     return runs.start(_repo(repo), "review", "copertura dei test", ["coverage", "--run"])
 
 

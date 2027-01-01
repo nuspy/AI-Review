@@ -157,7 +157,7 @@ claude mcp add -s user aigit -- aigit mcp
 
 <img align="right" width="180" src="assets/vignettes/honest-limits.webp" alt="">
 
-An opinion of a model is an opinion. That is why it advises and does not block, why the serious ones are read twice, and why every change is tried before you see it. Coverage is measured for Python projects only. The connections to ticket systems were tested against simulated servers, not yet against the real ones. The model connects through [llmswitch](https://github.com/nuspy/llmswitch), which for now is installed next to `aigit`; everything that needs no model works without it. The page speaks Italian. It is a young tool by one author: expect some sharp edges.
+An opinion of a model is an opinion. That is why it advises and does not block, why the serious ones are read twice, and why every change is tried before you see it. Coverage is measured through pytest: the Python it runs, and the JavaScript of the pages and scripts it opens. The connections to ticket systems were tested against simulated servers, not yet against the real ones. The model connects through [llmswitch](https://github.com/nuspy/llmswitch), which for now is installed next to `aigit`; everything that needs no model works without it. The page speaks Italian. It is a young tool by one author: expect some sharp edges.
 
 Free for individuals and for organisations with revenue below 10 million dollars a year; the exact terms are in the [license](LICENSE).
 

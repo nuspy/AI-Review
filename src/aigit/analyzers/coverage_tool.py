@@ -1,4 +1,4 @@
-"""Copertura dei test (Python): esegue `pytest` sotto `coverage` e confronta con due soglie.
+"""Copertura dei test: esegue `pytest` sotto `coverage`, con una sonda nei node che i test avviano per sapere quale JavaScript gira (anche nelle pagine), e confronta con due soglie.
 
 Spento di default perche' esegue i test del progetto (puo' essere lento). Soglie in `.aigit/config.yml`:
 `min_total` (% sul totale, 0 = non controllare) e `min_changed` (% sulle righe eseguibili toccate dal push).
@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .. import coverage_gaps
+from .. import coverage_gaps, gitutil, web_coverage
 from ..models import Finding, Severity
 from .base import Analyzer
 
@@ -49,7 +49,7 @@ def evaluate(data: dict, scope, min_total: float, min_changed: float) -> list[Fi
         per_file, executable, missing_all = [], 0, 0
         for rel, changed in sorted(scope.lines.items()):
             fd = files.get(rel)
-            if not fd or not rel.endswith(".py"):
+            if not fd:
                 continue
             execd, miss = set(fd.get("executed_lines", [])), set(fd.get("missing_lines", []))
             touched = (execd | miss) & set(changed)
@@ -84,6 +84,14 @@ def _rules(repo: Path, tmp: Path, exclude: list[str]) -> list[str]:
     return [f"--rcfile={rc}"]
 
 
+def add_pages(data: dict, folder: Path, repo: Path, exclude: list[str]) -> None:
+    """Il JavaScript eseguito dai test, accanto ai file Python; se nessun test ne esegue, non si dice nulla."""
+    if any(folder.glob("*.json")):
+        files = [f for f in gitutil.tracked_files(repo) if not set(Path(f).parts) & {*exclude, "node_modules", "vendor"}]
+        pages = web_coverage.read(folder, repo, files)
+        data.setdefault("files", {}).update(pages if any(v["executed_lines"] for v in pages.values()) else {})
+
+
 class Coverage(Analyzer):
     name = "coverage"
     languages = {"python"}
@@ -101,7 +109,8 @@ class Coverage(Analyzer):
         timeout = int(self.options.get("timeout_s", 1200))
         out: list[Finding] = []
         with tempfile.TemporaryDirectory() as tmp:
-            env = {**os.environ, "COVERAGE_FILE": str(Path(tmp) / ".coverage")}
+            web = Path(tmp) / "web"
+            env = {**os.environ, "COVERAGE_FILE": str(Path(tmp) / ".coverage"), **web_coverage.environment(web, dict(os.environ))}
             r = subprocess.run([*cmd, "run", *_rules(scope.repo, Path(tmp), self.options.get("exclude", [])), "-m", "pytest", "-q", "-p", "no:cacheprovider",
                                 *self.options.get("pytest_args", [])], cwd=scope.repo, env=env, capture_output=True, text=True,
                                encoding="utf-8", errors="replace", timeout=timeout)
@@ -114,6 +123,7 @@ class Coverage(Analyzer):
             if not report.exists():
                 return out
             data = json.loads(report.read_text(encoding="utf-8"))
+            add_pages(data, web, scope.repo, self.options.get("exclude", []))
             coverage_gaps.save(scope.repo, data)
             scope.uncovered = uncovered_lines(data)
             out += evaluate(data, scope, min_total, min_changed)

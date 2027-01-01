@@ -155,11 +155,11 @@ Findings without a judgement are not yet worth anybody's time: `reread_start` fi
 
 ## Coverage
 
-`coverage` gives the percentage, the folders and the functions with most lines never run, files no test imports included (Python). A percentage says what was *run*, not what was *checked*: the tests written by the model are tried against an emptied function and must fail.
+`coverage` gives the percentage, the folders and the functions with most lines never run, files no test opens included: Python, and the JavaScript the tests run in node or in the browser they drive. A percentage says what was *run*, not what was *checked*: the tests written by the model are tried against an emptied function and must fail.
 
 ## Generated tests
 
-`aigit tests generate` only proposes. It covers Python (pytest), Go (`go test`), JavaScript and TypeScript (`node --test`), Rust (`cargo test`), Java (JUnit through the project's Maven/Gradle) and C# (`dotnet test` in the project's test project); other languages are reported as not supported. Java and C# are not proven without the project's own build tools: say so when a proposal is `unverified`. Show the test and its status to the user; `accept` only on their yes. A `verified` test passes and fails when the function is emptied; `weak` proves nothing, `failing` may be a real bug (tell the user, do not hide it by editing the test).
+`aigit tests generate` only proposes. It covers Python (pytest), Go (`go test`), JavaScript and TypeScript (`node --test`), Rust (`cargo test`), Java (JUnit through the project's Maven/Gradle) C# (`dotnet test` in the project's test project), C and C++ (one program built with clang or gcc), PHP, Ruby (minitest) and Kotlin (Gradle); other languages are reported as not supported. The checks on a correction and the test that proves a problem are the same for every language; the scripts of a web page are proved in a small page of their own. Java and C# are not proven without the project's own build tools: say so when a proposal is `unverified`. Show the test and its status to the user; `accept` only on their yes. A `verified` test passes and fails when the function is emptied; `weak` proves nothing, `failing` may be a real bug (tell the user, do not hide it by editing the test).
 
 ## Project rules in `reviews.md`
 
