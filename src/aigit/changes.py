@@ -214,11 +214,11 @@ def pending(store, cfg: dict, *, min_severity: str = "low", fingerprints: list[s
 def view(store, row, neighbours: list[int] | None = None) -> dict:
     """Una correzione come la leggono un agente e la GUI."""
     j = {k: json.loads(row[k]) for k in ("files", "applied_files", "checks", "members", "guidance")}
-    problems = []
+    problems, solved = [], {fp: c["ok"] for c in j["checks"] for fp in c.get("problems", ())}
     for fp in j["members"]:
         f, p = store.finding_by_fp(fp), store.problem(fp)
         problems.append({"problem": p["id"] if p else None, "fingerprint": fp, "message": f["message"] if f else "", "file": f["file"] if f else "",
-                         "symbol": p["symbol"] if p else "", "severity": Severity(f["severity"]).label if f else "", "source": f["source"] if f else ""})
+                         "symbol": p["symbol"] if p else "", "severity": Severity(f["severity"]).label if f else "", "source": f["source"] if f else "", "solved": solved.get(fp)})
     return {"id": row["id"], "status": row["status"], "reason": row["reason"], "verification": row["verification"], "recheck": bool(row["recheck"]),
             "explanation": row["explanation"], "problems": problems, "files": j["files"], "applied_files": j["applied_files"], "checks": j["checks"],
             "indications": j["guidance"], "replaces": row["replaces"] or None, "model": row["model"], "same_code_as": neighbours or []}

@@ -158,8 +158,8 @@ def propose_fix(repo: str, fingerprints: list[str], indication: str = "") -> dic
 
 
 def fixes(repo: str, status: str = "open", file: str = "", problem: str = "", offset: int = 0, limit: int = 20) -> dict:
-    """The proposed changes, compared with the code as it is now whoever changed it. `status`: open (those that wait for a decision), or all. Each says the problems it solves, how
-    far it is proven, the indications given, `same_code_as` (other proposals on adjacent lines: applying one makes the other be written again) and its
+    """The proposed changes, compared with the code as it is now whoever changed it. `status`: open (those that wait for a decision), or all. Each says its problems (`solved`:
+    true, false for one that stays open, null when no tool can tell), how far it is proven, the indications given, `same_code_as` (other proposals on adjacent lines: applying one makes the other be written again) and its
     `status`: proposed, partial, stale (the code changed, to be written again), applied, discarded, replaced, obsolete. Read the diff with show_fix."""
     rows = _cli(_repo(repo), "fix", "list", "--json", *(["--all"] if status == "all" else []), *(["--file", file] if file else []), *(["--problem", problem] if problem else []))
     return {"total": len(rows), "offset": offset, "fixes": _page(rows, offset, limit)}

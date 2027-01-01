@@ -201,3 +201,28 @@ def test_the_fixes_level_runs_alone_on_the_problems_of_earlier_reviews(work):
     _review(w, cfg, store, model)
     out = _review(w, cfg, store, model, steps=("fixes",))
     assert len(out.fixes["proposed"]) == 3 and not out.runs
+
+
+def test_a_change_that_solves_only_some_problems_is_partial_and_the_others_stay_open(work, monkeypatch):
+    w, cfg, store, model, gw = work
+    _review(w, cfg, store, model)
+    changes.solve(store, gw, cfg, w)
+    row = next(v for v in changes.listing(store, w) if _names(v) == ["u1", "u2"])
+    first, second = (p["fingerprint"] for p in row["problems"])
+    members = [{**store.finding_by_fp(fp), "source": "llm:simplicity"} for fp in (first, second)]
+
+    def says(*verdicts):
+        left = list(verdicts)
+
+        def recheck(gw_, f, diff, units, checks):
+            checks.append({"name": "problema risolto", "ok": left[0], "detail": "", "problems": [f["fingerprint"]]})
+            return left.pop(0)
+        monkeypatch.setattr(fixes, "_llm_recheck", recheck)
+        return fixes.verify_fix(w, cfg, members, {"m.py": ONE}, {}, "", gw, [])
+    assert says(False, False)[0] == "failed"
+    status, checks = says(True, False)
+    assert status == "partial"
+    store.update_fix(row["id"], verification=status, checks=checks)
+    assert [p["solved"] for p in next(v for v in changes.listing(store, w) if v["id"] == row["id"])["problems"]] == [True, False]
+    fixes.apply_fix(store, w, row["id"], cfg, gw=gw)
+    assert [store.finding_state(fp) is not None and store.finding_state(fp)["status"] for fp in (first, second)] == ["fixed", False]

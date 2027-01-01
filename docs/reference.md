@@ -1,10 +1,6 @@
-# AI-Review (`aigit`)
+# AI-Review (`aigit`): reference
 
-A quality gate that sits between you and `git push`. Before code reaches `origin`, it runs **deterministic checks** (linters, security scanners, dependency audit) and **LLM review** (a model that judges the findings and reviews the code you changed), then **blocks the push** if something serious is found. Every problem it reports comes with a proposed fix, which it tests in a throw-away copy of your project before you ever see it.
-
-Everything runs on your machine. The GUI, the database and the reports are local; code leaves the PC only if you point it at a cloud model and say so explicitly.
-
-> **Status:** the engine, the command line and the local GUI (problems, new review, fixes as a GitHub-style diff with inline editing, libraries, rules, settings) are working and tested. Ticket integration (Jira, GitHub, GitLab, Linear, Azure DevOps, YouTrack), the pre-study of a ticket, test generation (Python, Go, JavaScript, TypeScript, Rust, Java, C#), the reverse sync of closed tickets, charts and analyzers for the main languages are built and tested; what has **not** been tried against the real products is listed in [What is and is not there](#what-is-and-is-not-there).
+Everything in detail. For what it is and why, see the [README](../README.md).
 
 ## How it works
 
@@ -62,15 +58,33 @@ The model answers with search-and-replace edits (`old` → `new`) that must matc
 | no new problems | the analyzers find nothing new of medium severity or more |
 | tests | your tests run; a failure counts only if the tests passed before |
 
-The result is `verified`, `partial`, `unverified` or `failed`; `failed` and `unverified` need `--force` to apply. The code graph supplies the callers of the changed code, so a fix can update them too.
+The result is `verified`, `partial` (nothing breaks, but a check could not run or one of the problems stays), `unverified` or `failed` (it breaks something or solves nothing). A change for several problems says which ones it solves; the others stay open after it is applied. `failed` and `unverified` need `--force` to apply. The code graph supplies the callers of the changed code, so a fix can update them too.
+
+- **Joined.** Problems in the same function, or within `fixes.join_gap` lines, get one change, up to `fixes.join_max_lines` lines and `fixes.join_max_problems` problems; beyond that they are queued one after the other.
+- **Revised.** `aigit fix revise <id> --say "…"` writes it again on the code of today with what you said, added to what you said before; `--without <fingerprint>` leaves a problem out. `aigit fix discard <id> --why "…"` refuses it.
+- **State.** Every change keeps the text of the files it was made for. At each reading it is compared with the code of today: `proposed` (still fits, also if the lines moved), `partial`, `stale` (must be made again), `obsolete` (the problem is gone), `applied`, `discarded`, `replaced`. After an accepted change the stale ones are made again (`fixes.redo`).
+- **All at once.** `aigit fix all [--min-severity medium]` prepares a change for every open problem; it is also the fourth level of a review (`--steps fixes`).
+
+## Functions nobody calls
+
+`aigit orphans find` looks for functions and methods that no code names, in Python, Java, JavaScript/TypeScript, Rust, C# and Go, and leaves out what is reached in other ways (decorated, entry points, names written in other files, pages and configuration). For each one it picks the connected functions that look most like it, by name, description and body, and searches the git history for the commit that removed the last call (`analyzers.orphans.history`). The model then says what it does, which connected function does the same, the difference, and one verdict: `lost`, `never_connected`, `replaced`, `leftover`, `called`.
+
+## Repeated structures
+
+`aigit patterns find` groups near-identical functions (`similarity`, `min_lines`), chains of comparisons on the same value (`min_branches`), classes with the same methods and no common base (`family_methods`) and parameters that travel together (`clump_params`, `clump_functions`), all under `analyzers.patterns`. The model reads every place of a group and answers with the pattern that joins them, the plan, the gain, or that it is better left alone. `--deep` also runs the `patterns` lens over every piece of code. A change proposed for a group covers all its places.
+
+## Coverage (Python)
+
+`aigit coverage --run` runs the tests under `coverage` on every tracked file, also those no test imports (if the project has its own coverage configuration, that one is used), and keeps the result in `.aigit/coverage.json`. `aigit coverage` shows folders, files and the functions with most lines never run. `aigit tests generate --uncovered --limit N` writes tests for them, the most neglected first.
 
 ## The GUI
 
 `aigit gui` opens a local page on `127.0.0.1` (a per-launch token and a Host check guard it against other sites in your browser). It is React with no build step, mobile-first (checked at 360 and 390 px wide: no horizontal page scroll, touch targets of 44 px or more, a five-item bottom bar on phones), with a light and a dark theme.
 
 - **Problems:** the last review, sorted by severity and written out in words as well as colour. The filter takes words separated by spaces as AND, `a|b` as OR and `-word` as NOT, with switches for case, whole word and regular expression. False positives stay in the list, greyed out. **Export** downloads the review as HTML, Markdown, PDF, SARIF, JSON or a zip, and **Compare** shows what is new, fixed or unchanged against an earlier review.
-- **New review:** pick what to review (staged changes, a commit, from a commit to today, a folder or module, the whole project), see how many files and changed lines that is, choose the model mode and whether to check libraries, and start it. It runs in the background with the current step shown, one at a time.
-- **A problem:** the code with the offending lines marked, the model's reasoning, buttons for *false positive / accepted risk / defer*, **Generate fix**, and an accordion with the **related code** (who calls this code and what it calls), by cohesion or by a fixed number of hops you choose.
+- **New review:** pick what to review (staged changes, a commit, from a commit to today, one or more folders, the whole project), see how many files and changed lines that is, choose the levels (tools, tests, model, changes), what the model looks for and how it is asked, and start it. It runs in a process of its own, shown live: the tools that ran and those that could not, the pieces of code done, the findings as they arrive. It can be stopped; a run started by an agent is shown too.
+- **Proposed changes, Patterns, Functions nobody calls, Tests and coverage:** a page each, next to the problems, with a button that starts the search and the decisions on every card.
+- **A problem:** the code with the offending lines marked, the model's reasoning, buttons for *false positive / accepted risk / defer*, **propose a change**, and an accordion with the **related code** (who calls this code and what it calls), by cohesion or by a fixed number of hops you choose.
 - **A fix as a GitHub-style diff:** light green and red lines, old and new line numbers, `+` and `-` signs, `@@` hunk headers and the changed words highlighted inside a line. Per file you can **edit it inline** (the edit is saved on its own and never touches your project), **restore** the model's version, or **replace just that file**; **replace all** writes every file. Writing always asks for a second click, and a failed or unverified fix needs an explicit "apply anyway". After an edit the checks are marked stale; **Verify again** re-runs them in the temporary copy on your text.
 - **Libraries:** every library and version with its state (vulnerable, clean, unverified), severity, the CISA KEV flag, the version that fixes it, when it was last verified and whether that came from the saved state. Opening the page never uses the network; **Recheck** does, for one library or all.
 - **Rules (`reviews.md`):** view and edit the file, see the review sessions the model derived from it, and rebuild them with a button.
@@ -78,16 +92,6 @@ The result is `verified`, `partial`, `unverified` or `failed`; `failed` and `unv
 - **Settings:** what blocks the push, the model controls (mode, thresholds, budgets, cloud consent behind a confirmation), the related-code mode and depth, library rules, fix behaviour, the lenses, each analyzer, which provider serves each role (and **adding, testing and removing providers**: the key is stored in aigit's local registry outside the repository and never sent back to the page; a cloud provider stays unused until you give the cloud consent), the **text of each lens** (edited in place: saved as a file in `.aigit/lenses/` that you can commit, validated before saving, with «restore default»), and installing or removing the git hooks. Every change is validated and written to `.aigit/config.yml`; commands and paths cannot be set from the page.
 
 The review document uses the same diff: a `diff` block that GitHub colours by itself in Markdown, and the same table in the HTML export. The same actions exist as commands: `aigit review`, `aigit fix show|apply [--file path]|discard`, `aigit deps --recheck`, `aigit export`, `aigit install`, `aigit spec open`, `aigit plan refresh`.
-
-| | |
-|---|---|
-| ![Problems](docs/screenshots/01-problemi-desktop.png) | ![A fix as a diff](docs/screenshots/03-correzione-diff-desktop.png) |
-| ![Inline edit](docs/screenshots/04-modifica-inline-desktop.png) | ![Dark theme](docs/screenshots/09-correzione-diff-scuro-desktop.png) |
-| ![Rules](docs/screenshots/08-regole-sessioni-desktop.png) | ![In the review document](docs/screenshots/10-documento-review-html.png) |
-| ![New review](docs/screenshots/12-nuova-review-desktop.png) | ![Related code](docs/screenshots/14-codice-collegato-desktop.png) |
-| ![Libraries](docs/screenshots/15-librerie-desktop.png) | ![Settings](docs/screenshots/16-impostazioni-desktop.png) |
-| ![Advanced filters](docs/screenshots/11-filtri-avanzati-desktop.png) | ![Mobile, new review](docs/screenshots/mobile-390-nuova.png) |
-| ![Mobile, problems](docs/screenshots/mobile-390-problemi.png) | ![Mobile, fix](docs/screenshots/mobile-390-correzione.png) |
 
 ## Context that follows the code
 
@@ -141,7 +145,10 @@ git push                           # now gated
 | `aigit mark <fp> false-positive\|accepted\|deferred` | grey a finding out: it stays in the list and stops blocking |
 | `aigit baseline` | freeze existing problems as debt so only new ones block |
 | `aigit deps [--recheck]` | library status from the saved state, or re-verify |
-| `aigit fix propose\|show\|apply [--file path]\|discard\|list` | verified fixes, applied only on your say-so |
+| `aigit fix propose\|all\|show\|revise\|apply [--file path]\|discard\|list` | proposed changes, applied only on your say-so |
+| `aigit orphans find\|list` · `aigit patterns find [--deep]\|list` | functions nobody calls; repeated structures |
+| `aigit coverage [--run]` | what the tests never run |
+| `aigit mcp` | the MCP server |
 | `aigit gui [--open spec\|finding/N\|fix/N]` | the local GUI |
 | `aigit spec init\|show\|open [--editor]` · `aigit plan show\|refresh` | `reviews.md` (opens in the GUI) and its review sessions |
 | `aigit llm status\|add\|use\|test\|lenses` | providers, roles, lenses |
@@ -228,7 +235,7 @@ Languages (`testgen.languages`, default all seven): **Python** with pytest; **Go
 claude mcp add -s user aigit -- C:\path\to\.venv\Scripts\aigit.exe mcp
 ```
 
-Tools: `review_start`, `review_progress`, `review_stop`, `findings`, `gate`, `mark_finding`, `propose_fix`, `apply_fix`, `dependencies`, `lenses`. On the command line the same live results come with `aigit review --live FILE` (one JSON line per piece of code), and `--set llm.max_units=500` changes a setting for one review.
+Long work starts with `review_start`, `search_start` (patterns, orphans), `fixes_start`, `coverage_start`, `tests_start`, and is followed with `progress` and ended with `stop`. To read: `findings`, `gate`, `dependencies`, `orphans`, `patterns`, `fixes`, `show_fix`, `coverage`, `tests`, `lenses`. To prepare and decide: `propose_fix`, `revise_fix`, `reject_fix`, `apply_fix`, `mark_finding`, `accept_test`, `discard_test`. On the command line the same live results come with `aigit review --live FILE` (one JSON line per piece of code), and `--set llm.max_units=500` changes a setting for one review.
 
 For large reviews: `llm.packet_lines` reviews neighbouring functions together, `llm.lenses_per_call: 0` asks all the topics about a piece of code in one question, `llm.workers` reviews several functions at a time when the model's server can answer in parallel, and `llm.json_mode: true` asks the server for a JSON answer (`response_format`), which also keeps a server that stops repeating texts from cutting the JSON. Every question is a conversation of its own with the full instructions and one piece of code, so the size of the project never fills the model's context. The order is fixed: static checks, then the tests (`coverage`, or a ready `coverage json` named in `analyzers.coverage.report`), then the model, which is told what the first two found.
 
@@ -251,14 +258,14 @@ pre-push gate, ticket reading with approved write-back (Jira Cloud and Data Cent
 
 ## License
 
-AI-Review is licensed under the **AI-Review (aigit) Community and Commercial License**, the same terms as the author's TaDaMoo repository (see [LICENSE](LICENSE)). In short:
+AI-Review is licensed under the **AI-Review (aigit) Community and Commercial License**, the same terms as the author's TaDaMoo repository (see [LICENSE](../LICENSE)). In short:
 
 - **Free** for individuals (personal, research, hobby, educational use) and for organisations whose consolidated annual gross revenue, affiliates included, is **below USD 10 million**. You may use and modify it internally.
 - **Organisations at or above USD 10 million** need a separate written Enterprise Commercial License for any production or operational use (30 days of non-production evaluation are allowed). Contact: a.taini@gmail.com.
 - **No managed service:** you may not offer the software, its API or its model-backed features to third parties as a hosted service for a fee without a separate agreement.
 - Copies must keep the notices and the complete license text. This is **not** an OSI open-source license; read the file for the exact terms, which are the only ones that count.
 
-Vendored third-party components (React, htm, Mermaid) keep their own licenses: [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).
+Vendored third-party components (React, htm, Mermaid) keep their own licenses: [THIRD_PARTY_LICENSES](../THIRD_PARTY_LICENSES).
 
 ## Layout
 

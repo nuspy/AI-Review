@@ -409,12 +409,13 @@ def _run_tests(tmp: Path, cmd, env: dict, timeout: int) -> tuple[bool | None, st
 
 def verify_fix(repo: Path, cfg: dict, members: list[dict], new: dict[str, str], crlf: dict[str, bool], diff: str,
                gw: LlmGateway | None, units: list) -> tuple[str, list[dict]]:
-    """Prova la correzione in una copia del progetto. Ritorna (verified|partial|failed|unverified, controlli)."""
+    """Prova la correzione in una copia del progetto. Ritorna (verified|partial|failed|unverified, controlli).
+    `failed`: rompe qualcosa o non risolve niente; `partial`: non rompe niente, ma un problema resta o un controllo non si è potuto fare."""
     fcfg = cfg.get("fixes", {})
     checks: list[dict] = []
 
-    def add(name: str, ok, detail: str = "") -> None:
-        checks.append({"name": name, "ok": ok, "detail": detail})
+    def add(name: str, ok, detail: str = "", problems: list[dict] = ()) -> None:
+        checks.append({"name": name, "ok": ok, "detail": detail, **({"problems": [f["fingerprint"] for f in problems]} if problems else {})})
 
     bad = [rel for rel, text in new.items() if _syntax_errors(rel, text) is True and
            not ((repo / rel).is_file() and _syntax_errors(rel, _read(repo, rel)[0]) is True)]
@@ -436,20 +437,19 @@ def verify_fix(repo: Path, cfg: dict, members: list[dict], new: dict[str, str], 
         after, worst = _analyzer_counts(tmp, cfg, changed)
 
         answers: list[bool | None] = []
-        keys: dict[tuple, int] = {}
+        keys: dict[tuple, list[dict]] = {}
         for f in members:
             if not f["source"].startswith(("llm:", "deps", "aigit", *STRUCTURE)):
-                keys[f["source"], f["rule_id"], f["file"]] = keys.get((f["source"], f["rule_id"], f["file"]), 0) + 1
-        for key, n in keys.items():
-            answers.append(after.get(key, 0) <= before.get(key, 0) - n)
-            add("problema risolto", answers[-1], f"{key[0]}:{key[1]} in {key[2]}: {before.get(key, 0)} prima, {after.get(key, 0)} dopo")
+                keys.setdefault((f["source"], f["rule_id"], f["file"]), []).append(f)
+        for key, same in keys.items():
+            answers.append(after.get(key, 0) <= before.get(key, 0) - len(same))
+            add("problema risolto", answers[-1], f"{key[0]}:{key[1]} in {key[2]}: {before.get(key, 0)} prima, {after.get(key, 0)} dopo", same)
         for f in members:
             if f["source"].startswith(("llm:", *STRUCTURE)) and gw is not None and fcfg.get("llm_recheck", True):
                 answers.append(_llm_recheck(gw, f, diff, units, checks))
             elif f["source"].startswith(("llm:", "deps", "aigit", *STRUCTURE)):
                 answers.append(None)
-                add("problema risolto", None, "non verificabile con uno strumento")
-        resolved = False if False in answers else True if answers and None not in answers else None
+                add("problema risolto", None, "non verificabile con uno strumento", [f])
         grown = [k for k in after if after[k] > before.get(k, 0) and worst[k] >= Severity.MEDIUM
                  and k not in keys]
         add("nessun problema nuovo", not grown,
@@ -481,9 +481,10 @@ def verify_fix(repo: Path, cfg: dict, members: list[dict], new: dict[str, str], 
     finally:
         _rmtree(tmp)
 
-    if resolved is False or any(c["ok"] is False for c in checks):
+    broken = any(c["ok"] is False and c["name"] != "problema risolto" for c in checks)
+    if broken or False in answers and True not in answers:
         return "failed", checks
-    if resolved is True and tests_ok is True:
+    if answers and all(answers) and tests_ok is True:
         return "verified", checks
     return "partial", checks
 
@@ -498,11 +499,11 @@ def _llm_recheck(gw: LlmGateway, f: dict, diff: str, units: list, checks: list[d
                                   ("resolved", "not_resolved", "uncertain") else (_ for _ in ()).throw(ValueError("verdict")),
                                   lens="fixcheck", version="2")
     except LlmUnavailable as e:
-        checks.append({"name": "problema risolto", "ok": None, "detail": f"secondo parere non disponibile: {e}"})
+        checks.append({"name": "problema risolto", "ok": None, "detail": f"secondo parere non disponibile: {e}", "problems": [f["fingerprint"]]})
         return None
     ok = {"resolved": True, "not_resolved": False}.get(obj["verdict"])
     checks.append({"name": "problema risolto", "ok": ok,
-                   "detail": f"secondo parere del modello: {obj['verdict']} — {str(obj.get('reason', ''))[:200]}"})
+                   "detail": f"secondo parere del modello: {obj['verdict']} — {str(obj.get('reason', ''))[:200]}", "problems": [f["fingerprint"]]})
     return ok
 
 
@@ -680,8 +681,9 @@ def apply_fix(store, repo: Path, fix_id: int, cfg: dict, *, force: bool = False,
         whole = done >= set(base)
         store.update_fix(fix_id, applied_files=sorted(done), status="applied" if whole else "partial")
         if whole:
+            left = {fp for c in json.loads(row["checks"]) if c["ok"] is False for fp in c.get("problems", ())}      # quelli che la verifica dice non risolti restano aperti
             for fp in json.loads(row["members"]):
-                if store.problem(fp) is not None:
+                if fp not in left and store.problem(fp) is not None:
                     store.mark(fp, STATUS_FIXED, f"correzione #{fix_id}")
         changes.sync(store, repo)
         return sorted(wanted)

@@ -126,12 +126,12 @@
       </div>
       ${fix.reason && html`<p className="banner">${fix.status === "stale" ? "Da rifare: " : ""}${fix.reason}</p>`}
       ${fix.explanation && html`<p>${fix.explanation}</p>`}
-      ${fix.problems.length > 1 && html`<div className="card flat"><b>Risolve insieme ${fix.problems.length} problemi</b> <span className="muted">perché toccano lo stesso codice</span>
-        <ul className="plain">${fix.problems.map((p) => html`<li key=${p.fingerprint} className="row top"><${Sev} label=${p.severity || "info"} /><span className="grow">${p.finding ? html`<a href=${"#/finding/" + p.finding}>${p.message}</a>` : p.message}</span>
+      ${fix.problems.length > 1 && html`<div className="card flat"><b>${fix.problems.some((p) => p.solved === false) ? `Risolve ${fix.problems.filter((p) => p.solved !== false).length} problemi su ${fix.problems.length}` : `Risolve insieme ${fix.problems.length} problemi`}</b> <span className="muted">perché toccano lo stesso codice</span>
+        <ul className="plain">${fix.problems.map((p) => html`<li key=${p.fingerprint} className="row top"><${Sev} label=${p.severity || "info"} /><span className="grow">${p.finding ? html`<a href=${"#/finding/" + p.finding}>${p.message}</a>` : p.message}${p.solved === false ? html` <span className="chip warn">✘ resta da risolvere</span>` : p.solved ? html` <span className="chip ok">✔ risolto</span>` : ""}</span>
           ${open && fix.status !== "partial" && html`<button disabled=${!!busy} onClick=${() => revise({ without: [p.fingerprint] }, "Rifatta senza quel problema")}>Lascia fuori</button>`}</li>`)}</ul></div>`}
       ${(fix.same_code_as || []).length > 0 && html`<p className="muted">Tocca righe vicine a ${fix.same_code_as.map((n, i) => html`<span key=${n}>${i ? ", " : ""}<a href=${"#/fix/" + n}>#${n}</a></span>`)}: se ne applichi una, l'altra viene adattata o rifatta.</p>`}
       ${fix.indications.length > 0 && html`<p className="muted">Le tue indicazioni: ${fix.indications.map((g, i) => html`<span key=${i}>${i ? " · " : ""}«${g}»</span>`)}</p>`}
-      <ul className="checks">${fix.checks.map((c, i) => html`<li key=${i}>${c.ok === true ? "✔ " : c.ok === false ? "✘ " : "– "}<b>${c.name}</b>: ${c.detail}</li>`)}</ul>
+      <ul className="checks">${fix.checks.filter((c) => !(c.problems && fix.problems.length > 1 && c.ok)).map((c, i) => html`<li key=${i}>${c.ok === true ? "✔ " : c.ok === false ? "✘ " : "– "}<b>${c.name}</b>: ${c.detail}</li>`)}</ul>
       ${dirty && html`<p className="banner">Hai modificato a mano questa proposta: la verifica non vale più, rifalla prima di applicare.</p>`}
 
       ${open && fix.status !== "partial" && !isTicket && html`<div className="card flat">
