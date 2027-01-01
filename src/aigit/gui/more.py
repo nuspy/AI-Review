@@ -43,7 +43,7 @@ SETTINGS: dict[str, dict] = {
     "llm.triage_min_severity": {"enum": SEV, "label": "Triage da questa gravità"},
     "llm.triage_can_unblock": {"type": "bool", "label": "Il triage può togliere il blocco a un problema statico"},
     "llm.judge_from": {"enum": SEV, "label": "Seconda lettura, che scarta i falsi allarmi: da questa gravità"},
-    "llm.focus": {"type": "bool", "label": "Poi verifica ogni errore da solo: il punto, chi lo usa, la logica, a cosa serve"},
+    "llm.focus": {"type": "bool", "label": "Verifica ogni errore da solo: il punto, chi lo usa, la logica, a cosa serve"},
     "llm.judge_lines": {"type": "int", "min": 200, "max": 20000, "label": "Righe del file mostrate alla seconda passata"},
     "llm.block_from": {"enum": SEV, "label": "Finding del modello: gravità minima che blocca"},
     "llm.min_confidence": {"type": "float", "min": 0, "max": 1, "label": "Confidenza minima per bloccare"},

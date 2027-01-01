@@ -265,7 +265,7 @@ def test_blocking_mode_and_judge_refutation(repo, tmp_path):
     assert any(f.source == "llm:security" for f in out.blocking)                        # high + confermato
     assert not any(f.source in ("llm:simplicity", "llm:architecture") for f in out.blocking)  # lenti che consigliano
     fake = FakeLlm()
-    fake.judge = "refute"
+    fake.judge = fake.alone = "refute"
     store.db.execute("DELETE FROM llm_cache")          # altrimenti la stessa domanda si risponde dalla cache
     store.db.commit()
     out2, _ = review(repo, cfg, fake, store)
@@ -519,7 +519,7 @@ def test_pictures_are_never_read_and_data_only_when_it_changes(tmp_path):
 
 
 def test_the_judge_reads_the_whole_file_and_answers_about_all_the_claims_at_once(repo, tmp_path):
-    cfg, fake = configure(repo, tmp_path), FakeLlm()
+    cfg, fake = configure(repo, tmp_path, focus=False), FakeLlm()
     review(repo, cfg, fake)[1].close()
     asked = [c["user"] for c in fake.calls if "verify the findings" in c["system"]]
     assert asked and all("    1| " in u for u in asked), "dalla prima riga del file"

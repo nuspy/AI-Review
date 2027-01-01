@@ -103,7 +103,7 @@ def test_a_fix_that_breaks_who_uses_it_is_redone_with_that_place_in_it(repo):
 def test_findings_nobody_judged_are_read_again_and_the_false_ones_set_aside(repo):
     store = _problem(repo)
     seen = []
-    gw = Model(judge=[{"answers": [{"n": 1, "case": "passo passo", "verdict": "refute", "severity": "low", "confidence": .9, "reason": "non accade"}]}])
+    gw = Model(focus=[{"purpose": "dire quanto spazio c'e'", "case": "passo passo", "verdict": "refute", "severity": "low", "confidence": .9, "reason": "non accade"}])
     rows = reread.waiting(store)
     out = reread.reread(store, gw, load(repo), repo, rows, on_event=seen.append)
     f = store.finding_by_fp("f1")

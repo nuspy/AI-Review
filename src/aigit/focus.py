@@ -3,6 +3,7 @@ da li' si allarga a cio' che gli sta intorno, a chi lo usa, alla logica e allo s
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from pathlib import Path
 
 from . import gitutil
@@ -19,14 +20,17 @@ Work in this order and write each step in the answer BEFORE the verdict:
 4. "restated": when there is a real problem there but the finding describes it badly or puts it on the wrong line, the problem as it is; else "".
 5. "also": other places with the SAME mistake, only if you see them in the code shown.
 6. "keep": what a correction must not change, for the purpose and for who uses the code.
+7. "gain": what gets better when it is corrected, said as a fact: a wrong outcome that no longer happens, a wait somebody feels, lines that go away, one place to change instead of three.
+8. "work": "spot" when a few lines in one or two places settle it; "wide" when it takes a new structure, many callers or a choice a person must make (splitting a long function, changing a signature used in many places);
+   "none" when the remark is true but the program, its speed as somebody feels it, and the next person who changes this code gain nothing from a correction (something the language already keeps in a cache, a preference of style, a window of microseconds with the same outcome).
 Then decide:
 - "confirm": the case really arrives there, or the repetition or needless work is really there and taking it away leaves the code at least as simple. Small is not false: what is true and hardly noticed is confirmed with severity "info" or "low".
 - "refute": the line does not say what is claimed, a check or a caller prevents the case, the program never produces those values, or the behaviour is what the purpose asks for. If "restated" holds a real problem, confirm that one instead.
-- "uncertain": it depends on code you could not get.
+- "uncertain": only after you asked for the code it depends on and it does not settle it.
 Do not trust the finding, and do not trust its tone: about half are wrong. Do not refute what your own steps show to be true.
-When you need code that is not shown ask for it: {"need":["path/file.py:Name","Name"]} and nothing else; you get it and go on.
-Output ONLY one JSON object: {"purpose":"","case":"","effect":"","restated":"","also":[{"file":"path","line":1,"why":""}],"keep":"","verdict":"confirm|refute|uncertain","severity":"info|low|medium|high|critical","confidence":0.0-1.0,"reason":"one or two sentences"}
-Write the texts in Italian, short. Keep code identifiers as they are."""
+When the answer depends on code that is not shown (what a function returns, which values a caller passes, what a constant holds) ask for it: {"need":["path/file.py:Name","Name"]} and nothing else; you get it and go on.
+Output ONLY one JSON object: {"purpose":"","case":"","effect":"","restated":"","also":[{"file":"path","line":1,"why":""}],"keep":"","gain":"","work":"spot|wide|none","verdict":"confirm|refute|uncertain","severity":"info|low|medium|high|critical","confidence":0.0-1.0,"reason":"one or two sentences"}
+Write the texts in Italian: "case" within 90 words, each other text within 30. Keep code identifiers as they are."""
 
 
 def _validate(obj, repo: Path) -> dict:
@@ -38,7 +42,8 @@ def _validate(obj, repo: Path) -> dict:
         raise ValueError("«verdict» deve essere confirm, refute o uncertain")
     if not str(obj.get("case") or "").strip():
         raise ValueError("manca «case»: il caso seguito riga per riga viene prima del giudizio")
-    out = {k: str(obj.get(k) or "")[:n] for k, n in (("purpose", 500), ("case", 1200), ("effect", 500), ("restated", 800), ("keep", 600), ("reason", 500))}
+    out = {k: str(obj.get(k) or "")[:n] for k, n in (("purpose", 500), ("case", 1200), ("effect", 500), ("restated", 800), ("keep", 600), ("gain", 400), ("reason", 500))}
+    out["work"] = obj["work"] if obj.get("work") in ("spot", "wide", "none") else "spot"
     out["also"] = [{"file": str(x["file"]), "line": int(x["line"]), "why": str(x.get("why", ""))[:200]} for x in obj.get("also") or []
                    if isinstance(x, dict) and str(x.get("line", "")).isdigit() and x.get("file") and not is_sensitive_file(str(x["file"])) and (repo / str(x["file"])).is_file()][:12]
     try:
@@ -95,6 +100,14 @@ class About:
         return "<about>\n" + "\n\n".join(parts) + "\n</about>" if parts else ""
 
 
+def window(start: int, end: int, size: int, most: int) -> int:
+    """La prima riga della parte di file mostrata. I punti di partenza sono fissi: gli errori vicini hanno davanti lo stesso testo, che il modello legge una volta sola."""
+    if size <= most:
+        return 1
+    step = max(1, most // 2)
+    return max(1, min(round(((start + max(start, end)) / 2 - most / 2) / step) * step + 1, size - most + 1))
+
+
 def check(gw, cfg: dict, repo: Path, graph, about: About | None, unit, claim: dict, related: str, protect) -> dict:
     """Il giudizio su un errore solo. `claim`: topic, start, end, severity, message, evidence. LlmUnavailable se non arriva."""
     from .llm import stage
@@ -103,20 +116,35 @@ def check(gw, cfg: dict, repo: Path, graph, about: About | None, unit, claim: di
     symbol = graph.symbol_at(unit.file, claim["start"]) if graph is not None else None
     a, b = (symbol.start, min(symbol.end, symbol.start + 400)) if symbol else (unit.start, unit.end)
     known = about.of(unit.file, symbol.qualified if symbol else unit.symbol, a, b) if about else ""
-    base = [f"File: {unit.file}", f"<code>\n{stage._wide(repo, unit, int(lcfg.get('judge_lines', 1500)))}\n</code>", related, known]
+    most, size = int(lcfg.get("focus_lines", 400)), len(stage._wide(repo, unit, 10 ** 7).split("\n"))
+    first = window(claim["start"], claim["end"], size, most)
+    near = replace(unit, start=first, end=min(size, first + most - 1))
+    others = [f"{s.start}: {s.qualified}" for s in graph.symbols(unit.file) if s.kind != "module"][:150] if graph is not None and size > most else []
+    base = [f"File: {unit.file} ({size} lines)", f"<code>\n{stage._wide(repo, near, most)}\n</code>", "What else the file holds, to ask for by name:\n" + "\n".join(others) if others else "", related, known]
     asked = f"The finding to check: topic {claim['topic']}, {unit.file} lines {claim['start']}-{claim['end']}, severity claimed {claim['severity']}.\n{claim['message'][:1200]}\nLine quoted: {claim['evidence'][:500]}"
     extra: list[str] = []
+    asked_more = False
     for left in range(int(lcfg.get("focus_rounds", 3)), -1, -1):
         ask = "\n\n".join(x for x in (*base, *extra, asked, "" if left else "No more code can be asked for: answer now.") if x)
-        got, _ = gw.complete_json("judge", SYSTEM_FOCUS, protect(ask), lambda o: _validate(o, repo), lens="focus", version="1", max_tokens=2200)
+        got, _ = gw.complete_json("judge", SYSTEM_FOCUS, protect(ask), lambda o: _validate(o, repo), lens="focus", version="3", max_tokens=2200)
         if "need" not in got:
-            return got
+            if got["verdict"] != "uncertain" or asked_more or not left:
+                return got
+            extra.append(f"You answered uncertain: {got['reason']}\nAsk for the code that settles it with {{\"need\":[...]}}, or decide on what you see.")
+            asked_more = True
+            continue
+        asked_more = True
         extra.append(stage._more_code(graph, repo, cfg, got["need"]))
     raise LlmBadResponse("la verifica continua a chiedere altro codice")
+
+
+def idle(j: dict) -> bool:
+    """Vera, piccola, e senza niente da guadagnare a correggerla: si mette da parte con il suo motivo."""
+    return j["verdict"] == "confirm" and j.get("work") == "none" and (j.get("severity") or "low") in ("info", "low")
 
 
 def about(cfg: dict, repo: Path) -> About | None:
     return About(repo) if cfg["llm"].get("focus", True) else None
 
 
-__all__ = ["About", "about", "check"]
+__all__ = ["About", "about", "check", "idle"]

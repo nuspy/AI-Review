@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 from ..deps.inventory import is_manifest
 from .. import focus as focusmod
-from ..models import STATUS_FALSE_POSITIVE, Finding, Severity
+from ..models import STATUS_ACCEPTED, STATUS_FALSE_POSITIVE, Finding, Severity
 from ..scope import Scope
 from .gateway import LlmBadResponse, LlmGateway, LlmUnavailable
 from .lenses import Lens, load_lenses
@@ -268,18 +268,15 @@ def ask_judge(gw: LlmGateway, cfg: dict, repo, graph, u: Unit, claims: list[dict
 
 
 def verdicts(gw: LlmGateway, cfg: dict, repo, graph, about, u: Unit, claims: list[dict], related: str, protect) -> list[dict]:
-    """I due livelli: le segnalazioni di un pezzo insieme, che scarta le piu' evidenti; poi ognuna di quelle rimaste da sola. Se la seconda non arriva vale la prima."""
-    first = ask_judge(gw, cfg, repo, graph, u, claims, related, protect)
+    """Il secondo livello: una domanda per ogni segnalazione, tutta su quella. Senza `llm.focus` quelle di un pezzo si guardano insieme."""
     if about is None:
-        return first
+        return ask_judge(gw, cfg, repo, graph, u, claims, related, protect)
     out = []
-    for c, v in zip(claims, first, strict=True):
-        if v["verdict"] != "refute":
-            try:
-                v = {**focusmod.check(gw, cfg, repo, graph, about, u, c, related, protect), "checked": "one"}
-            except LlmBadResponse:
-                pass
-        out.append(v)
+    for c in claims:
+        try:
+            out.append({**focusmod.check(gw, cfg, repo, graph, about, u, c, related, protect), "checked": "one"})
+        except LlmBadResponse as e:
+            out.append({"verdict": "uncertain", "confidence": 0.0, "reason": f"la verifica non ha dato una risposta leggibile: {e}"[:300], "case": ""})
     return out
 
 
@@ -457,7 +454,7 @@ def run_stage(store, gw: LlmGateway, cfg: dict, scope: Scope, static: list[Findi
         consecutive[0] = 0
         for f, obj in zip(claims, answers, strict=True):
             jc = obj["confidence"]
-            f.extra["judge"] = {k: obj[k] for k in ("verdict", "confidence", "reason", "case", "purpose", "effect", "restated", "keep", "also", "checked") if obj.get(k) not in (None, "", [])}
+            f.extra["judge"] = {k: obj[k] for k in ("verdict", "confidence", "reason", "case", "purpose", "effect", "restated", "keep", "gain", "work", "also", "checked") if obj.get(k) not in (None, "", [])}
             with lock:
                 summary["judged"] += 1
                 summary["refuted"] += int(obj["verdict"] == "refute")
@@ -470,6 +467,8 @@ def run_stage(store, gw: LlmGateway, cfg: dict, scope: Scope, static: list[Findi
                 f.confidence = max(f.confidence, jc)
                 if obj.get("severity") in SEV:
                     f.severity = SEV[obj["severity"]]
+                if focusmod.idle(obj):
+                    f.status = STATUS_ACCEPTED                        # vera, ma nessuno guadagna niente a correggerla
             else:
                 f.confidence = min(f.confidence, 0.5)
 
