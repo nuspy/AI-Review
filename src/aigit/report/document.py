@@ -196,6 +196,8 @@ def build(store, review_id: int, cfg: dict) -> str:
             w("**Attenzione:** raggiunto il limite di chiamate (`llm.max_calls`): parte del codice non è stata riesaminata.\n")
         if lm.get("unreachable"):
             w(f"**Attenzione:** il modello è diventato irraggiungibile ({str(lm['unreachable'])[:120]}): controllo LLM interrotto.\n")
+        if lm.get("units_failed"):
+            w(f"**Attenzione:** {lm['units_failed']} pezzi di codice non letti per un errore: {'; '.join(lm.get('errors') or [])[:400]}\n")
     elif lm.get("skipped"):
         w(f"\nControllo LLM non eseguito: {lm['skipped']}\n")
     w(_fence(mermaid.process_flow(steps)))

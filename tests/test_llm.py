@@ -526,3 +526,42 @@ def test_a_piece_comes_with_its_decorators_and_the_names_around_it(tmp_path):
     (tmp_path / "a.py").write_text("from dataclasses import dataclass\n\n\n@dataclass\nclass A:\n    x: int\n\n\ndef far():\n    return near()\n\n\ndef near():\n    return 1\n", encoding="utf-8")
     first = build_units(tmp_path, ["a.py"], {"a.py": {6}})[0][0]
     assert first.lines[0] == "@dataclass" and first.outline == "9| def far():\n13| def near():"
+
+
+def test_a_file_that_gets_shorter_or_a_piece_that_fails_does_not_lose_the_review(repo, tmp_path, monkeypatch):
+    from aigit.llm import stage
+    from aigit.pipeline import unfinished
+    cfg, scope = configure(repo, tmp_path), _many(repo)
+
+    class Shrinks(FakeLlm):
+        def __call__(self, *a, **kw):
+            (repo / "many.py").write_text("x = 1\n")                      # qualcuno lavora sul file mentre si legge
+            return super().__call__(*a, **kw)
+
+    out = run_review(Store(repo), scope, cfg, with_deps=False, llm_transport=Shrinks())
+    assert not unfinished(out.llm) and any(f.source.startswith("llm:") for f in out.findings)
+    _many_text = stage._wide
+    calls = []
+
+    def breaks_once(*a):
+        calls.append(1)
+        if len(calls) == 1:
+            raise IndexError("list index out of range")
+        return _many_text(*a)
+
+    monkeypatch.setattr(stage, "_wide", breaks_once)
+    (repo / "many.py").write_text("\n\n".join(f"def g{i}(x):\n    y = x + {i}\n    return y" for i in range(8)) + "\n")
+    _sh(repo, "commit", "-qam", "again")
+    notes = []
+    out = run_review(Store(repo), scopemod.build(repo, "range", "HEAD~1..HEAD"), cfg, with_deps=False, llm_transport=FakeLlm(), on_event=notes.append)
+    assert out.llm["units_failed"] == 1 and "IndexError" in unfinished(out.llm)
+    assert any(f.source.startswith("llm:") for f in out.findings) and any("ATTENZIONE" in e.get("text", "") for e in notes)
+
+
+def test_the_json_answer_says_when_the_model_did_not_read_everything(repo, tmp_path, monkeypatch, capsys):
+    from aigit import cli, pipeline
+    configure(repo, tmp_path)
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(pipeline, "run_stage", lambda *a, **kw: (_ for _ in ()).throw(IndexError("list index out of range")))
+    cli.main(["review", "--scope", "range:HEAD~1..HEAD", "--json"])
+    assert "IndexError" in json.loads(capsys.readouterr().out)["not_run"]["model"]

@@ -56,9 +56,9 @@ def _outline(graph: CodeGraph, sym: Symbol, lines: list[str], limit: int) -> lis
     kids = sorted((s for s in graph.symbols(sym.file) if s.parent == sym.name and sym.start < s.start <= sym.end),
                   key=lambda s: s.start)
     first = kids[0].start if kids else min(sym.end + 1, sym.start + limit)
-    out = [(n, lines[n - 1]) for n in range(sym.start, min(first, sym.start + limit))]
+    out = [(n, lines[n - 1]) for n in range(sym.start, min(first, sym.start + limit, len(lines) + 1))]
     for k in kids:
-        if len(out) >= limit:
+        if len(out) >= limit or k.start > len(lines):
             break
         out.append((k.start, lines[k.start - 1]))
         if k.end > k.start:

@@ -43,6 +43,19 @@ class Outcome:
         return bool(self.blocking)
 
 
+def unfinished(llm: dict) -> str:
+    """Perche' il modello non ha letto tutto, oppure "". Un limite, un errore o un server sparito non sono un esito buono."""
+    if str(llm.get("skipped", "")).startswith("errore interno"):
+        return f"il modello non ha controllato il codice ({llm['skipped']})"
+    if llm.get("unreachable"):
+        return "il modello ha smesso di rispondere: parte del codice non è stata letta"
+    if llm.get("budget_exhausted"):
+        return "raggiunto il limite di chiamate (llm.max_calls): parte del codice non è stata letta"
+    if llm.get("units_failed"):
+        return f"{llm['units_failed']} pezzi di codice non letti per un errore: {(llm.get('errors') or [''])[0]}"
+    return ""
+
+
 def _line_text(repo: Path, f: Finding, cache: dict[str, list[str]]) -> str:
     if not f.file or not f.line_start:
         return ""
@@ -135,6 +148,8 @@ def run_review(store: Store, scope: Scope, cfg: dict, recheck_deps: bool = False
                                                 f"modello non raggiungibile: {stage.unreachable[:200]}")
         except Exception as e:  # un difetto dello stadio LLM non deve fermare ne' cambiare il gate deterministico
             out.llm = {"enabled": False, "mode": llm_mode, "skipped": f"errore interno: {type(e).__name__}: {e}"}
+        if unfinished(out.llm):
+            note("ATTENZIONE: " + unfinished(out.llm))
 
     out.tickets = None
     if cfg.get("tickets", {}).get("enabled"):

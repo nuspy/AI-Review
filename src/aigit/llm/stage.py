@@ -114,6 +114,8 @@ def _wide(repo, unit: Unit, most: int) -> str:
         lines = (repo / unit.file).read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return unit.numbered()
+    if len(lines) < unit.end:                 # il file e' cambiato dopo l'inizio della revisione: vale il pezzo letto allora
+        return unit.numbered()
     if len(lines) <= most:
         a, b = 1, len(lines)
     else:
@@ -431,7 +433,16 @@ def run_stage(store, gw: LlmGateway, cfg: dict, scope: Scope, static: list[Findi
             if not running:
                 break
             ready = next(as_completed(running))
-            done(running.pop(ready), ready.result())
+            k = running.pop(ready)
+            try:
+                found = ready.result()
+            except Exception as e:  # noqa: BLE001  un pezzo che cade non porta via quelli gia' letti ne' ferma gli altri
+                found, u = [], units[k]
+                summary["units_failed"] = summary.get("units_failed", 0) + 1
+                with lock:
+                    if len(summary["errors"]) < 8:
+                        summary["errors"].append(f"{u.file}:{u.start}: {type(e).__name__}: {e}")
+            done(k, found)
     new = [f for k in sorted(by_unit) for f in by_unit[k]]
 
     res.findings = new

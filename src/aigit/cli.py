@@ -11,7 +11,7 @@ from pathlib import Path
 from . import config as cfgmod
 from . import gitutil, hooks, scope as scopemod
 from .models import STATUS_DEFERRED, STATUS_FALSE_POSITIVE, STATUS_ACCEPTED, Severity
-from .pipeline import STEPS, finding_rows, run_review
+from .pipeline import STEPS, finding_rows, run_review, unfinished
 from .sarif import to_sarif
 from .store import Store
 
@@ -79,7 +79,8 @@ def _summarize(outcome, store: Store, out=sys.stderr) -> None:
     elif outcome.report_error:
         print(f"  (documento non generato: {outcome.report_error})", file=out)
     print(f"review #{outcome.review_id} [{outcome.scope.label}]: {len(rows)} finding, "
-          f"{len(outcome.blocking)} bloccanti -> {'BLOCCATO' if outcome.blocked else 'ok'}", file=out)
+          f"{len(outcome.blocking)} bloccanti -> {'BLOCCATO' if outcome.blocked else 'ok'}"
+          f"{' - INCOMPLETA: ' + unfinished(outcome.llm) if outcome.llm and unfinished(outcome.llm) else ''}", file=out)
 
 
 # ---------------------------------------------------------------------------- comandi
@@ -135,6 +136,8 @@ def cmd_review(args) -> int:
     rows = finding_rows(store, outcome.review_id)
     if args.json:
         broken = {r.name: r.error for r in outcome.runs if r.error}
+        if outcome.llm and (left := unfinished(outcome.llm)):
+            broken["model"] = left
         for name, why in broken.items():
             print(f"{name} NON eseguito: {why}", file=sys.stderr)
         print(json.dumps({"review_id": outcome.review_id, "blocked": outcome.blocked, "not_run": broken, "findings": rows}, indent=2))
