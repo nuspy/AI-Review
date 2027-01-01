@@ -232,6 +232,15 @@ class Store:
             self.db.execute("UPDATE finding SET extra=? WHERE id=?", (json.dumps({**row["extra"], "judge": {"verdict": "refute", "reason": why[:400], "by": "fix"}}), row["id"]))
             self.db.commit()
 
+    def judged(self, fingerprint: str, verdict: dict) -> None:
+        """Il giudizio della seconda lettura accanto al problema; una confermata prende la gravita' che il giudice le da'."""
+        row = self.finding_by_fp(fingerprint)
+        if row is not None:
+            level = int(Severity.parse(verdict["severity"])) if verdict["verdict"] == "confirm" and verdict.get("severity") else row["severity"]
+            kept = {k: verdict[k] for k in ("verdict", "confidence", "reason", "case") if k in verdict}
+            self.db.execute("UPDATE finding SET extra=?, severity=? WHERE id=?", (json.dumps({**row["extra"], "judge": kept}), level, row["id"]))
+            self.db.commit()
+
     def set_fix_status(self, fix_id: int, status: str) -> None:
         self.db.execute("UPDATE fix SET status=? WHERE id=?", (status, fix_id))
         self.db.commit()

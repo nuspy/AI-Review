@@ -6,7 +6,10 @@ Non e' un type-checker: e' una mappa abbastanza buona da decidere quale codice v
 """
 from __future__ import annotations
 
+import json
+import os
 import re
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -152,6 +155,38 @@ def _scan(path: str, text: str) -> _FileInfo:
     return info
 
 
+# --- la lettura di ogni file si tiene: un progetto grande si rilegge solo dove e' cambiato
+SCAN_VERSION = 1
+
+
+def _pack(i: _FileInfo) -> list:
+    return [[[s.name, s.kind, s.start, s.end, s.parent] for s in i.symbols], i.refs, sorted(i.strings), sorted(i.prefixes), sorted(i.decorated), i.parsed]
+
+
+def _unpack(f: str, x: list) -> _FileInfo:
+    return _FileInfo([Symbol(f, n, k, a, b, p) for n, k, a, b, p in x[0]], [(a, b) for a, b in x[1]], set(x[2]), set(x[3]), set(x[4]), x[5])
+
+
+def _load_scans(repo: Path) -> dict:
+    try:
+        d = json.loads((repo / ".aigit" / "graph.json").read_text(encoding="utf-8"))
+        return d["files"] if d.get("version") == SCAN_VERSION else {}
+    except (OSError, ValueError, KeyError):
+        return {}
+
+
+def _save_scans(repo: Path, kept: dict) -> None:
+    folder = repo / ".aigit"
+    if not folder.is_dir():
+        return
+    tmp = folder / f"graph.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        tmp.write_text(json.dumps({"version": SCAN_VERSION, "files": {f: x for f, x in kept.items() if (repo / f).is_file()}}, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(folder / "graph.json")
+    except OSError:                                       # un altro lavoro lo sta leggendo: la prossima volta
+        tmp.unlink(missing_ok=True)
+
+
 class CodeGraph:
     def __init__(self, repo: Path):
         self.repo = repo
@@ -170,16 +205,25 @@ class CodeGraph:
         skip = set(exclude)
         files = [f for f in tracked if Path(f).suffix.lower() in _LANGS and not (set(Path(f).parts) & skip)]
         g.skipped = max(0, len(files) - max_files)
+        kept, fresh = _load_scans(repo), False
         for f in files[:max_files]:
             p = repo / f
             try:
-                if p.stat().st_size > MAX_BYTES:
+                st = p.stat()
+                if st.st_size > MAX_BYTES:
                     g.skipped += 1
+                    continue
+                mark = [st.st_mtime_ns, st.st_size]
+                if f in kept and kept[f][0] == mark:
+                    g.info[f] = _unpack(f, kept[f][1])
                     continue
                 text = p.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
             g.info[f] = _scan(f, text)
+            kept[f], fresh = [mark, _pack(g.info[f])], True
+        if fresh:
+            _save_scans(repo, kept)
         g.imports = imp.build_graph(repo, tracked, list(exclude))
         g.imports = {f: {d for d in ds if d in g.info} for f, ds in g.imports.items() if f in g.info}
         g.importers = imp.importers(g.imports)

@@ -54,7 +54,8 @@ DEFAULTS: dict[str, Any] = {
         "triage": True,
         "triage_min_severity": "medium",
         "triage_can_unblock": False,   # il triage LLM puo' togliere il blocco a un finding statico (confidenza >= 0.8)
-        "judge_from": "medium",        # seconda passata di conferma, davanti al file intero, per i finding LLM da questa gravita'
+        "judge_from": "low",        # seconda passata di conferma, davanti al file intero, per i finding LLM da questa gravita'
+        "judge_rounds": 2,             # quante volte il giudice puo' chiedere altro codice prima di rispondere
         "judge_lines": 1500,           # righe del file mostrate al giudice: il file intero se ci sta, se no la parte attorno al pezzo
         "block_from": "high",          # gravita' minima dei finding LLM che bloccano (solo con gate.llm_mode: blocking)
         "min_confidence": 0.6,
@@ -74,6 +75,7 @@ DEFAULTS: dict[str, Any] = {
             "max_items": 6, "max_lines_each": 50, "max_chars": 6000,
             "callers": True,           # chi usa questo codice (impatto di una modifica)
             "callees": True,           # cosa usa questo codice (per capirlo)
+            "reach": 25,               # fin dove arriva il pezzo nel progetto: quanti punti dire al modello, una riga ciascuno (0 = nessuno)
         },
     },
     "spec": {                          # specifiche supplementari di review scritte dal team (reviews.md)
@@ -91,13 +93,30 @@ DEFAULTS: dict[str, Any] = {
         "max_tokens": 16000, "timeout_s": 900,      # una modifica grande ha una risposta lunga
         "max_rounds": 4,               # quante volte il modello puo' chiedere altro codice prima di scrivere la modifica
         "verify": True,                # prova la correzione in una copia temporanea (sintassi, strumenti, test)
-        "run_tests": "auto",           # auto = comando rilevato o `test_command` | never
-        "test_command": "",            # es. "pytest -x -q"; vuoto = rilevamento automatico (Python, Go, Rust)
+        "repairs": 2,                  # quante volte il modello rifa' da solo una correzione che non supera i controlli
+        "proof": True,                 # per un errore scrive un test che fallisce prima della correzione e passa dopo (Python)
+        "proof_retries": 2,            # quante volte rifa' un test che non riesce a mostrare il problema
+        "impact": True,                # dopo la correzione guarda uno per uno i punti del progetto che usano cio' che cambia
+        "impact_places": 60,
+        "related_tests": 6,            # file di test del progetto, fra quelli che riguardano i file toccati, eseguiti a ogni correzione
+        "python": "",                  # il Python con cui provare i test; vuoto = l'ambiente virtuale del progetto, poi quello di aigit
+        "run_tests": "auto",           # auto = i test che riguardano i file toccati, o `test_command` | never
+        "test_command": "",            # un comando per tutto il progetto, es. "pytest -x -q"; vuoto = automatico
         "test_timeout_s": 300,
         "llm_recheck": True,           # per i finding da LLM: un secondo parere sul fatto che la patch li risolva
         "max_files": 20,               # file toccabili da una sola correzione
         "copy_limit_mb": 300,          # oltre questo la copia temporanea non si fa e la correzione resta «non verificata»
         "context": {"mode": "auto", "depth": 1},
+    },
+    "bulk": {                          # le correzioni in blocco: provate tutte insieme, con una spunta per ognuna
+        "formal": True,                # quelle calcolate dagli strumenti, che le dichiarano sicure (Ruff, ESLint, Clippy)
+        "proved": True,                # le proposte del modello con verifica riuscita
+        "ruff_rules": "",              # regole di Ruff in piu' solo per il blocco, es. "W,F401,UP,I": quante cose sistemare
+        "tests": "related",            # related = i test che nominano i file toccati | all | never
+        "tests_per_file": 3,
+        "test_paths": [],              # con `all`: cosa passare a pytest; vuoto = tutto
+        "pytest_args": [],             # es. ["-n", "7"] per eseguirli in parallelo (serve pytest-xdist)
+        "test_timeout_s": 3600,
     },
     "tickets": {                       # sistema di ticket (Jira Cloud / Data Center): ogni azione verso di esso richiede la tua approvazione
         "enabled": False,

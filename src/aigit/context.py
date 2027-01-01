@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import DEFAULTS as _CFG
-from .graph import CodeGraph, Symbol
+from .graph import CodeGraph, Edge, Symbol
 from .llm.redact import is_sensitive_file
 
 DEFAULTS = _CFG["llm"]["context"]
@@ -88,6 +88,17 @@ def _owner(graph: CodeGraph, file: str, start: int, end: int) -> Symbol | None:
     return best
 
 
+def _incoming(graph: CodeGraph, sym: Symbol) -> list[Edge]:
+    """Chi usa davvero `sym`, senza gli omonimi."""
+    from . import reach
+    out: dict[Symbol, Edge] = {}
+    for f, line, owner in reach._callers(graph, sym):
+        owner = owner or Symbol(f, "(livello modulo)", "module", line, line)
+        if owner != sym and owner not in out:
+            out[owner] = Edge(owner, graph._resolve(f, sym.name).get(sym, 0.0), line)
+    return sorted(out.values(), key=lambda e: (-e.weight, e.symbol.file, e.symbol.start))
+
+
 def expand(graph: CodeGraph, repo: Path, file: str, start: int, end: int, cfg: dict | None = None,
            *, mode: str | None = None, depth: int | None = None) -> list[Related]:
     """Codice collegato all'intervallo [start, end] di `file`, ordinato per salto e coesione. `mode`/`depth` sovrascrivono la config."""
@@ -129,7 +140,7 @@ def expand(graph: CodeGraph, repo: Path, file: str, start: int, end: int, cfg: d
             if push(e.symbol, "usa", 1, e.weight):
                 frontier.append((e.symbol, "usa", 1, e.weight, 0))
     if s["callers"] and own is not None:
-        for e in graph.incoming(own):
+        for e in _incoming(graph, own):
             if push(e.symbol, "usato da", 1, e.weight, e.line):
                 frontier.append((e.symbol, "usato da", 1, e.weight, e.line))
     decay = float(s["decay"])
@@ -137,7 +148,7 @@ def expand(graph: CodeGraph, repo: Path, file: str, start: int, end: int, cfg: d
         sym, relation, d, score, _ = frontier.pop(0)
         if d >= max_depth or sym is None or sym.kind == "module":
             continue
-        nxt = graph.outgoing(sym.file, sym.start, sym.end) if relation == "usa" else graph.incoming(sym)
+        nxt = graph.outgoing(sym.file, sym.start, sym.end) if relation == "usa" else _incoming(graph, sym)
         for e in nxt:
             sc = score * e.weight * decay
             if push(e.symbol, relation, d + 1, sc, e.line):

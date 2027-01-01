@@ -451,7 +451,7 @@ def test_several_lenses_in_one_question_and_neighbours_in_one_packet(repo, tmp_p
     for named in (True, False):                                          # senza il nome della lente la domanda si ripete
         cfg, fake, seen = configure(repo, tmp_path), Several(), []
         fake.named = named
-        cfg["llm"].update(lenses_per_call=0, packet_lines=1000)
+        cfg["llm"].update(lenses_per_call=0, packet_lines=1000, judge_from="high")
         cfg["analyzers"]["coverage"].update(enabled=True, report="cov.json")
         (repo / "cov.json").write_text(json.dumps({"files": {"many.py": {"missing_lines": [3, 7, 900]}}}))
         (repo / ".aigit" / "aigit.db").unlink(missing_ok=True)
