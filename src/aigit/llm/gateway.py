@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -82,6 +83,7 @@ class LlmGateway:
         self.transport = transport or _http_transport
         self._registry = registry
         self.review_id: int | None = None
+        self._lock = threading.RLock()      # archivio e conteggi: le unita' possono essere riviste in parallelo
         self.stats = {"calls": 0, "cached": 0, "prompt_tokens": 0, "completion_tokens": 0, "errors": 0,
                       "models": set(), "seconds": 0.0}
 
@@ -99,6 +101,10 @@ class LlmGateway:
         return self._registry
 
     def resolve(self, role: str) -> Resolved:
+        with self._lock:
+            return self._resolve(role)
+
+    def _resolve(self, role: str) -> Resolved:
         from llmswitch.providers import TYPES
         reg = self.registry
         for consumer in (role, *FALLBACK):
@@ -129,30 +135,33 @@ class LlmGateway:
 
     # --- chiamata ---------------------------------------------------------------
     def complete(self, role: str, system: str, user: str, *, lens: str = "", level: str | None = None,
-                 max_tokens: int | None = None, use_cache: bool = True, version: str = "1") -> LlmResult:
+                 max_tokens: int | None = None, use_cache: bool = True, version: str = "1", as_json: bool = False) -> LlmResult:
         res = self.resolve(role)
         key = hashlib.sha256(json.dumps([res.model, role, lens, version, system, user]).encode()).hexdigest()
         if use_cache and self.store:
-            row = self.store.llm_cache_get(key)
+            with self._lock:
+                row = self.store.llm_cache_get(key)
             if row:
                 self._count(res, cached=True, pt=0, ct=0, seconds=0.0)
                 self._log(role, lens, res, True, 0, 0, 0.0, True)
                 return LlmResult(row["response"], row["model"], res.provider_id, 0, 0, True, 0.0)
         t0 = time.time()
         try:
-            text, pt, ct, model = self._ask(res, system, user, level, max_tokens)
+            text, pt, ct, model = self._ask(res, system, user, level, max_tokens, as_json)
         except LlmUnavailable as e:
-            self.stats["errors"] += 1
+            with self._lock:
+                self.stats["errors"] += 1
             self._log(role, lens, res, False, 0, 0, time.time() - t0, False, str(e))
             raise
         dt = time.time() - t0
         if use_cache and self.store and text:
-            self.store.llm_cache_put(key, role, model, text, pt, ct)
+            with self._lock:
+                self.store.llm_cache_put(key, role, model, text, pt, ct)
         self._count(res, False, pt, ct, dt)
         self._log(role, lens, res, False, pt, ct, dt, True)
         return LlmResult(text, model, res.provider_id, pt, ct, False, dt)
 
-    def _ask(self, res: Resolved, system: str, user: str, level, max_tokens):
+    def _ask(self, res: Resolved, system: str, user: str, level, max_tokens, as_json: bool = False):
         if res.cli:
             from llmswitch import agents
             try:
@@ -166,10 +175,14 @@ class LlmGateway:
         mt = max_tokens or int(self.lcfg.get("max_tokens", 1500))
         body = {"model": res.model, "temperature": float(self.lcfg.get("temperature", 0.1)),
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
-        r = reg.reasoning_for(res.consumer, want, base=body, max_tokens=mt)
+        with self._lock:
+            r = reg.reasoning_for(res.consumer, want, base=body, max_tokens=mt)
+            headers = reg.headers_for(res.consumer)
         body = {**r["params"], "max_tokens": r["max_tokens"]}
+        if as_json and self.lcfg.get("json_mode", False):
+            body["response_format"] = {"type": "json_object"}
         try:
-            data = self.transport(res.base_url.rstrip("/") + "/chat/completions", reg.headers_for(res.consumer), body,
+            data = self.transport(res.base_url.rstrip("/") + "/chat/completions", headers, body,
                                   float(self.lcfg.get("timeout_s", 180)))
         except LlmUnavailable:
             raise
@@ -189,7 +202,7 @@ class LlmGateway:
         for attempt in range(retries + 1):
             prompt = user if attempt == 0 else (
                 f"{user}\n\nLa risposta precedente non era valida ({last}). Rispondi SOLO con il JSON richiesto.")
-            r = self.complete(role, system, prompt, use_cache=(attempt == 0 and use_cache), **kw)
+            r = self.complete(role, system, prompt, use_cache=(attempt == 0 and use_cache), as_json=True, **kw)
             try:
                 return validate(extract_json(r.text)), r
             except ValueError as e:
@@ -198,16 +211,19 @@ class LlmGateway:
 
     # --- contabilita' -----------------------------------------------------------
     def _count(self, res, cached, pt, ct, seconds):
-        s = self.stats
-        s["calls"] += 1
-        s["cached"] += int(cached)
-        s["prompt_tokens"] += pt
-        s["completion_tokens"] += ct
-        s["seconds"] += seconds
-        s["models"].add(f"{res.provider_id}:{res.model}")
+        with self._lock:
+            s = self.stats
+            s["calls"] += 1
+            s["cached"] += int(cached)
+            s["prompt_tokens"] += pt
+            s["completion_tokens"] += ct
+            s["seconds"] += seconds
+            s["models"].add(f"{res.provider_id}:{res.model}")
 
     def _log(self, role, lens, res, cached, pt, ct, seconds, ok, error=""):
-        if self.store:
+        if not self.store:
+            return
+        with self._lock:
             self.store.llm_log(self.review_id, role, lens, res.model, res.provider_id, cached, pt, ct, seconds, ok, error)
 
     def summary(self) -> dict:

@@ -12,6 +12,7 @@ from aigit.llm import CloudNotAllowed, LlmGateway, LlmUnavailable
 from aigit.llm.gateway import FALLBACK, ROLES, LlmBadResponse, extract_json
 from aigit.llm.lenses import load_lenses
 from aigit.llm.redact import is_sensitive_file, redact
+from aigit.llm.stage import FOCUS
 from aigit.llm.units import build_units
 from aigit.models import Finding, Severity
 from aigit.pipeline import run_review
@@ -87,6 +88,8 @@ class FakeLlm:
         if self.fail:
             raise self.fail
         system, user = body["messages"][0]["content"], body["messages"][1]["content"]
+        user, _, focus = user.partition(FOCUS)                 # la lente sta dopo il codice, in fondo al messaggio
+        system += focus
         self.calls.append({"system": system, "user": user, "body": body})
         if self.garbage_first and len(self.calls) == 1:
             return self._wrap("non e' json affatto")
@@ -343,3 +346,73 @@ def test_secret_inside_sent_code_is_redacted_before_leaving(repo, tmp_path):
     assert out.llm["redactions"] >= 1
     sent = " ".join(c["user"] for c in fake.calls)
     assert "def pay" in sent and "abcd1234efgh5678ijkl" not in sent and "[RIMOSSO]" in sent
+
+
+# ------------------------------------------------------------------------ dal vivo e in parallelo
+def _many(repo, n=8):
+    (repo / "many.py").write_text("\n\n".join(f"def f{i}(x):\n    y = x + {i}\n    return y" for i in range(n)) + "\n")
+    _sh(repo, "add", "-A")
+    _sh(repo, "commit", "-qm", "many")
+    return scopemod.build(repo, "range", "HEAD~1..HEAD")
+
+
+def test_findings_arrive_while_the_review_runs_with_the_judge_already_in(repo, tmp_path):
+    cfg, fake, seen = configure(repo, tmp_path), FakeLlm(), []
+    scope = _many(repo)
+    out = run_review(Store(repo), scope, cfg, with_deps=False, llm_transport=fake, on_event=lambda e: seen.append((e, len(fake.calls))))
+    assert seen[0][0]["event"] == "start" and seen[0][0]["units"] >= 8
+    units = [e for e, _ in seen if e["event"] == "unit"]
+    assert [u["done"] for u in units] == list(range(1, seen[0][0]["units"] + 1)) and units[-1]["total"] == len(units)
+    first = next((e, n) for e, n in seen if e["event"] == "finding")
+    assert first[1] < len(fake.calls)                                   # arrivato prima della fine
+    assert any(e.get("judge") for e, _ in seen if e["event"] == "finding" and e["severity"] == "high")
+    assert sum(e["event"] == "finding" for e, _ in seen) == sum(f.source.startswith("llm:") for f in out.findings)
+
+
+def test_parallel_units_give_the_same_findings_and_really_overlap(repo, tmp_path):
+    import threading
+    import time as _t
+    scope = _many(repo)
+
+    class Slow(FakeLlm):
+        now = peak = 0
+        lock = threading.Lock()
+
+        def __call__(self, *a):
+            with self.lock:
+                self.now += 1
+                self.peak = max(self.peak, self.now)
+            _t.sleep(0.02)
+            try:
+                return super().__call__(*a)
+            finally:
+                with self.lock:
+                    self.now -= 1
+
+    def run(workers):
+        cfg, fake = configure(repo, tmp_path), Slow()
+        cfg["llm"]["workers"] = workers
+        (repo / ".aigit" / "aigit.db").unlink(missing_ok=True)
+        store = Store(repo)
+        out = run_review(store, scope, cfg, with_deps=False, llm_transport=fake)
+        store.close()
+        return [(f.source, f.file, f.line_start, f.message, f.confidence) for f in out.findings], fake.peak, out.llm["gateway"]["calls"]
+    one, four = run(1), run(4)
+    assert one[1] == 1 and 1 < four[1] <= 4
+    assert one[0] == four[0] and one[2] == four[2]
+
+
+def test_the_lenses_of_a_unit_share_the_beginning_of_the_prompt(repo, tmp_path):
+    cfg, fake = configure(repo, tmp_path), FakeLlm()
+    review(repo, cfg, fake)
+    sent = [c["body"]["messages"] for c in fake.calls if "senior code reviewer" in c["system"]]
+    assert len(sent) == 3 and len({m[0]["content"] for m in sent}) == 1
+    assert len({m[1]["content"].partition(FOCUS)[0] for m in sent}) == 1 and len({m[1]["content"] for m in sent}) == 3
+
+
+def test_live_file_of_the_command(repo, tmp_path, monkeypatch, capsys):
+    from aigit import cli
+    monkeypatch.setattr(cli, "run_review", lambda *a, on_event, **k: (on_event({"event": "start", "units": 1}), (_ for _ in ()).throw(RuntimeError("caduta")))[0])
+    with pytest.raises(RuntimeError):
+        cli.main(["--repo", str(repo), "review", "--scope", "range:HEAD~0..HEAD", "--live", str(tmp_path / "live.jsonl")])
+    assert json.loads((tmp_path / "live.jsonl").read_text(encoding="utf-8"))["units"] == 1

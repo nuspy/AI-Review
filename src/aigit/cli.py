@@ -5,6 +5,7 @@ import argparse
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from . import config as cfgmod
@@ -106,13 +107,26 @@ def cmd_uninstall(args) -> int:
 
 def cmd_review(args) -> int:
     repo = _repo(args)
-    cfg = cfgmod.load(repo)
+    try:
+        cfg = cfgmod.override(cfgmod.load(repo), args.set or [])
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 2
     store = Store(repo)
     sc = _parse_scope(repo, args.scope, cfg)
     if args.llm:
         cfg["gate"]["llm_mode"] = args.llm
-    outcome = run_review(store, sc, cfg, recheck_deps=args.recheck_deps, with_deps=not args.no_deps,
-                         dep_mode=args.deps_mode)
+    live = open(args.live, "a", encoding="utf-8") if args.live else None
+
+    def on_event(e: dict) -> None:
+        live.write(json.dumps({"at": round(time.time(), 1), **e}, ensure_ascii=False) + "\n")
+        live.flush()
+    try:
+        outcome = run_review(store, sc, cfg, recheck_deps=args.recheck_deps, with_deps=not args.no_deps,
+                             dep_mode=args.deps_mode, on_event=on_event if live else None)
+    finally:
+        if live:
+            live.close()
     rows = finding_rows(store, outcome.review_id)
     if args.json:
         print(json.dumps({"review_id": outcome.review_id, "blocked": outcome.blocked, "findings": rows}, indent=2))
@@ -622,6 +636,16 @@ def cmd_skill(args) -> int:
     return 0
 
 
+def cmd_mcp(args) -> int:
+    try:
+        from .mcp_server import serve
+    except ImportError as e:
+        print(f"manca il pacchetto «mcp» ({e}): pip install aigit-review[mcp]", file=sys.stderr)
+        return 2
+    serve()
+    return 0
+
+
 def cmd_hook(args) -> int:
     try:
         return _hook(args)
@@ -685,6 +709,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--scope", default="staged", help="staged | all | range:A..B | commit:SHA | dir:PATH | module:PATH")
     s.add_argument("--json", action="store_true")
     s.add_argument("--sarif", help="scrive anche un file SARIF 2.1.0")
+    s.add_argument("--set", action="append", metavar="VOCE=VALORE", help="cambia una voce della configurazione solo per questa review, es. llm.max_units=500")
+    s.add_argument("--live", metavar="FILE", help="scrive in FILE, una riga JSON alla volta, ogni risultato del modello appena arriva e l'avanzamento")
     s.add_argument("--no-deps", action="store_true")
     s.add_argument("--recheck-deps", action="store_true", help="ignora lo stato salvato delle librerie")
     s.add_argument("--deps-mode", choices=["online", "cache-only", "offline"])
@@ -790,6 +816,8 @@ def build_parser() -> argparse.ArgumentParser:
     ks.add_parser("show", help="stampa SKILL.md")
     ks.add_parser("path", help="percorso del SKILL.md incluso nel pacchetto")
     s.set_defaults(fn=cmd_skill)
+    s = sub.add_parser("mcp", help="server MCP (stdio) per agenti: avvia review, segui i risultati dal vivo, finding, correzioni")
+    s.set_defaults(fn=cmd_mcp)
     s = sub.add_parser("baseline", help="congela i problemi esistenti come debito")
     s.set_defaults(fn=cmd_baseline)
 

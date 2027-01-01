@@ -8,6 +8,8 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -111,6 +113,24 @@ def _prompt(unit: Unit, extra: str = "", related: str = "") -> str:
     return "\n\n".join(parts)
 
 
+FOCUS = "Review the unit above ONLY for what follows."
+
+
+def _finding(it: dict, lens: Lens, u: Unit, scope: Scope, model: str) -> Finding:
+    title = str(it.get("title") or it.get("message"))[:120]
+    msg = str(it.get("message") or title)
+    f = Finding(f"llm:{lens.id}", _slug(title), lens.category, _sev(it.get("severity"), _sev(lens.max_severity)),
+                title if msg == title else f"{title}: {msg}", u.file, it["line_start"], it["line_end"],
+                confidence=_conf(it.get("confidence")), evidence=str(it.get("evidence", ""))[:600],
+                extra={"lens": lens.id, "lens_blocking": lens.blocking, "symbol": u.symbol,
+                       "suggestion": str(it.get("suggestion", ""))[:1200], "model": model})
+    if isinstance(it.get("pattern"), dict):
+        f.extra["pattern"] = it["pattern"]
+    f.fingerprint = hashlib.sha1(f"llm|{lens.id}|{u.file}|{u.symbol}|{_slug(title)}".encode()).hexdigest()[:20]
+    f.on_changed_line = any(scope.is_changed(u.file, l) for l in range(f.line_start, f.line_end + 1))
+    return f
+
+
 def _build_graph(scope: Scope, cfg: dict, summary: dict):
     """Il grafo del codice serve solo se il contesto collegato e' attivo; un suo errore non ferma le lenti."""
     ctx = cfg["llm"].get("context", {})
@@ -150,7 +170,22 @@ def _is_unreachable(e: Exception) -> bool:
     return isinstance(e, LlmUnavailable) and not isinstance(e, LlmBadResponse)
 
 
-def run_stage(store, gw: LlmGateway, cfg: dict, scope: Scope, static: list[Finding], review_id: int) -> StageResult:
+def live_row(f: Finding) -> dict:
+    """Un finding come riga degli eventi dal vivo."""
+    return {"file": f.file, "line_start": f.line_start, "line_end": f.line_end, "lens": f.extra.get("lens", ""), "severity": f.severity.label,
+            "confidence": round(f.confidence, 2), "symbol": f.extra.get("symbol", ""), "message": f.message, "evidence": f.evidence,
+            "suggestion": f.extra.get("suggestion", ""), "judge": f.extra.get("judge"), "fingerprint": f.fingerprint}
+
+
+def run_stage(store, gw: LlmGateway, cfg: dict, scope: Scope, static: list[Finding], review_id: int, on_event=None) -> StageResult:
+    """`on_event(dict)`: chiamata appena c'e' un finding e a ogni unita' finita, dal thread che ha chiamato; un suo errore non ferma la review."""
+    def emit(event: dict) -> None:
+        if on_event:
+            try:
+                on_event(event)
+            except Exception:  # noqa: BLE001
+                pass
+
     lcfg = cfg["llm"]
     res = StageResult()
     ok, why = gw.available("review")
@@ -166,29 +201,33 @@ def run_stage(store, gw: LlmGateway, cfg: dict, scope: Scope, static: list[Findi
     res.summary = summary
     budget = [int(lcfg.get("max_calls", 80))]
     consecutive = [0]
+    lock = threading.RLock()                  # i contatori qui sotto: le unita' possono essere riviste in parallelo
 
     def spend() -> bool:
-        if budget[0] <= 0:
-            summary["budget_exhausted"] = True
-            return False
-        budget[0] -= 1
-        return True
+        with lock:
+            if budget[0] <= 0:
+                summary["budget_exhausted"] = True
+                return False
+            budget[0] -= 1
+            return True
 
     def protect(text: str) -> str:
         t, n = redact(text)
-        summary["redactions"] += n
+        with lock:
+            summary["redactions"] += n
         return t
 
     def note_error(e: Exception, what: str) -> bool:
         """True se bisogna fermarsi (server non raggiungibile)."""
-        if len(summary["errors"]) < 8:
-            summary["errors"].append(f"{what}: {e}")
-        if _is_unreachable(e):
-            consecutive[0] += 1
-            if consecutive[0] >= 2 or gw.stats["calls"] == 0:
-                res.unreachable = str(e)
-                return True
-        return False
+        with lock:
+            if len(summary["errors"]) < 8:
+                summary["errors"].append(f"{what}: {e}")
+            if _is_unreachable(e):
+                consecutive[0] += 1
+                if consecutive[0] >= 2 or gw.stats["calls"] == 0:
+                    res.unreachable = str(e)
+                    return True
+            return False
 
     scope_files = [f for f in scope.files if not is_sensitive_file(f)]
     summary["skipped_files"] = len(scope.files) - len(scope_files)
@@ -256,71 +295,82 @@ def run_stage(store, gw: LlmGateway, cfg: dict, scope: Scope, static: list[Findi
     summary["units"], summary["units_dropped"] = len(units), dropped
 
     graph = _build_graph(scope, cfg, summary)
-    new: list[tuple[Finding, Unit]] = []
-    for u in units:
-        related = _related_text(graph, scope, cfg, u, summary)
+    judge_from = Severity.parse(lcfg.get("judge_from", "high"))
+
+    def review_unit(u: Unit, related: str) -> list[Finding]:
+        """Tutte le lenti su una unita', poi il giudice sui suoi finding gravi. Il codice sta davanti alla lente: il server del modello che tiene
+        in cache l'inizio del prompt lo legge una volta sola."""
+        found: list[Finding] = []
+        code = protect(_prompt(u, related=related))
         for lens in lenses:
             if lens.languages and u.language not in lens.languages:
                 continue
             if lens.files and not any(fnmatch.fnmatch(u.file, g) for g in lens.files):
                 continue
-            if not spend():
+            if res.unreachable or not spend():
                 break
             try:
-                items, r = gw.complete_json("review", SYSTEM_REVIEW + "\n\n" + lens.body, protect(_prompt(u, related=related)),
-                                            lambda o, u=u: _validate_findings(o, u), lens=lens.id, version=lens.version)
+                items, r = gw.complete_json("review", SYSTEM_REVIEW, f"{code}\n\n{FOCUS}\n{lens.body}",
+                                            lambda o: _validate_findings(o, u), lens=lens.id, version=lens.version)
             except LlmUnavailable as e:
                 if note_error(e, f"{lens.id} {u.file}:{u.symbol}"):
-                    res.findings = [f for f, _ in new]
-                    summary["findings"] = len(new)
-                    return res
+                    break
                 continue
             consecutive[0] = 0
-            cap = _sev(lens.max_severity)
-            for it in items:
-                title = str(it.get("title") or it.get("message"))[:120]
-                msg = str(it.get("message") or title)
-                f = Finding(f"llm:{lens.id}", _slug(title), lens.category, _sev(it.get("severity"), cap),
-                            title if msg == title else f"{title}: {msg}", u.file, it["line_start"], it["line_end"],
-                            confidence=_conf(it.get("confidence")), evidence=str(it.get("evidence", ""))[:600],
-                            extra={"lens": lens.id, "lens_blocking": lens.blocking, "symbol": u.symbol,
-                                   "suggestion": str(it.get("suggestion", ""))[:1200], "model": r.model})
-                if isinstance(it.get("pattern"), dict):
-                    f.extra["pattern"] = it["pattern"]
-                f.fingerprint = hashlib.sha1(f"llm|{lens.id}|{u.file}|{u.symbol}|{_slug(title)}".encode()).hexdigest()[:20]
-                f.on_changed_line = any(scope.is_changed(u.file, l) for l in range(f.line_start, f.line_end + 1))
-                new.append((f, u))
-        if summary["budget_exhausted"]:
-            break
+            found += [_finding(it, lens, u, scope, r.model) for it in items]
+        for f in found:
+            if f.severity < judge_from:
+                continue
+            if res.unreachable or not spend():
+                break
+            judge(f, u)
+        return found
 
-    # --- giudice: seconda passata di conferma sui finding gravi ---------------------------------
-    judge_from = Severity.parse(lcfg.get("judge_from", "high"))
-    for f, u in new:
-        if f.severity < judge_from:
-            continue
-        if not spend():
-            break
+    def judge(f: Finding, u: Unit) -> None:
         ask = (f"Finding to verify: lines {f.line_start}-{f.line_end}, severity {f.severity.label}.\n"
                f"{f.message[:400]}\nEvidence claimed: {f.evidence[:300]}")
         try:
-            obj, r = gw.complete_json("judge", SYSTEM_JUDGE, protect(_prompt(u, ask)), _validate_judge,
+            obj, _ = gw.complete_json("judge", SYSTEM_JUDGE, protect(_prompt(u, ask)), _validate_judge,
                                       lens=f"judge:{f.extra['lens']}", version="1")
         except LlmUnavailable as e:
-            if note_error(e, f"giudice {f.file}:{f.line_start}"):
-                break
-            continue
+            note_error(e, f"giudice {f.file}:{f.line_start}")
+            return
         consecutive[0] = 0
         jc = _conf(obj.get("confidence"))
         f.extra["judge"] = {"verdict": obj["verdict"], "confidence": jc, "reason": str(obj.get("reason", ""))[:400]}
-        summary["judged"] += 1
+        with lock:
+            summary["judged"] += 1
+            summary["refuted"] += int(obj["verdict"] == "refute")
         if obj["verdict"] == "refute":
             f.confidence = min(f.confidence, 1 - jc if jc >= 0.5 else 0.3)
-            summary["refuted"] += 1
         elif obj["verdict"] == "confirm":
             f.confidence = max(f.confidence, jc)
         else:
             f.confidence = min(f.confidence, 0.5)
 
-    res.findings = [f for f, _ in new]
+    by_unit: dict[int, list[Finding]] = {}
+
+    def done(k: int, found: list[Finding]) -> None:
+        by_unit[k] = found
+        for f in found:
+            emit({"event": "finding", **live_row(f)})
+        emit({"event": "unit", "done": len(by_unit), "total": len(units), "file": units[k].file, "symbol": units[k].symbol, "findings": len(found)})
+
+    emit({"event": "start", "units": len(units), "dropped": dropped, "lenses": summary["lenses"]})
+    workers = max(1, int(lcfg.get("workers", 1)))
+    todo = iter(enumerate(units))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        running: dict = {}
+        while True:                                 # il contesto si prepara qui, una unita' alla volta: poche in attesa, non tutte insieme
+            while len(running) < workers and not res.unreachable and not summary["budget_exhausted"] and (job := next(todo, None)):
+                k, u = job
+                running[pool.submit(review_unit, u, _related_text(graph, scope, cfg, u, summary))] = k
+            if not running:
+                break
+            ready = next(as_completed(running))
+            done(running.pop(ready), ready.result())
+    new = [f for k in sorted(by_unit) for f in by_unit[k]]
+
+    res.findings = new
     summary["findings"] = len(res.findings)
     return res

@@ -7,6 +7,21 @@ description: Run and act on aigit-review, a local pre-push quality gate (linters
 
 `aigit` reviews the code of a git repository and blocks `git push` when it finds blocking problems. It runs deterministic checks (ruff, bandit, gitleaks, ESLint, go vet, clippy, dotnet, PMD, Semgrep, dependency audit against OSV/KEV/EPSS, test coverage) and optional LLM checks (triage, review lenses, judge). Everything runs locally; the state is in `.aigit/` inside the repository.
 
+## With the MCP server (first choice when its tools are there)
+
+The server `aigit` (`aigit mcp`, stdio) gives the same things as tools. Without them use the commands of the next section.
+
+1. `review_start(repo, scope, lenses, deps, settings)` answers at once with a `run` number; the review goes on by itself, also if the conversation ends. `lenses(repo)` lists what the model can look for and says whether a model answers.
+2. `review_progress(repo, after=next)` gives the findings **as they arrive**, each one once: call it again with the `next` of the answer before until `state` is `done`. It waits for news itself, do not pause between calls. Work on the findings while the rest arrives.
+3. `review_stop(repo)` stops it; started again with the same scope it goes on without asking the model again what it already answered.
+4. `findings`, `gate`, `dependencies` read the last finished review; `propose_fix` prepares a fix; `mark_finding` and `apply_fix` only on the user's yes.
+
+A large review needs room: the defaults stop at 30 units and 80 calls (`units.left_out` says how many were left out). Raise them for that run, for example `settings={"llm.max_units": 2000, "llm.max_calls": 10000}`; `llm.workers` above 1 only if the model's server answers several requests at a time. The address of the model must be a plain chat-completions endpoint, never an agent that answers with its own tools and instructions.
+
+A finding of the model is a claim: read the code at `file:line_start` before you report it as real or change anything.
+
+## With the command line
+
 Always pass `--json` and read the JSON. Run every command from the repository root (or pass `--repo PATH` before the sub-command).
 
 ## Commands
@@ -16,6 +31,8 @@ Always pass `--json` and read the JSON. Run every command from the repository ro
 | Review what is about to be pushed | `aigit review --scope range:@{u}..HEAD --json` | `{review_id, blocked, findings[]}`; exit 1 if blocked |
 | Review staged files | `aigit review --scope staged --json` | same |
 | Review the whole project / a directory / a commit | `--scope all`, `--scope dir:src/api`, `--scope commit:<sha>` | same |
+| Follow a long review while it runs | `aigit review --scope all --json --live live.jsonl` | one JSON line per finding as it arrives (`event`: `start`, `finding`, `unit`) |
+| Change a setting for one review | `aigit review --scope all --set llm.max_units=500 --json` | any entry of `.aigit/config.yml` |
 | Skip the LLM or the dependency check | `--llm off`, `--no-deps` | faster, deterministic only |
 | Outcome of the last review | `aigit gate --json` | `{review_id, blocked, blocking[]}`; exit 1 if blocked, 2 if no review yet |
 | List findings of the last review | `aigit findings --json [--status open] [--min-severity high]` | array of findings |

@@ -5,6 +5,7 @@ import pytest
 
 from aigit import cli, plan as planmod, spec as specmod
 from aigit.llm import LlmGateway, LlmUnavailable
+from aigit.llm.stage import FOCUS
 from aigit.store import Store
 from test_llm import FakeLlm, configure, repo, review  # noqa: F401  (repo e' una fixture)
 
@@ -37,7 +38,8 @@ class PlanFake(FakeLlm):
             raise self.fail
         if "split a project's review specification" in body["messages"][0]["content"]:
             self.plan_calls += 1
-            self.calls.append({"system": body["messages"][0]["content"], "user": body["messages"][1]["content"], "body": body})
+            user, _, focus = body["messages"][1]["content"].partition(FOCUS)
+            self.calls.append({"system": body["messages"][0]["content"] + focus, "user": user, "body": body})
             return self._wrap(json.dumps(self.plan))
         return super().__call__(url, headers, body, timeout)
 

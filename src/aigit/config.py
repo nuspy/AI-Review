@@ -51,7 +51,9 @@ DEFAULTS: dict[str, Any] = {
         "block_from": "high",          # gravita' minima dei finding LLM che bloccano (solo con gate.llm_mode: blocking)
         "min_confidence": 0.6,
         "max_units": 30, "max_unit_lines": 150, "max_calls": 80,
+        "workers": 1,                  # unita' in revisione insieme: utile se il server del modello serve piu' richieste alla volta
         "temperature": 0.1, "reasoning": "none", "max_tokens": 1500, "timeout_s": 180,
+        "json_mode": False,            # chiede al server una risposta JSON (response_format): solo se il server lo sa fare
         "context": {                   # codice collegato mostrato al modello insieme all'unita' in revisione
             "enabled": True,
             "mode": "auto",            # auto = per coesione | depth = numero fisso di salti
@@ -116,6 +118,25 @@ def _merge(base: dict, over: dict) -> dict:
             out[k] = _merge(out[k], v)
         else:
             out[k] = v
+    return out
+
+
+def override(cfg: dict, pairs: list[str]) -> dict:
+    """`llm.max_units=500`: cambia una voce esistente solo per questa esecuzione; ValueError se la voce non c'e' o il valore e' di un altro tipo."""
+    out = deepcopy(cfg)
+    for pair in pairs:
+        key, sep, raw = pair.partition("=")
+        *path, last = key.strip().split(".")
+        node = out
+        for p in path:
+            node = node.get(p) if isinstance(node, dict) else None
+        if not sep or not isinstance(node, dict) or last not in node:
+            raise ValueError(f"voce sconosciuta: {pair!r} (esempio: llm.max_units=500)")
+        value, old = yaml.safe_load(raw), node[last]
+        number = isinstance(old, (int, float)) and not isinstance(old, bool)
+        if isinstance(value, bool) != isinstance(old, bool) or not isinstance(value, (int, float) if number else type(old)):
+            raise ValueError(f"{key}: serve un valore di tipo {type(old).__name__}, non {raw!r}")
+        node[last] = value
     return out
 
 

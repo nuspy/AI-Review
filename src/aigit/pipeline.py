@@ -52,8 +52,9 @@ def _line_text(repo: Path, f: Finding, cache: dict[str, list[str]]) -> str:
 
 def run_review(store: Store, scope: Scope, cfg: dict, recheck_deps: bool = False,
                with_deps: bool = True, dep_mode: str | None = None, with_llm: bool = True,
-               llm_transport=None, progress=None) -> Outcome:
-    """`progress(testo)`: chiamata a ogni fase (per la GUI); un suo errore non ferma la review."""
+               llm_transport=None, progress=None, on_event=None) -> Outcome:
+    """`progress(testo)`: chiamata a ogni fase (per la GUI); un suo errore non ferma la review.
+    `on_event(dict)`: i risultati del modello appena arrivano (llm/stage.py)."""
     def note(msg: str) -> None:
         if progress:
             try:
@@ -98,7 +99,7 @@ def run_review(store: Store, scope: Scope, cfg: dict, recheck_deps: bool = False
         note("controllo con il modello")
         try:
             gw = LlmGateway(cfg, store, transport=llm_transport)
-            stage = run_stage(store, gw, cfg, scope, out.findings, rid)
+            stage = run_stage(store, gw, cfg, scope, out.findings, rid, on_event=on_event)
             out.findings += stage.findings
             out.llm = {**stage.summary, "mode": llm_mode, "gateway": gw.summary()}
             if stage.unreachable:

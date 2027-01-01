@@ -220,6 +220,18 @@ Languages (`testgen.languages`, default all seven): **Python** with pytest; **Go
 
 `aigit skill install` copies a skill (`SKILL.md`) into `~/.claude/skills/aigit-review/`, where Claude Code and compatible agents pick it up (`--dir` installs it elsewhere, `--force` overwrites a modified copy). It tells the agent when to run `aigit`, which commands answer in JSON (`review`, `gate`, `findings`, `mark`, `unmark`, `fix propose|show|apply|discard|list`, `deps`), how to read a finding, and the working order: review, triage, propose a fix, show the diff, apply it only after you agree, review again. The agent does not commit, push or bypass the hook on its own, and applying a fix or marking a finding is left to you. A test parses every command in the skill's table with the real command-line parser, so the skill cannot drift from the tool.
 
+## MCP server
+
+`aigit mcp` is an MCP server on stdio (`pip install aigit-review[mcp]`): an agent starts a review, reads the findings **while they arrive** and prepares fixes, without parsing a command line. The review runs in a process of its own and survives the client; its state is in `.aigit/runs/`.
+
+```
+claude mcp add -s user aigit -- C:\path\to\.venv\Scripts\aigit.exe mcp
+```
+
+Tools: `review_start`, `review_progress`, `review_stop`, `findings`, `gate`, `mark_finding`, `propose_fix`, `apply_fix`, `dependencies`, `lenses`. On the command line the same live results come with `aigit review --live FILE` (one JSON line per finding), and `--set llm.max_units=500` changes a setting for one review.
+
+For large reviews: `llm.workers` reviews several functions at a time when the model's server can answer in parallel, and `llm.json_mode: true` asks the server for a JSON answer (`response_format`), which also keeps a server that stops repeating texts from cutting the JSON.
+
 ## The review document
 
 Every review writes a Markdown document: what was done, what was found, what changed, what was **not** changed and why (blocking, passable, pre-existing, false positive, accepted risk, deferred). It includes Mermaid diagrams: code dependencies with the severity written in each node (not colour alone), classes and their inheritance (Python, Java, TypeScript/JavaScript, C#, Rust and Go; the import graph itself covers Python, JS/TS and Java), libraries with KEV/EPSS flags, the flow of the review, and the neighbourhood of every blocking problem. `aigit export` renders the diagrams locally (bundled Mermaid and a headless Chrome/Edge) into Markdown with SVG images, a single-file HTML, a PDF, SARIF 2.1.0 (for IDEs and GitHub code scanning), JSON, or a zip of everything.
