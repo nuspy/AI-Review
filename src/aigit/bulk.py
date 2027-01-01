@@ -16,7 +16,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import bench, changes, fixes, gitutil, lostnames
+from . import bench, changes, commits, fixes, gitutil, lostnames
 from .analyzers.base import find_tool, run_on
 from .models import STATUS_FIXED, STATUS_OPEN
 from .scope import Scope
@@ -163,7 +163,8 @@ def formal(root: Path, files: list[str], cfg: dict) -> list[Item]:
             texts[rel] = fixes._read(root, rel)[0]
         return texts[rel]
     same: dict[tuple, Item] = {}
-    for x in (x for tool in (_ruff, _eslint, _clippy) for x in tool(root, files, cfg, read)):
+    never = {r.strip() for r in str(cfg.get("bulk", {}).get("skip_rules") or "").split(",")}
+    for x in (x for tool in (_ruff, _eslint, _clippy) for x in tool(root, files, cfg, read) if x.rule not in never):
         twin = same.setdefault((x.file, x.tool, x.rule, str(x.edits)), x)
         if twin is not x:                                   # due avvisi con la stessa modifica (due nomi inutili nella stessa riga): una voce sola
             twin.message += " · " + x.message
@@ -435,8 +436,28 @@ def choose(repo: Path, ids: list[str], on: bool) -> dict:
     return d
 
 
-def apply(repo: Path, cfg: dict, store, *, ids: list[str] | None = None, rules: list[str] | None = None, force: bool = False) -> dict:
-    """Scrive nel progetto tutte le correzioni con la spunta (o solo `ids`, o solo quelle di queste regole), in un colpo. Nessun commit.
+def _groups(items: list[Item]) -> list[list[Item]]:
+    """Un gruppo per commit: le correzioni di una regola insieme, ogni modifica del modello da sola."""
+    out: dict[tuple, list[Item]] = {}
+    for x in items:
+        out.setdefault((x.tool, x.rule) if x.kind == "formal" else ("modello", x.id), []).append(x)
+    return list(out.values())
+
+
+def _commit_text(store, group: list[Item]) -> tuple[str, str]:
+    x = group[0]
+    if x.kind == "proved":
+        return store.get_fix(x.fix)["commit_line"] or f"{Path(x.file).stem}: {x.message}", ""
+    name = x.rule
+    if x.tool == "ruff" and (cmd := find_tool("ruff")):
+        said = subprocess.run([*cmd, "rule", x.rule, "--output-format", "json"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+        name = f"{json.loads(said)['name']} ({x.rule})" if said.strip().startswith("{") else x.rule
+    return f"lint: {name}, {len(group)} correction{'s' if len(group) > 1 else ''} by {x.tool}", ""
+
+
+def apply(repo: Path, cfg: dict, store, *, ids: list[str] | None = None, rules: list[str] | None = None, force: bool = False, commit: bool | None = None) -> dict:
+    """Scrive nel progetto tutte le correzioni con la spunta (o solo `ids`, o solo quelle di queste regole), in un colpo.
+    Con `commit` (o `fixes.commit`) un commit per ogni regola e uno per ogni modifica del modello.
     Quelle lasciate senza spunta si ricordano: la prossima volta si ripresentano senza."""
     with changes.one_at_a_time(repo):
         d = load(repo)
@@ -451,13 +472,27 @@ def apply(repo: Path, cfg: dict, store, *, ids: list[str] | None = None, rules: 
         if unproven and not force:
             why = sorted({x.why or d["tried"].get("detail", "") for x in unproven})
             raise ValueError(f"{len(unproven)} non hanno passato le prove ({'; '.join(w for w in why if w)[:400]}): toglile o usa --force")
+        each = commits.wanted(cfg, commit)
+        if each:
+            commits.check_clean(repo, sorted({rel for x in chosen for rel in x.files}))
+        steps: list[tuple[list[Item], dict[str, str]]] = []
         with bench.borrow(repo, {**cfg, "fixes": {**cfg.get("fixes", {}), "copy_limit_mb": 10 ** 6}}) as b:
             w = Written(b, cfg, store)
+            if each:
+                so_far: list[Item] = []
+                for group in _groups(chosen):
+                    so_far += group
+                    steps.append((group, w.texts(so_far)))
             texts = w.texts(chosen)
-            crlf = {rel: w.was(rel)[1] for rel in texts}
         done = [x for x in chosen if x.id not in w.left]
-        for rel, text in texts.items():
-            fixes._write(repo / rel, text, crlf[rel])
+        made, now = [], {}
+        for group, upto in [*steps, ([], texts)]:                              # l'ultimo passo e' il blocco intero, com'e' stato provato
+            fresh = {rel: t for rel, t in upto.items() if now.get(rel) != t}
+            for rel, text in fresh.items():
+                fixes._write(repo / rel, text, w.was(rel)[1])
+            now.update(fresh)
+            if each and fresh:
+                made.append(commits.make(repo, cfg, sorted(fresh), *_commit_text(store, group or chosen)))
         for x in done:
             if x.kind == "proved":
                 row = store.get_fix(x.fix)
@@ -479,4 +514,4 @@ def apply(repo: Path, cfg: dict, store, *, ids: list[str] | None = None, rules: 
         d["again"] = len(items) - len(done) - len(d["items"])                  # dei file appena scritti: le loro posizioni non valgono piu'
         _save(repo, d)
         changes.sync(store, repo)
-    return {"applied": len(done), "files": sorted(texts), "not_joined": {x.id: w.left[x.id] for x in chosen if x.id in w.left}, "left": len(d["items"]), "look_again": d["again"]}
+    return {"applied": len(done), "files": sorted(texts), "not_joined": {x.id: w.left[x.id] for x in chosen if x.id in w.left}, "left": len(d["items"]), "look_again": d["again"], "commits": made}

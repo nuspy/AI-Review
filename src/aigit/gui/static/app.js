@@ -224,8 +224,8 @@
     ["Copertura e test", ["analyzers.coverage.min_total", "analyzers.coverage.min_changed", "testgen.max_units"]],
     ["Codice collegato mostrato al modello", ["llm.context.enabled", "llm.context.mode", "llm.context.depth", "llm.context.max_depth", "llm.context.min_score", "llm.context.reach"]],
     ["Librerie", ["deps.enabled", "deps.mode", "deps.ttl_days", "deps.block_from", "deps.block_if_kev"]],
-    ["Modifiche proposte", ["fixes.min_severity", "fixes.redo", "fixes.join_max_lines", "fixes.join_max_problems", "fixes.max_files", "fixes.verify", "fixes.run_tests", "fixes.related_tests", "fixes.impact", "fixes.proof", "fixes.repairs"]],
-    ["Correzioni in blocco", ["bulk.formal", "bulk.proved", "bulk.tests", "bulk.tests_per_file"]],
+    ["Modifiche proposte", ["fixes.min_severity", "fixes.commit", "fixes.commit_footer", "fixes.redo", "fixes.join_max_lines", "fixes.join_max_problems", "fixes.max_files", "fixes.verify", "fixes.run_tests", "fixes.related_tests", "fixes.impact", "fixes.proof", "fixes.repairs"]],
+    ["Correzioni in blocco", ["bulk.formal", "bulk.proved", "bulk.ruff_rules", "bulk.skip_rules", "bulk.tests", "bulk.tests_per_file"]],
     ["reviews.md", ["spec.enabled", "spec.max_steps"]],
   ];
   const ENUM_IT = { off: "spento", advisory: "solo consigli", blocking: "può bloccare", open: "non bloccare", closed: "bloccare", online: "rete", "cache-only": "solo stato salvato", offline: "offline", never: "mai", info: "info", low: "bassa", medium: "media", high: "alta", critical: "critica" };
@@ -237,6 +237,10 @@
     const id = "f-" + k;
     if (sc.type === "bool") return html`<div><label className="check"><input id=${id} type="checkbox" checked=${!!value} disabled=${busy} onChange=${(e) => save(k, e.target.checked)} /> ${sc.label}</label></div>`;
     if (sc.enum) return html`<div className="row"><label htmlFor=${id} className="grow">${sc.label}</label><select id=${id} value=${value} disabled=${busy} onChange=${(e) => save(k, e.target.value)}>${sc.enum.map((o) => html`<option key=${o} value=${o}>${enumLabel(k, o)}</option>`)}</select></div>`;
+    if (sc.type === "str") {
+      const keep = () => { if (draft !== null && draft !== value) save(k, draft); setDraft(null); };
+      return html`<div className="row"><label htmlFor=${id} className="grow">${sc.label}</label><input id=${id} type="text" style=${{ width: 260, maxWidth: "100%" }} value=${draft !== null ? draft : value} disabled=${busy} onChange=${(e) => setDraft(e.target.value)} onBlur=${keep} onKeyDown=${(e) => { if (e.key === "Enter") keep(); }} /></div>`;
+    }
     const commit = () => { if (draft !== null && Number(draft) !== value) save(k, sc.type === "int" ? parseInt(draft, 10) : parseFloat(draft)); setDraft(null); };
     return html`<div className="row"><label htmlFor=${id} className="grow">${sc.label}</label>
       <input id=${id} type="number" min=${sc.min} max=${sc.max} step=${sc.type === "int" ? 1 : 0.05} style=${{ width: 110 }} value=${draft !== null ? draft : value} disabled=${busy}

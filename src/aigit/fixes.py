@@ -2,7 +2,7 @@
 
 Il modello non scrive patch unified (troppo fragili): risponde con modifiche «cerca e sostituisci» (`old` -> `new`) che
 devono combaciare ESATTAMENTE una volta nel file. Da quelle si costruisce il diff. Le modifiche sono consentite solo sui
-file mostrati al modello. Nulla viene scritto nel progetto senza `apply_fix`, che e' l'approvazione e non committa mai.
+file mostrati al modello. Nulla viene scritto nel progetto senza `apply_fix`, che e' l'approvazione; committa solo se glielo si chiede.
 
 Una correzione risolve uno o piu' problemi insieme (`members`) e ricorda le versioni dei file prima e dopo: se il progetto cambia, `changes.sync` la
 riporta sul codice di oggi oppure la dichiara da rifare.
@@ -22,7 +22,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import bench, proof, reach, testgen
+from . import bench, commits, proof, reach, testgen
 from . import context as ctxmod
 from . import diffview, gitutil, lostnames, places
 from .graph import CodeGraph
@@ -39,7 +39,7 @@ The problems come from tools and from a model that did not always see the whole 
 Make the change that really solves each problem that exists, as small as the problem allows: a line when a line is enough, a refactoring over several functions, classes and files when the problem is the structure (duplicated code, a missing pattern, a responsibility in the wrong place). In a refactoring update every caller. Do not reformat or touch unrelated code. Do not add a parameter, an option or a mode that nobody in the project uses: if the problem can only be solved for a caller that does not exist, say it in "not_solved". Never bend the program to please a test: when a test shown to you is what is wrong, keep the program right and say so in the explanation. Never edit a file that is not shown.
 When you must read or change code that is not shown, ask for it instead of guessing: {"need":["path/file.py:Name","Name","path/file.py"]} and nothing else; you get it and answer again.
 Output ONLY one JSON object, no prose:
-{"check":[{"problem":1,"why":"the case followed through the code, in Italian, short","exists":true}],"explanation":"what changes and why, in Italian, short","edits":[{"file":"path exactly as shown","old":"the exact text to replace, copied verbatim from the code WITHOUT the line-number prefix, it must appear exactly once in that file","new":"the replacement text"}],"not_solved":[{"problem":1,"why":"in Italian"}]}
+{"check":[{"problem":1,"why":"the case followed through the code, in Italian, short","exists":true}],"explanation":"what changes and why, in Italian, short","commit":"one commit line for this change, in the language and style of the last commits shown, at most 90 characters","edits":[{"file":"path exactly as shown","old":"the exact text to replace, copied verbatim from the code WITHOUT the line-number prefix, it must appear exactly once in that file","new":"the replacement text"}],"not_solved":[{"problem":1,"why":"in Italian"}]}
 To create a new file use "old":"" and put the whole file content in "new". Keep every edit small and keep the original indentation. List in "not_solved" a problem that exists but that this change does not solve; otherwise leave it empty. If no problem exists, return "edits":[]."""
 
 NO_WRONG_RESULT = ("simplicity", "patterns", "performance")       # lenti che non parlano di un risultato sbagliato: niente da dimostrare con un test
@@ -64,6 +64,7 @@ class FixProposal:
     seen: list[list] = field(default_factory=list)                    # [file, versione, inizio, fine, 1 se e' il codice da correggere]
     guidance: list[str] = field(default_factory=list)
     replaces: int = 0
+    commit_line: str = ""
     verification: str = "unverified"
     checks: list[dict] = field(default_factory=list)
     model: str = ""
@@ -286,6 +287,8 @@ def propose_fix(store, gw: LlmGateway, cfg: dict, repo: Path, f: dict | list[dic
                          "The code below is the code as it is NOW, without that change: write the whole change again on it.")
         if guidance:
             parts.append("Indications of the person, in order, the last one wins:\n" + "\n".join(f"{i}. {g}" for i, g in enumerate(guidance, 1)))
+        if style:
+            parts.append("The last commits of the project:\n" + "\n".join(f"- {x}" for x in style))
         parts.append("Files you may edit: " + ", ".join(sorted(allowed)))
         headed = set()
         for u in units:
@@ -299,6 +302,7 @@ def propose_fix(store, gw: LlmGateway, cfg: dict, repo: Path, f: dict | list[dic
             parts.append(reached)
         return redact("\n\n".join([*parts, *extra_blocks, *notes, *tried]))[0]
 
+    style = commits.recent(repo)
     notes: list[str] = []
     tried: list[str] = []                                      # com'e' andata la versione precedente di questa stessa correzione
     max_files = int(fcfg.get("max_files", 20))
@@ -371,7 +375,7 @@ def propose_fix(store, gw: LlmGateway, cfg: dict, repo: Path, f: dict | list[dic
                 store.doubt(members[i - 1].get("fingerprint", ""), left[i] or "il problema non c'e' nel codice di oggi")
         solved = [m for i, m in enumerate(members, 1) if i not in left] or members
         p = FixProposal(explanation=str(obj.get("explanation", ""))[:4000], edits=obj["edits"], files=sorted(box["new"]), diff=make_diff(repo, box["new"]), model=r.model,
-                        members=[m.get("fingerprint", "") for m in solved], guidance=list(guidance or []), replaces=previous["id"] if previous is not None else 0,
+                        members=[m.get("fingerprint", "") for m in solved], guidance=list(guidance or []), replaces=previous["id"] if previous is not None else 0, commit_line=" ".join(str(obj.get("commit") or "").split())[:200],
                         base={rel: store.keep_source(_read(repo, rel)[0]) if (repo / rel).is_file() else None for rel in box["new"]},
                         result={rel: store.keep_source(text) for rel, text in box["new"].items()},
                         seen=[[x.file, store.keep_source(finder.read(x.file)), x.start, x.end, flag] for flag, xs in ((1, units), (0, related)) for x in xs])
@@ -790,8 +794,8 @@ def switch_to_new_branch(repo: Path, name: str) -> str:
 
 
 def apply_fix(store, repo: Path, fix_id: int, cfg: dict, *, force: bool = False, files: list[str] | None = None, branch: str | None = None,
-              gw: LlmGateway | None = None) -> list[str]:
-    """Scrive la correzione nel progetto (tutta, o solo i `files` indicati). Non fa git add ne' commit.
+              gw: LlmGateway | None = None, commit: bool | None = None, message: str = "") -> list[str]:
+    """Scrive la correzione nel progetto (tutta, o solo i `files` indicati). Con `commit` (o `fixes.commit`) fa anche un commit con solo quei file.
     Con `branch` crea quel ramo e ci passa PRIMA di scrivere (dopo aver controllato che la correzione sia applicabile).
     Prima la riporta sul codice di oggi; se e' stata riadattata la prova di nuovo. Poi le altre correzioni aperte si confrontano col codice nuovo.
     ValueError se non e' applicabile: il codice su cui si basa e' cambiato, o verifica fallita/mancante senza `force`."""
@@ -821,6 +825,8 @@ def apply_fix(store, repo: Path, fix_id: int, cfg: dict, *, force: bool = False,
         if not wanted:
             raise ValueError("niente da applicare")
         new, _, crlf = materialize(store, repo, row)
+        if commits.wanted(cfg, commit):
+            commits.check_clean(repo, wanted)
         if branch:
             switch_to_new_branch(repo, branch)
         for rel in wanted:
@@ -834,4 +840,6 @@ def apply_fix(store, repo: Path, fix_id: int, cfg: dict, *, force: bool = False,
                 if fp not in left and store.problem(fp) is not None:
                     store.mark(fp, STATUS_FIXED, f"correzione #{fix_id}")
         changes.sync(store, repo)
+        if commits.wanted(cfg, commit):
+            commits.make(repo, cfg, sorted(wanted), message or row["commit_line"] or f"{Path(row['file']).stem}: {row['explanation']}")
         return sorted(wanted)

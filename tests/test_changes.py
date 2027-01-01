@@ -271,3 +271,13 @@ def test_who_reads_the_registry_does_not_stop_who_writes_it_from_another_process
     assert got.stdout.strip() == "4", got.stderr[-500:]
     half_read.close()
     one.close()
+
+
+def test_many_can_open_a_new_registry_at_once(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    for i in range(6):
+        repo = tmp_path / str(i)
+        repo.mkdir()
+        with ThreadPoolExecutor(8) as ex:
+            for s in ex.map(lambda _, r=repo: Store(r), range(8)):
+                s.close()

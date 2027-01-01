@@ -72,10 +72,10 @@ CREATE TABLE IF NOT EXISTS dep_check(
 
 # overrides: testo a mano per file. members: i fingerprint che risolve. base/result: file -> versione (tabella source) prima e dopo; None = file nuovo.
 # seen: il codice su cui si basa, [file, versione, inizio, fine, 1 se e' quello da correggere]. guidance: le indicazioni della persona, in ordine.
-# replaces: la versione precedente. recheck: riadattata a un codice diverso da quello su cui e' stata provata.
+# replaces: la versione precedente. commit_line: il titolo per il commit. recheck: riadattata a un codice diverso da quello su cui e' stata provata.
 FIX_COLUMNS = {"overrides": "TEXT DEFAULT '{}'", "applied_files": "TEXT DEFAULT '[]'", "members": "TEXT DEFAULT '[]'", "base": "TEXT DEFAULT '{}'",
                "result": "TEXT DEFAULT '{}'", "seen": "TEXT DEFAULT '[]'", "guidance": "TEXT DEFAULT '[]'", "replaces": "INTEGER DEFAULT 0",
-               "reason": "TEXT DEFAULT ''", "recheck": "INTEGER DEFAULT 0"}
+               "reason": "TEXT DEFAULT ''", "recheck": "INTEGER DEFAULT 0", "commit_line": "TEXT DEFAULT ''"}
 _JSON = ("overrides", "applied_files", "files", "checks", "members", "base", "result", "seen", "guidance")
 
 
@@ -114,11 +114,12 @@ class Store:
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
-        cols = {r["name"] for r in self.db.execute("PRAGMA table_info(fix)")}
-        for col, kind in FIX_COLUMNS.items():                     # archivi creati prima di queste colonne
-            if col not in cols:
-                self.db.execute(f"ALTER TABLE fix ADD COLUMN {col} {kind}")
-        self.db.commit()
+        columns = lambda: {r["name"] for r in self.db.execute("PRAGMA table_info(fix)")}          # noqa: E731
+        if set(FIX_COLUMNS) - columns():                          # archivi creati prima di queste colonne
+            self.db.execute("BEGIN IMMEDIATE")                    # due che aprono insieme: il secondo aspetta e trova gia' fatto
+            for col in set(FIX_COLUMNS) - columns():
+                self.db.execute(f"ALTER TABLE fix ADD COLUMN {col} {FIX_COLUMNS[col]}")
+            self.db.commit()
 
     def close(self) -> None:
         self.db.close()
@@ -196,10 +197,13 @@ class Store:
         """`p`: fixes.FixProposal."""
         row = {"review_id": review_id, "fingerprint": fingerprint, "file": file, "line": line, "model": p.model, "created": time.time(),
                "verification": p.verification, "explanation": p.explanation, "edits": json.dumps(p.edits), "diff": p.diff,
-               "replaces": p.replaces, **{k: json.dumps(getattr(p, k)) for k in ("files", "checks", "members", "base", "result", "seen", "guidance")}}
+               "replaces": p.replaces, "commit_line": p.commit_line, **{k: json.dumps(getattr(p, k)) for k in ("files", "checks", "members", "base", "result", "seen", "guidance")}}
         cur = self.db.execute(f"INSERT INTO fix({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
-        self.db.commit()
-        return int(cur.lastrowid)
+        new = int(cur.lastrowid)
+        for r in self.fixes_of(fingerprint) if p.members else []:            # per gli stessi problemi ne resta una sola da guardare
+            if r["id"] != new and r["status"] in ("proposed", "stale", "obsolete") and set(json.loads(r["members"])) <= set(p.members):
+                self.update_fix(r["id"], status="replaced", reason=f"rifatta come #{new}")
+        return new
 
     def get_fix(self, fix_id: int) -> sqlite3.Row | None:
         return self.db.execute("SELECT * FROM fix WHERE id=?", (fix_id,)).fetchone()

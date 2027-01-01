@@ -263,3 +263,4 @@ write each session's "instructions" in English as a checklist a reviewer applies
 {{"results":[{{"id":"C1","status":"satisfied","confidence":0.8,"note":"short, in Italian","evidence":[{{"file":"a.py","line":12}}]}}],"out_of_scope":[{{"file":"b.py","why":"in Italian"}}]}}
 {{"steps":[{{"id":"short-kebab-slug","title":"short title in Italian","instructions":"...","files":[],"severity_cap":"medium","blocking":false}}],"ignored":[{{"text":"the request","reason":"why, in Italian"}}]}}
 », in
+lint: {0}, {1} correction{2} by {3}

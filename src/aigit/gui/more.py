@@ -71,6 +71,8 @@ SETTINGS: dict[str, dict] = {
     "fixes.join_max_lines": {"type": "int", "min": 20, "max": 5000, "label": "Righe al massimo di una modifica che unisce più problemi"},
     "fixes.join_max_problems": {"type": "int", "min": 1, "max": 100, "label": "Problemi al massimo risolti insieme"},
     "fixes.max_files": {"type": "int", "min": 1, "max": 100, "label": "File al massimo toccati da una modifica"},
+    "fixes.commit": {"type": "bool", "label": "Applicare una correzione fa anche il suo commit"},
+    "fixes.commit_footer": {"type": "str", "label": "Righe in fondo ai commit delle correzioni"},
     "fixes.verify": {"type": "bool", "label": "Prova le correzioni in una copia temporanea"},
     "fixes.impact": {"type": "bool", "label": "Dopo la correzione guarda uno per uno i punti che usano ciò che cambia"},
     "llm.context.reach": {"type": "int", "min": 0, "max": 200, "label": "Fin dove arriva il codice: quanti punti del progetto mostrare al modello"},
@@ -79,6 +81,8 @@ SETTINGS: dict[str, dict] = {
     "fixes.related_tests": {"type": "int", "min": 1, "max": 200, "label": "File di test eseguiti per ogni correzione"},
     "bulk.formal": {"type": "bool", "label": "Nel blocco: le correzioni formali degli strumenti"},
     "bulk.proved": {"type": "bool", "label": "Nel blocco: le modifiche del modello verificate"},
+    "bulk.ruff_rules": {"type": "str", "label": "Regole di Ruff in più, solo per il blocco"},
+    "bulk.skip_rules": {"type": "str", "label": "Regole da non mettere mai nel blocco"},
     "bulk.tests": {"enum": ["related", "all", "never"], "label": "Test con cui si prova il blocco"},
     "bulk.tests_per_file": {"type": "int", "min": 1, "max": 50, "label": "File di test per ogni file toccato dal blocco"},
     "fixes.run_tests": {"enum": ["auto", "never"], "label": "Esegui i test nella verifica"},
@@ -122,6 +126,10 @@ def _check(key: str, value, rule: dict, lenses: set[str]):
         if not (rule["min"] <= v <= rule["max"]):
             raise ValueError(f"tra {rule['min']} e {rule['max']}")
         return v
+    if t == "str":
+        if not isinstance(value, str) or len(value) > 2000:
+            raise ValueError("serve un testo")
+        return value.strip()
     raise ValueError("regola sconosciuta")
 
 

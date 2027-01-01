@@ -102,8 +102,10 @@
     const [busy, setBusy] = useState("");
     const [editing, setEditing] = useState({});     // path -> testo in modifica
     const [confirm, setConfirm] = useState("");     // "" | "all" | "no" | path
-    const [onBranch, setOnBranch] = useState(false);   // applica su un ramo nuovo (git switch -c), mai un commit
+    const [onBranch, setOnBranch] = useState(false);   // applica su un ramo nuovo (git switch -c)
     const [branchName, setBranchName] = useState("");
+    const [commit, setCommit] = useState(null);        // null = come dicono le impostazioni
+    const [title, setTitle] = useState(null);
     const [say, setSay] = useState("");
     const [why, setWhy] = useState("");
     const fix = s.data;
@@ -172,7 +174,7 @@
             ${f.edited && html`<button disabled=${!!busy} onClick=${() => act("revert", () => api("DELETE", `/fixes/${fix.id}/files?path=${encodeURIComponent(f.path)}`), () => "Ripristinata la proposta del modello")}>↺ Ripristina proposta</button>`}
             ${fix.files.length > 1 && (confirm === f.path
               ? html`<span className="row"><span>Scrivo solo <code>${f.path}</code> nel progetto, senza commit.</span>
-                  <button className="primary" disabled=${!!busy} onClick=${() => act("apply", () => api("POST", `/fixes/${fix.id}/apply`, { files: [f.path], force: risky }), (d) => `Scritto: ${d.written.join(", ")}`)}>Sì, scrivi</button>
+                  <button className="primary" disabled=${!!busy} onClick=${() => act("apply", () => api("POST", `/fixes/${fix.id}/apply`, { files: [f.path], force: risky, commit: false }), (d) => `Scritto: ${d.written.join(", ")}`)}>Sì, scrivi</button>
                   <button onClick=${() => setConfirm("")}>No</button></span>`
               : html`<button disabled=${!!busy} onClick=${() => setConfirm(f.path)}>Solo questo file</button>`)}
           </div>`}
@@ -181,10 +183,12 @@
 
       ${open && fix.status !== "stale" && html`<div className="fix-actions">
         ${confirm === "all"
-          ? html`<span className="row grow"><span>${risky ? "La verifica non è riuscita: applico lo stesso? " : ""}Scrivo ${pending.length} file nel progetto, senza commit.</span>
+          ? html`<span className="row grow"><span>${risky ? "La verifica non è riuscita: applico lo stesso? " : ""}Scrivo ${pending.length} file nel progetto.</span>
+              <label className="check"><input type="checkbox" checked=${commit ?? fix.commit} onChange=${(e) => setCommit(e.target.checked)} /> e fai il commit</label>
+              ${(commit ?? fix.commit) && html`<input type="text" className="grow" aria-label="Titolo del commit" placeholder="titolo del commit" value=${title ?? fix.commit_line} onChange=${(e) => setTitle(e.target.value)} />`}
               <label className="check"><input type="checkbox" checked=${onBranch} onChange=${(e) => setOnBranch(e.target.checked)} /> su un ramo nuovo</label>
               ${onBranch && html`<input type="text" aria-label="Nome del ramo" style=${{ width: 220 }} value=${branchName} placeholder=${isTicket ? "automatico: CHIAVE-titolo" : "nome del ramo"} onChange=${(e) => setBranchName(e.target.value)} />`}
-              <button className="primary" disabled=${!!busy || (onBranch && !isTicket && !branchName.trim())} onClick=${() => act("apply", () => api("POST", `/fixes/${fix.id}/apply`, { force: risky, ...(onBranch ? { branch: branchName.trim() || "auto" } : {}) }), (d) => `Scritto: ${d.written.join(", ")}` + (d.branch ? ` sul ramo nuovo ${d.branch}` : "") + (d.redo ? ". Rifaccio le proposte che ha superato" : ""))}>Sì, scrivi tutto</button>
+              <button className="primary" disabled=${!!busy || (onBranch && !isTicket && !branchName.trim())} onClick=${() => act("apply", () => api("POST", `/fixes/${fix.id}/apply`, { force: risky, commit: commit ?? fix.commit, message: title ?? fix.commit_line, ...(onBranch ? { branch: branchName.trim() || "auto" } : {}) }), (d) => `Scritto: ${d.written.join(", ")}` + (d.branch ? ` sul ramo nuovo ${d.branch}` : "") + (d.redo ? ". Rifaccio le proposte che ha superato" : ""))}>Sì, scrivi tutto</button>
               <button onClick=${() => setConfirm("")}>No</button></span>`
           : confirm === "no"
           ? html`<span className="row grow"><input type="text" className="grow" aria-label="Perché la rifiuti" placeholder="perché? (facoltativo)" value=${why} onChange=${(e) => setWhy(e.target.value)} />
@@ -263,6 +267,7 @@
     const [job, start] = useJob(toast, (r) => r.kind === "bulk", reload);
     const [busy, setBusy] = useState(false);
     const [sure, setSure] = useState(false);
+    const [commit, setCommit] = useState(null);        // null = come dicono le impostazioni
     const d = s.data, items = (d && d.items) || [];
     const on = items.filter((x) => x.on), risky = on.filter((x) => !x.passed), off = items.filter((x) => !x.on && x.why);
     const act = (fn, ok) => { setBusy(true); return fn().then((x) => { setData(x); if (ok) toast(ok(x)); }).catch((e) => toast(e.message, true)).finally(() => { setBusy(false); setSure(false); }); };
@@ -278,8 +283,9 @@
       ${s.error && html`<p className="banner">${s.error}</p>`}
       ${d && !items.length && html`<p className="muted">${d.made ? "Niente da applicare." : "Non le hai ancora cercate."}</p>`}
       ${items.length > 0 && html`<div className="fix-actions bulk-bar" role="status">${sure
-        ? html`<span className="row grow"><span>${risky.length ? `${risky.length} non hanno passato le prove. Applico lo stesso? ` : ""}Scrivo ${on.length} correzioni in ${new Set(on.flatMap((x) => x.files)).size} file, senza commit.</span>
-            <button className="primary" disabled=${busy} onClick=${() => act(() => api("POST", "/bulk/apply", { force: risky.length > 0 }), (x) => `${x.done.applied} correzioni scritte in ${x.done.files.length} file`)}>${busy ? spin : ""} Sì, applicale</button><button onClick=${() => setSure(false)}>No</button></span>`
+        ? html`<span className="row grow"><span>${risky.length ? `${risky.length} non hanno passato le prove. Applico lo stesso? ` : ""}Scrivo ${on.length} correzioni in ${new Set(on.flatMap((x) => x.files)).size} file.</span>
+            <label className="check"><input type="checkbox" checked=${commit ?? d.commit} onChange=${(e) => setCommit(e.target.checked)} /> un commit per ogni regola e per ogni modifica del modello</label>
+            <button className="primary" disabled=${busy} onClick=${() => act(() => api("POST", "/bulk/apply", { force: risky.length > 0, commit: commit ?? d.commit }), (x) => `${x.done.applied} correzioni scritte in ${x.done.files.length} file` + (x.done.commits.length ? `, ${x.done.commits.length} commit` : ""))}>${busy ? spin : ""} Sì, applicale</button><button onClick=${() => setSure(false)}>No</button></span>`
         : html`<button className="primary" disabled=${busy || !on.length} onClick=${() => setSure(true)}>✔ Applica le ${on.length} con la spunta</button><span className="muted">su ${items.length}</span>`}</div>`}
       ${off.length > 0 && html`<p className="banner">${plural(off.length, "correzione è rimasta", "correzioni sono rimaste")} senza spunta: il motivo è accanto a ognuna.</p>`}
       ${proved.length > 0 && html`<${BulkGroup} title="Modifiche del modello verificate" what="ognuna ha passato tutte le prove" items=${proved} onPick=${pick} busy=${busy} />`}

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from fastapi import Body, Depends, FastAPI
 
-from .. import bulk, changes, coverage_gaps, fixes, runs, structure
+from .. import bulk, changes, commits, coverage_gaps, fixes, runs, structure
 from .. import config as cfgmod
 from ..llm import LlmGateway
 from ..llm.gateway import LlmUnavailable
@@ -127,7 +127,7 @@ def register(app: FastAPI, repo: Path, ctx, fail, build_scope, check) -> None:
             v["files"] = fixes.file_views(store, repo, row)
         except ValueError as e:
             v["files"], v["reason"] = [], v["reason"] or str(e)
-        return {**v, "fingerprint": row["fingerprint"], "line": row["line"], "diff": row["diff"], "status_it": changes.STATUS_IT[row["status"]]}
+        return {**v, "fingerprint": row["fingerprint"], "line": row["line"], "diff": row["diff"], "commit": commits.wanted(cfg, None), "commit_line": row["commit_line"], "status_it": changes.STATUS_IT[row["status"]]}
 
     @app.get("/api/fixes")
     def fix_list(every: bool = False, c=Depends(ctx)):
@@ -206,7 +206,7 @@ def register(app: FastAPI, repo: Path, ctx, fail, build_scope, check) -> None:
             fail(422, "«branch» deve essere un nome (o «auto»)")
         try:
             branch = fixes.branch_name(store, fix_id, want) if want is not None else None
-            written = fixes.apply_fix(store, repo, fix_id, cfg, force=bool(body.get("force", False)), files=files, branch=branch, gw=LlmGateway(cfg, store))
+            written = fixes.apply_fix(store, repo, fix_id, cfg, force=bool(body.get("force", False)), files=files, branch=branch, gw=LlmGateway(cfg, store), commit=body.get("commit"), message=str(body.get("message") or ""))
         except ValueError as e:
             fail(409, str(e))
         try:
@@ -225,7 +225,7 @@ def register(app: FastAPI, repo: Path, ctx, fail, build_scope, check) -> None:
 
     # ------------------------------------------------------------------ correzioni in blocco
     def block(d: dict) -> dict:
-        return {"made": d["made"], "scope": d["scope"], "tried": {**d["tried"], "tests": len(d["tried"].get("tests", []))},
+        return {"commit": commits.wanted(cfgmod.load(repo), None), "made": d["made"], "scope": d["scope"], "tried": {**d["tried"], "tests": len(d["tried"].get("tests", []))},
                 "items": [{k: x[k] for k in ("id", "kind", "tool", "rule", "file", "line", "message", "before", "after", "fix", "files", "on", "why", "passed")} for x in d["items"]]}
 
     @app.get("/api/bulk")
@@ -246,7 +246,7 @@ def register(app: FastAPI, repo: Path, ctx, fail, build_scope, check) -> None:
     def bulk_apply(body: dict = Body(default={}), c=Depends(ctx)):
         cfg, store = c
         try:
-            done = bulk.apply(repo, cfg, store, force=bool(body.get("force", False)))
+            done = bulk.apply(repo, cfg, store, force=bool(body.get("force", False)), commit=body.get("commit"))
         except ValueError as e:
             fail(409, str(e))
         try:

@@ -59,8 +59,8 @@ Always pass `--json` and read the JSON. Run every command from the repository ro
 | The language a person reads | `aigit lang [it\|en] --json` (MCP: `language`), changed only when the person asks | `{language, available}` |
 | Read again what nobody judged | `aigit reread --json` (`--min-severity`, `--file`, `--limit`, `--live`) | `{confirmed, refuted, idle, uncertain, gone, failed[]}` |
 | How far a piece of code reaches | `aigit reach src/a.py:40-62 --json` | `{uses[{file, line, symbol, name, how, text}], more}` |
-| Corrections to apply all at once | `aigit bulk find --json`, `aigit bulk list --json`, `aigit bulk off\|on <number\|rule\|file> --json`, `aigit bulk apply --json` | tried together in a copy; never commits |
-| Apply a fix to the working tree | `aigit fix apply <id> [--file F] --json` | `{ok, applied[], committed:false}`; never commits |
+| Corrections to apply all at once | `aigit bulk find --json`, `aigit bulk list --json`, `aigit bulk off\|on <number\|rule\|file> --json`, `aigit bulk apply --json` | tried together in a copy; `apply --commit` makes one commit for each rule and one for each change of the model |
+| Apply a fix to the working tree | `aigit fix apply <id> [--file F] --json` | `{ok, applied[], committed}`; `--commit [-m TITLE]` makes one commit with only the files of this fix, and refuses when they already hold uncommitted changes |
 | Mark a finding | `aigit mark <fingerprint> false-positive\|accepted\|deferred --note "why" --json` | `{fingerprint, status}` |
 | Undo a mark | `aigit unmark <fingerprint> --json` | |
 | Libraries and known vulnerabilities | `aigit deps --json [--recheck all]` | array, one row per library version |
@@ -148,6 +148,7 @@ Findings without a judgement are not yet worth anybody's time: `reread_start` fi
 - Each change remembers the code it was made for. When a file changes, the state says so by itself: `proposed` still fits, `stale` must be made again, `obsolete` is no longer needed. After an accepted change the ones it overtook are made again on their own. Never apply a `stale` one.
 - The test that showed a problem waits in `tests` (`kind: proof`): offer it after the change is applied.
 - **In bulk**: `bulk_start` collects what is safe to apply in one go, the formal corrections of the tools and the model's `verified` changes, and tries the whole set in a copy of the project; what breaks a test loses its tick, with the reason. Show the user how many there are for each rule and the ones without a tick, move the ticks they want (`bulk_tick`), then `bulk_apply` on their yes. Do not apply the same corrections by hand one by one.
+- Commit only when the user wants it: then `commit=true`, so that each correction is a commit of its own, easy to follow and to take back.
 - `apply_fix(even_if_unproven=true)` only if the user wants it after you said which check failed.
 
 ## Coverage

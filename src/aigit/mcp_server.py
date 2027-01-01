@@ -182,9 +182,9 @@ def reject_fix(repo: str, fix_id: int, why: str = "") -> dict:
     return _cli(_repo(repo), "fix", "discard", str(int(fix_id)), *(["--why", why] if why else []), "--json")
 
 
-def apply_fix(repo: str, fix_id: int, even_if_unproven: bool = False) -> dict:
-    """Write a proposed change into the project's files, without a commit. Only after the person saw the diff and said yes; `even_if_unproven` when they want it although the checks failed. The proposals it overtakes are written again in the background (`redo`)."""
-    return _cli(_repo(repo), "fix", "apply", str(int(fix_id)), *(["--force"] if even_if_unproven else []), "--json", timeout=3600)
+def apply_fix(repo: str, fix_id: int, even_if_unproven: bool = False, commit: bool = False, message: str = "") -> dict:
+    """Write a proposed change into the project's files; with `commit` also one commit with only those files (`message`: its title, else the one the model wrote). Only after the person saw the diff and said yes; `even_if_unproven` when they want it although the checks failed. The proposals it overtakes are written again in the background (`redo`)."""
+    return _cli(_repo(repo), "fix", "apply", str(int(fix_id)), *(["--force"] if even_if_unproven else []), *(["--commit"] if commit else []), *(["-m", message] if message else []), "--json", timeout=3600)
 
 
 def reread_start(repo: str, min_severity: str = "info", fingerprints: list[str] | None = None, again: bool = False) -> dict:
@@ -219,9 +219,9 @@ def bulk_tick(repo: str, which: list[str], on: bool) -> dict:
     return _cli(_repo(repo), "bulk", "on" if on else "off", *which, "--json")
 
 
-def bulk_apply(repo: str, rules: list[str] | None = None, even_if_unproven: bool = False) -> dict:
-    """Write in the project every ticked correction (or only those of `rules`), all in one go. Only when the person said yes. Nothing is committed."""
-    return _cli(_repo(repo), "bulk", "apply", *[x for r in rules or [] for x in ("--rule", r)], *(["--force"] if even_if_unproven else []), "--json")
+def bulk_apply(repo: str, rules: list[str] | None = None, even_if_unproven: bool = False, commit: bool = False) -> dict:
+    """Write in the project every ticked correction (or only those of `rules`), all in one go. Only when the person said yes. With `commit`, one commit for each rule and one for each change of the model."""
+    return _cli(_repo(repo), "bulk", "apply", *[x for r in rules or [] for x in ("--rule", r)], *(["--force"] if even_if_unproven else []), *(["--commit"] if commit else []), "--json")
 
 
 def coverage(repo: str, file: str = "", top: int = 20) -> dict:

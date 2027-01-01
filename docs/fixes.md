@@ -32,7 +32,8 @@ What the check found goes to who writes the correction and to who verifies it. `
 ```
 aigit fix propose <fingerprint>     # the model proposes a change, possibly across several files
 aigit fix show <id>                 # explanation, checks, unified diff
-aigit fix apply <id>                # writes it to your working tree; never commits
+aigit fix apply <id>                # writes it to your working tree
+aigit fix apply <id> --commit       # and makes one commit with only its files (-m for your own title)
 ```
 
 The model answers with search-and-replace edits (`old` → `new`) that must match **exactly once** in files it was shown, which makes them far more reliable than free-form patches. Nothing touches your project until `apply`. Before that, the proposal is tried in a temporary copy:

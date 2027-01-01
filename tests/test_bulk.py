@@ -102,3 +102,40 @@ def test_the_commands(project, capsys):
     code, r = run("apply")
     assert code == 0 and r["applied"] == 2 and r["committed"] is False
     assert run("apply")[0] == 1
+
+
+def git(repo, *a):
+    return subprocess.run(["git", *a], cwd=repo, check=True, capture_output=True, text=True, encoding="utf-8").stdout
+
+
+def test_each_rule_gets_its_own_commit_and_what_was_staged_stays_staged(project):
+    git(project, "config", "user.name", "t")
+    git(project, "config", "user.email", "t@t")
+    cfg, store, d = found(project)
+    cfg["fixes"]["commit_footer"] = "Signed: me"
+    (project / "other.txt").write_text("mio\n")
+    git(project, "add", "other.txt")
+    r = bulk.apply(project, cfg, store, commit=True)
+    subjects = git(project, "log", "--format=%s", "-n", str(len(r["commits"]))).splitlines()
+    assert len(r["commits"]) == 2 and any("unused-import (F401), 2 corrections" in x for x in subjects), subjects
+    assert subjects and any("F541" in x for x in subjects)
+    assert "Signed: me" in git(project, "log", "-1", "--format=%B") and git(project, "show", "--name-only", "--format=", "HEAD").split() == ["a.py"]
+    assert git(project, "status", "--porcelain").split() == ["A", "other.txt"]
+    assert "json" not in (project / "a.py").read_text() and "return 'ciao'" in (project / "a.py").read_text()
+
+
+def test_a_file_with_changes_of_the_person_is_never_committed_with_a_correction(project):
+    (project / "a.py").write_text(A + "# mio\n")
+    cfg, store, d = found(project)
+    with pytest.raises(ValueError, match="a.py"):
+        bulk.apply(project, cfg, store, commit=True)
+    assert (project / "a.py").read_text() == A + "# mio\n"
+
+
+def test_a_rule_that_only_seems_safe_never_enters_the_set(project):
+    grows = "def f():\n    xs = [1, 2]\n    for x in list(xs):\n        add(xs, x)\n"
+    (project / "a.py").write_text(grows)
+    _, _, d = found(project, ruff_rules="PERF101")
+    assert not [x for x in d["items"] if x["rule"] == "PERF101"]
+    _, _, d = found(project, ruff_rules="PERF101", skip_rules="")
+    assert [x for x in d["items"] if x["rule"] == "PERF101"]

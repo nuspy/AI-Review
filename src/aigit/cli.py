@@ -514,10 +514,10 @@ def cmd_bulk(args) -> int:
                 raise ValueError("nessuna correzione con questi numeri, regole o file")
             d = bulk.choose(repo, ids, args.what == "on")
         elif args.what == "apply":
-            r = bulk.apply(repo, cfg, store, rules=args.rule, force=args.force)
+            r = bulk.apply(repo, cfg, store, rules=args.rule, force=args.force, commit=args.commit)
             redo = _redo(repo, cfg, store)
-            print(json.dumps({"ok": True, **r, "committed": False, "redo": redo}, indent=2) if args.json else
-                  f"{r['applied']} correzioni scritte in {len(r['files'])} file, nessun commit: guarda `git diff`" + (f"\n{r['look_again']} altre negli stessi file: rilancia `aigit bulk find`" if r["look_again"] else ""))
+            print(json.dumps({"ok": True, **r, "committed": bool(r["commits"]), "redo": redo}, indent=2) if args.json else
+                  f"{r['applied']} correzioni scritte in {len(r['files'])} file, " + (f"{len(r['commits'])} commit: guarda `git log`" if r["commits"] else "nessun commit: guarda `git diff`") + (f"\n{r['look_again']} altre negli stessi file: rilancia `aigit bulk find`" if r["look_again"] else ""))
             return 0
         else:
             d = bulk.load(repo)
@@ -643,7 +643,7 @@ def _redo(repo: Path, cfg: dict, store: Store) -> dict | None:
 
 
 def cmd_fix(args) -> int:
-    from . import changes, fixes
+    from . import changes, commits, fixes
     from .llm import LlmGateway
     from .llm.gateway import LlmUnavailable
     repo = _repo(args)
@@ -712,16 +712,16 @@ def cmd_fix(args) -> int:
         if args.fix_cmd == "apply":
             try:
                 bname = fixes.branch_name(store, args.id, args.branch) if args.branch is not None else None
-                files = fixes.apply_fix(store, repo, args.id, cfg, force=args.force, files=args.file or None, branch=bname, gw=LlmGateway(cfg, store))
+                files = fixes.apply_fix(store, repo, args.id, cfg, force=args.force, files=args.file or None, branch=bname, gw=LlmGateway(cfg, store), commit=args.commit, message=args.message or "")
             except ValueError as e:
                 return fail(f"non applicata: {e}")
             if js:
-                print(json.dumps({"ok": True, "id": args.id, "applied": files, "branch": bname, "committed": False, "redo": _redo(repo, cfg, store)}))
+                print(json.dumps({"ok": True, "id": args.id, "applied": files, "branch": bname, "committed": commits.wanted(cfg, args.commit), "redo": _redo(repo, cfg, store)}))
                 return 0
             print(f"applicata nei file: {', '.join(files)}\n"
                   + (f"sul ramo nuovo «{bname}» (creato ora; il ramo di prima non e' stato toccato)\n" if bname else "")
                   + ("le proposte che questa ha superato si stanno rifacendo: `aigit fix list`\n" if _redo(repo, cfg, store) else "")
-                  + "(nessun commit fatto: guarda `git diff`, poi rilancia `aigit review` per confermare)")
+                  + ("committata: " + gitutil.git(repo, "log", "-1", "--format=%h %s").strip() if commits.wanted(cfg, args.commit) else "(nessun commit fatto: guarda `git diff`, poi rilancia `aigit review` per confermare)"))
             return 0
         if args.fix_cmd == "discard":
             try:
@@ -1059,12 +1059,14 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--say", help="come la vuoi (un'indicazione per il modello)")
     a = fs.add_parser("show", help="dettagli e diff di una correzione")
     a.add_argument("id", type=int)
-    a = fs.add_parser("apply", help="scrive la correzione nel progetto (approvazione); non committa")
+    a = fs.add_parser("apply", help="scrive la correzione nel progetto (approvazione); committa solo con --commit")
     a.add_argument("id", type=int)
+    a.add_argument("--commit", action=argparse.BooleanOptionalAction, help="fa anche un commit con solo i file della correzione (di partenza: `fixes.commit`)")
+    a.add_argument("-m", "--message", help="il titolo del commit; senza, quello scritto dal modello")
     a.add_argument("--file", action="append", help="solo questo file (ripetibile)")
     a.add_argument("--force", action="store_true", help="anche se la verifica e' fallita o non e' stata fatta")
     a.add_argument("--branch", nargs="?", const="auto", metavar="NOME",
-                   help="crea questo ramo e applica li' (senza nome: CHIAVE-titolo per le implementazioni dei ticket); non committa")
+                   help="crea questo ramo e applica li' (senza nome: CHIAVE-titolo per le implementazioni dei ticket)")
     a = fs.add_parser("discard", help="rifiuta una correzione")
     a.add_argument("id", type=int)
     a.add_argument("--why", help="il motivo, tenuto con la correzione")
@@ -1137,7 +1139,8 @@ def build_parser() -> argparse.ArgumentParser:
     for name, text in (("on", "mette la spunta"), ("off", "toglie la spunta")):
         a = ws.add_parser(name, help=text)
         a.add_argument("id", nargs="+", help="numero, regola (es. F401) o file")
-    a = ws.add_parser("apply", help="scrive nel progetto tutte quelle con la spunta; non committa")
+    a = ws.add_parser("apply", help="scrive nel progetto tutte quelle con la spunta; committa solo con --commit")
+    a.add_argument("--commit", action=argparse.BooleanOptionalAction, help="un commit per ogni regola e uno per ogni modifica del modello (di partenza: `fixes.commit`)")
     a.add_argument("--rule", action="append", help="solo quelle di questa regola (ripetibile)")
     a.add_argument("--force", action="store_true", help="anche quelle che non hanno passato le prove")
     for a in ws.choices.values():

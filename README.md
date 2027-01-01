@@ -36,7 +36,7 @@ Results show up while the work goes on, so you can start fixing the first file w
 
 A list of a hundred problems is a burden. So for each one the model writes the change that solves it, across as many files as it takes, and tries it in a throw-away copy of your project: does it still run, is the problem gone, has a new one appeared, do the tests pass? You see the result next to the change, coloured line by line the way GitHub does.
 
-Then you answer. **Accept**, and it is written to your files, with no commit. **Refuse**, and say why if you like. Or **ask for it differently**, in your own words, such as "keep the name of the function" or "put the shared part in its own file", and the model does it again. You can also just edit the text by hand.
+Then you answer. **Accept**, and it is written to your files, with a commit of its own if you want it. **Refuse**, and say why if you like. Or **ask for it differently**, in your own words, such as "keep the name of the function" or "put the shared part in its own file", and the model does it again. You can also just edit the text by hand.
 
 Problems that sit in the same piece of code get one change that solves them together, so you never have to choose between two corrections of the same line. And since code keeps moving, every proposal remembers the code it was written for. When you accept one, the others notice: those that still fit stay, those that were overtaken are written again.
 

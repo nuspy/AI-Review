@@ -96,6 +96,8 @@ DEFAULTS: dict[str, Any] = {
         "max_tokens": 16000, "timeout_s": 900,      # una modifica grande ha una risposta lunga
         "max_rounds": 4,               # quante volte il modello puo' chiedere altro codice prima di scrivere la modifica
         "workers": 0,                  # correzioni preparate insieme; 0 = quante domande insieme regge il modello (`llm.workers`)
+        "commit": False,               # applicare una correzione fa anche il suo commit, con dentro solo i suoi file
+        "commit_footer": "",           # righe da mettere in fondo a quei commit
         "verify": True,                # prova la correzione in una copia temporanea (sintassi, strumenti, test)
         "repairs": 2,                  # quante volte il modello rifa' da solo una correzione che non supera i controlli
         "proof": True,                 # per un errore scrive un test che fallisce prima della correzione e passa dopo (Python)
@@ -117,6 +119,7 @@ DEFAULTS: dict[str, Any] = {
         "formal": True,                # quelle calcolate dagli strumenti, che le dichiarano sicure (Ruff, ESLint, Clippy)
         "proved": True,                # le proposte del modello con verifica riuscita
         "ruff_rules": "",              # regole di Ruff in piu' solo per il blocco, es. "W,F401,UP,I": quante cose sistemare
+        "skip_rules": "PERF101",       # mai nel blocco, anche se lo strumento le dice sicure: PERF101 toglie la copia di una lista che puo' allungarsi durante il giro
         "tests": "related",            # related = i test che nominano i file toccati | all | never
         "tests_per_file": 3,
         "test_paths": [],              # con `all`: cosa passare a pytest; vuoto = tutto
