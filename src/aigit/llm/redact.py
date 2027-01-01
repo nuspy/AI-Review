@@ -15,6 +15,7 @@ _PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]
 _ASSIGN = re.compile(
     r"""(?ix)((?:["']?[\w.\-]*(?:password|passwd|pwd|secret|token|api[_\-]?key|apikey|credential|auth(?!or))[\w.\-]*["']?)
         \s*[:=]\s*)(["'])([^"'\n]{4,})\2""")
+_COUNT = re.compile(r"(?i)tokens[\"']?\s*[:=]\s*$")
 _TOKENS = [
     re.compile(r"AKIA[0-9A-Z]{16}"),
     re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}"),
@@ -43,6 +44,8 @@ def redact(text: str) -> tuple[str, int]:
 
     def assign(m: re.Match) -> str:
         nonlocal n
+        if _COUNT.search(m.group(1)) and m.group(3).isalpha():      # "max_tokens": "length" is a count of tokens, not a token
+            return m.group(0)
         n += 1
         return f"{m.group(1)}{m.group(2)}{MASK}{m.group(2)}"
 

@@ -44,7 +44,8 @@ def test_redact_keeps_line_count_and_hides_secrets():
 
 def test_an_author_is_not_a_secret():
     text = 'keys = {"author": "/Author", "authors": "many of them"}\n'
-    assert redact(text) == (text, 0) and redact('auth = "abcd1234"')[1] == 1
+    assert redact(text) == (text, 0) and redact('reasons = {"max_tokens": "length"}') == ('reasons = {"max_tokens": "length"}', 0)
+    assert redact('api_tokens = "ab12cd34"')[1] == 1 and redact('{"token": "abcd1234", "access_token": "abcd1234"}')[1] == 2 and redact('my_token = "abcd1234"')[1] == 1 and redact('auth = "abcd1234"')[1] == 1
 
 
 def test_sensitive_files_are_recognised():
