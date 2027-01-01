@@ -43,6 +43,7 @@ SETTINGS: dict[str, dict] = {
     "llm.triage_min_severity": {"enum": SEV, "label": "Triage da questa gravità"},
     "llm.triage_can_unblock": {"type": "bool", "label": "Il triage può togliere il blocco a un problema statico"},
     "llm.judge_from": {"enum": SEV, "label": "Seconda passata di conferma da questa gravità"},
+    "llm.judge_lines": {"type": "int", "min": 200, "max": 20000, "label": "Righe del file mostrate alla seconda passata"},
     "llm.block_from": {"enum": SEV, "label": "Finding del modello: gravità minima che blocca"},
     "llm.min_confidence": {"type": "float", "min": 0, "max": 1, "label": "Confidenza minima per bloccare"},
     "llm.max_calls": {"type": "int", "min": 1, "max": 100000, "label": "Chiamate al modello al massimo per review"},

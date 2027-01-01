@@ -97,8 +97,8 @@ class FakeLlm:
         if "triage ONE finding" in system:
             out = {"verdict": self.triage, "severity": "high", "confidence": 0.9, "reason": "motivo di prova",
                    "suggestion": "usa subprocess senza shell"}
-        elif "verify a code-review finding" in system:
-            out = {"verdict": self.judge, "confidence": 0.9, "reason": "il codice lo conferma"}
+        elif "verify the findings" in system:
+            out = {"answers": [{"n": int(n), "verdict": self.judge, "confidence": 0.9, "reason": "il codice lo conferma"} for n in re.findall(r"^Finding (\d+): ", user, re.M)]}
         elif "called by nobody" in system:
             out = [{"n": int(n), "what": "prova", "same_as": 0, "difference": "", "verdict": "leftover", "why": "si cancella"} for n in re.findall(r"^Function (\d+): ", user, re.M)]
         elif "software architect" in system:
@@ -261,6 +261,7 @@ def test_blocking_mode_and_judge_refutation(repo, tmp_path):
     out2, _ = review(repo, cfg, fake, store)
     sec = next(f for f in out2.findings if f.source == "llm:security")
     assert sec.extra["judge"]["verdict"] == "refute" and sec.confidence < cfg["llm"]["min_confidence"]
+    assert sec.severity.label == "info" and sec.extra["judge"]["claimed"] == "high"
     assert not any(f.source == "llm:security" for f in out2.blocking)
     assert out2.llm["refuted"] >= 1
 
@@ -336,7 +337,7 @@ def test_only_changed_code_is_sent_to_the_lenses(repo, tmp_path):
     out, _ = review(repo, cfg, fake)
     lens_calls = [c for c in fake.calls if "reviewing" in c["system"] or "senior code reviewer" in c["system"]]
     assert lens_calls and all("def run" in c["user"] for c in lens_calls)
-    assert not any("def helper" in c["user"] for c in lens_calls)
+    assert not any("def helper" in c["user"].split("<code>")[1] for c in lens_calls)            # il suo nome si', fra cio' che il file definisce
     assert out.llm["units"] == 1
 
 
@@ -503,3 +504,17 @@ def test_pictures_are_never_read_and_data_only_when_it_changes(tmp_path):
     files = ["a.py", "words.json", "p.webp"]
     assert [u.file for u in build_units(tmp_path, files, None)[0]] == ["a.py"]
     assert {u.file for u in build_units(tmp_path, files, {f: {1} for f in files})[0]} == {"a.py", "words.json"}
+
+
+def test_the_judge_reads_the_whole_file_and_answers_about_all_the_claims_at_once(repo, tmp_path):
+    cfg, fake = configure(repo, tmp_path), FakeLlm()
+    review(repo, cfg, fake)[1].close()
+    asked = [c["user"] for c in fake.calls if "verify the findings" in c["system"]]
+    assert asked and all("    1| " in u for u in asked), "dalla prima riga del file"
+    assert max(len(re.findall(r"^Finding \d+: ", u, re.M)) for u in asked) >= 2
+
+
+def test_a_piece_comes_with_its_decorators_and_the_names_around_it(tmp_path):
+    (tmp_path / "a.py").write_text("from dataclasses import dataclass\n\n\n@dataclass\nclass A:\n    x: int\n\n\ndef far():\n    return near()\n\n\ndef near():\n    return 1\n", encoding="utf-8")
+    first = build_units(tmp_path, ["a.py"], {"a.py": {6}})[0][0]
+    assert first.lines[0] == "@dataclass" and first.outline == "9| def far():\n13| def near():"

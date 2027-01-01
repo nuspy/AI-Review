@@ -5,6 +5,7 @@ Una chiamata LLM = una lente x una unita': contesto piccolo, controlli non dilui
 from __future__ import annotations
 
 import importlib
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -44,6 +45,7 @@ class Unit:
     changed: set[int] = field(default_factory=set)
     hints: list[dict] = field(default_factory=list)    # finding statici dentro l'unita'
     uncovered: list[int] = field(default_factory=list)     # righe che nessun test esegue
+    outline: str = ""                # le altre definizioni dello stesso file
 
     @property
     def language(self) -> str:
@@ -98,6 +100,8 @@ def _file_units(path: str, text: str, focus: set[int] | None, max_lines: int) ->
             found = 0
             for c in node.named_children:
                 a, b = c.start_point[0] + 1, c.end_point[0] + 1
+                if c.type in defs and node.type == "decorated_definition":
+                    a = node.start_point[0] + 1                            # i decoratori dicono che cosa e' davvero: stanno con la definizione
                 if c.type in defs:
                     if not overlaps(a, b):
                         continue
@@ -142,6 +146,23 @@ def _file_units(path: str, text: str, focus: set[int] | None, max_lines: int) ->
     return units
 
 
+_DEFINES = re.compile(r"^(?: {0,4}|\t)(?:(?:export|default|public|private|protected|internal|static|async|pub|final|override|virtual)\s+)*"
+                      r"(?:def|class|function|fn|func|struct|enum|interface|trait|const|[A-Za-z_][\w<>\[\], ]*(?=\s+\w+\())\s+(\w+)")
+_KEYWORDS = {"return", "await", "yield", "raise", "throw", "new", "else", "in", "not", "and", "or", "if", "for", "while", "with", "assert", "del", "except"}
+
+
+def outline(lines: list[str], start: int, end: int, most: int = 150) -> str:
+    """Le altre definizioni dello stesso file, con la riga: chi guarda un pezzo sa che cosa esiste intorno."""
+    found = []
+    for i, l in enumerate(lines, 1):
+        if start <= i <= end:
+            continue
+        m = _DEFINES.match(l)
+        if m and l.split(None, 1)[0] not in _KEYWORDS:
+            found.append(f"{i}| {l.strip()[:110]}")
+    return "\n".join(found[:most])
+
+
 def _packets(units: list[Unit], lines: list[str], size: int) -> list[Unit]:
     """Le unita' vicine dello stesso file unite finche' stanno in `size` righe: il modello vede insieme cio' che sta insieme."""
     out: list[Unit] = []
@@ -180,7 +201,10 @@ def build_units(repo: Path, files: list[str], focus: dict[str, set[int]] | None,
         if focus is not None and not fo:
             continue
         mine = _file_units(f, text, fo, max_lines)
-        units += _packets(mine, text.splitlines(), packet_lines) if packet_lines > 0 else mine
+        ready = _packets(mine, text.splitlines(), packet_lines) if packet_lines > 0 else mine
+        for u in ready:
+            u.outline = outline(text.splitlines(), u.start, u.end)
+        units += ready
     for u in units:
         u.hints = [h for h in hints if h.get("file") == u.file and u.start <= (h.get("line") or 0) <= u.end]
     units.sort(key=lambda u: (-len(u.hints), -len(u.changed), u.end - u.start))

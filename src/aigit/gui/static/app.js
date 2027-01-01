@@ -217,7 +217,7 @@
   // ---------------------------------------------------------------- impostazioni
   const GROUPS = [
     ["Cosa blocca il push", ["gate.block_from", "gate.block_preexisting", "gate.fail_on_tool_missing"]],
-    ["Controllo con il modello", ["gate.llm_mode", "gate.llm_unreachable", "llm.triage", "llm.triage_min_severity", "llm.triage_can_unblock", "llm.judge_from", "llm.block_from", "llm.min_confidence", "llm.cloud_consent"]],
+    ["Controllo con il modello", ["gate.llm_mode", "gate.llm_unreachable", "llm.triage", "llm.triage_min_severity", "llm.triage_can_unblock", "llm.judge_from", "llm.judge_lines", "llm.block_from", "llm.min_confidence", "llm.cloud_consent"]],
     ["Come si fanno le domande al modello", ["llm.lenses_per_call", "llm.packet_lines", "llm.workers", "llm.max_units", "llm.max_calls", "llm.json_mode"]],
     ["Pattern e funzioni scollegate", ["analyzers.patterns.similarity", "analyzers.patterns.min_lines", "analyzers.patterns.min_branches", "analyzers.orphans.history"]],
     ["Copertura e test", ["analyzers.coverage.min_total", "analyzers.coverage.min_changed", "testgen.max_units"]],
