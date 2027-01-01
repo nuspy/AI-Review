@@ -105,6 +105,8 @@ def _prompt(unit: Unit, extra: str = "", related: str = "") -> str:
     if unit.hints:
         parts.append("Static analyzer hints already reported in this unit (do not repeat them):\n" +
                      "\n".join(f"- line {h['line']} [{h['rule']}] {h['message'][:140]}" for h in unit.hints))
+    if unit.uncovered:
+        parts.append("Lines of this code that no test executes: " + ", ".join(str(l) for l in unit.uncovered[:60]))
     if unit.header:
         parts.append("Top of the file (imports, for context only):\n<header>\n" + "\n".join(unit.header) + "\n</header>")
     parts.append("<code>\n" + unit.numbered() + "\n</code>")
@@ -114,6 +116,27 @@ def _prompt(unit: Unit, extra: str = "", related: str = "") -> str:
 
 
 FOCUS = "Review the unit above ONLY for what follows."
+SEVERAL = ("Review the unit above for EACH of the {n} topics that follow, one after the other, as if each were the only one: finish a topic before the next and "
+           "do not skip one because another gave results. Every finding has one more key, \"lens\", with the id of its topic ({ids}). "
+           "Report a problem once, under the topic it fits best.")
+
+
+def _question(lenses: list[Lens]) -> str:
+    """Cosa cercare: una lente da sola, o piu' lenti in una domanda con il nome di ciascuna."""
+    if len(lenses) == 1:
+        return f"{FOCUS}\n{lenses[0].body}"
+    return "\n\n".join([SEVERAL.format(n=len(lenses), ids=", ".join(l.id for l in lenses)), *(f'<topic id="{l.id}">\n{l.body}\n</topic>' for l in lenses)])
+
+
+def _validate_answer(obj, unit: Unit, lenses: list[Lens]) -> list[tuple[dict, Lens]]:
+    by_id = {l.id: l for l in lenses}
+    out = []
+    for it in _validate_findings(obj, unit):
+        lens = lenses[0] if len(lenses) == 1 else by_id.get(str(it.get("lens") or "").strip())
+        if lens is None:
+            raise ValueError(f"ogni finding deve dire la sua «lens», una di: {', '.join(by_id)}")
+        out.append((it, lens))
+    return out
 
 
 def _finding(it: dict, lens: Lens, u: Unit, scope: Scope, model: str) -> Finding:
@@ -171,14 +194,14 @@ def _is_unreachable(e: Exception) -> bool:
 
 
 def live_row(f: Finding) -> dict:
-    """Un finding come riga degli eventi dal vivo."""
-    return {"file": f.file, "line_start": f.line_start, "line_end": f.line_end, "lens": f.extra.get("lens", ""), "severity": f.severity.label,
+    """Un finding dentro il pacchetto della sua unita' negli eventi dal vivo."""
+    return {"line_start": f.line_start, "line_end": f.line_end, "lens": f.extra.get("lens", ""), "severity": f.severity.label,
             "confidence": round(f.confidence, 2), "symbol": f.extra.get("symbol", ""), "message": f.message, "evidence": f.evidence,
             "suggestion": f.extra.get("suggestion", ""), "judge": f.extra.get("judge"), "fingerprint": f.fingerprint}
 
 
 def run_stage(store, gw: LlmGateway, cfg: dict, scope: Scope, static: list[Finding], review_id: int, on_event=None) -> StageResult:
-    """`on_event(dict)`: chiamata appena c'e' un finding e a ogni unita' finita, dal thread che ha chiamato; un suo errore non ferma la review."""
+    """`on_event(dict)`: chiamata all'inizio e a ogni unita' finita, con tutto cio' che si sa di lei, dal thread che ha chiamato; un suo errore non ferma la review."""
     def emit(event: dict) -> None:
         if on_event:
             try:
@@ -291,7 +314,9 @@ def run_stage(store, gw: LlmGateway, cfg: dict, scope: Scope, static: list[Findi
     hints = [{"file": f.file, "line": f.line_start, "rule": f"{f.source}:{f.rule_id}", "message": f.message}
              for f in static if f.file and f.line_start and not f.source.startswith(("deps", "gitleaks"))]
     units, dropped = build_units(repo, scope_files, focus, hints, int(lcfg.get("max_unit_lines", 150)),
-                                 int(lcfg.get("max_units", 30)))
+                                 int(lcfg.get("max_units", 30)), packet_lines=int(lcfg.get("packet_lines", 0)))
+    for u in units:
+        u.uncovered = sorted(l for l in scope.uncovered.get(u.file, ()) if u.start <= l <= u.end)
     summary["units"], summary["units_dropped"] = len(units), dropped
 
     graph = _build_graph(scope, cfg, summary)
@@ -302,22 +327,23 @@ def run_stage(store, gw: LlmGateway, cfg: dict, scope: Scope, static: list[Findi
         in cache l'inizio del prompt lo legge una volta sola."""
         found: list[Finding] = []
         code = protect(_prompt(u, related=related))
-        for lens in lenses:
-            if lens.languages and u.language not in lens.languages:
-                continue
-            if lens.files and not any(fnmatch.fnmatch(u.file, g) for g in lens.files):
-                continue
+        fit = [x for x in lenses if (not x.languages or u.language in x.languages)
+               and (not x.files or any(fnmatch.fnmatch(u.file, g) for g in x.files))]
+        size = int(lcfg.get("lenses_per_call", 1)) or len(fit) or 1
+        for group in (fit[i:i + size] for i in range(0, len(fit), size)):
+            names = "+".join(x.id for x in group)
             if res.unreachable or not spend():
                 break
             try:
-                items, r = gw.complete_json("review", SYSTEM_REVIEW, f"{code}\n\n{FOCUS}\n{lens.body}",
-                                            lambda o: _validate_findings(o, u), lens=lens.id, version=lens.version)
+                items, r = gw.complete_json("review", SYSTEM_REVIEW, f"{code}\n\n{_question(group)}",
+                                            lambda o: _validate_answer(o, u, group), lens=names, version="+".join(x.version for x in group),
+                                            max_tokens=int(lcfg.get("max_tokens", 1500)) * len(group))
             except LlmUnavailable as e:
-                if note_error(e, f"{lens.id} {u.file}:{u.symbol}"):
+                if note_error(e, f"{names} {u.file}:{u.symbol}"):
                     break
                 continue
             consecutive[0] = 0
-            found += [_finding(it, lens, u, scope, r.model) for it in items]
+            found += [_finding(it, lens, u, scope, r.model) for it, lens in items]
         for f in found:
             if f.severity < judge_from:
                 continue
@@ -351,10 +377,10 @@ def run_stage(store, gw: LlmGateway, cfg: dict, scope: Scope, static: list[Findi
     by_unit: dict[int, list[Finding]] = {}
 
     def done(k: int, found: list[Finding]) -> None:
-        by_unit[k] = found
-        for f in found:
-            emit({"event": "finding", **live_row(f)})
-        emit({"event": "unit", "done": len(by_unit), "total": len(units), "file": units[k].file, "symbol": units[k].symbol, "findings": len(found)})
+        by_unit[k], u = found, units[k]
+        emit({"event": "unit", "done": len(by_unit), "total": len(units), "file": u.file, "symbol": u.symbol, "line_start": u.start, "line_end": u.end,
+              "static": [f"{h['line']} {h['rule']}: {h['message'][:140]}" for h in u.hints], "untested_lines": len(u.uncovered),
+              "findings": [live_row(f) for f in found]})
 
     emit({"event": "start", "units": len(units), "dropped": dropped, "lenses": summary["lenses"]})
     workers = max(1, int(lcfg.get("workers", 1)))

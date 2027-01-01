@@ -6,7 +6,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-from .models import Finding, STATUS_OPEN
+from .models import STATUS_OPEN, Finding, Severity
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS review(
@@ -108,6 +108,16 @@ class Store:
              int(blocking and status == STATUS_OPEN), status, json.dumps(f.extra)))
         f.status = status
         return int(cur.lastrowid)
+
+    def last_static(self, files: list[str]) -> list[Finding]:
+        """I finding degli strumenti statici dell'ultima review che li ha eseguiti, per questi file."""
+        want = set(files)
+        for r in self.db.execute("SELECT id, summary FROM review WHERE status='done' ORDER BY id DESC"):
+            if "static" in json.loads(r["summary"] or "{}").get("steps", ()):
+                rows = self.db.execute("SELECT * FROM finding WHERE review_id=? AND source NOT LIKE 'llm:%' AND source != 'deps'", (r["id"],))
+                return [Finding(x["source"], x["rule_id"], x["category"], Severity(x["severity"]), x["message"], x["file"], x["line_start"], x["line_end"],
+                                on_changed_line=bool(x["on_changed_line"])) for x in rows if x["file"] in want and x["status"] == STATUS_OPEN]
+        return []
 
     def findings(self, review_id: int, status: str | None = None) -> list[sqlite3.Row]:
         q, args = "SELECT * FROM finding WHERE review_id=?", [review_id]

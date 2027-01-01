@@ -66,6 +66,10 @@ def evaluate(data: dict, scope, min_total: float, min_changed: float) -> list[Fi
     return out
 
 
+def uncovered_lines(data: dict) -> dict[str, set[int]]:
+    return {k.replace("\\", "/"): set(v.get("missing_lines") or []) for k, v in (data.get("files") or {}).items() if v.get("missing_lines")}
+
+
 class Coverage(Analyzer):
     name = "coverage"
     languages = {"python"}
@@ -74,6 +78,11 @@ class Coverage(Analyzer):
 
     def run(self, cmd, scope):
         min_total, min_changed = float(self.options.get("min_total", 0) or 0), float(self.options.get("min_changed", 0) or 0)
+        ready = str(self.options.get("report") or "")
+        if ready:
+            data = json.loads((scope.repo / ready).read_text(encoding="utf-8"))
+            scope.uncovered = uncovered_lines(data)
+            return evaluate(data, scope, min_total, min_changed)
         timeout = int(self.options.get("timeout_s", 1200))
         out: list[Finding] = []
         with tempfile.TemporaryDirectory() as tmp:
@@ -89,5 +98,7 @@ class Coverage(Analyzer):
             subprocess.run([*cmd, "json", "-o", str(report), "-q"], cwd=scope.repo, env=env, capture_output=True, timeout=120)
             if not report.exists():
                 return out
-            out += evaluate(json.loads(report.read_text(encoding="utf-8")), scope, min_total, min_changed)
+            data = json.loads(report.read_text(encoding="utf-8"))
+            scope.uncovered = uncovered_lines(data)
+            out += evaluate(data, scope, min_total, min_changed)
         return out

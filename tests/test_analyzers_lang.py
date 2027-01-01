@@ -330,3 +330,29 @@ def test_staticcheck_gosec_pmd_real_output():
     jb = _pl.Path(r"C:\TEMP\javademo")
     pm = java_tools.parse_pmd((REAL / "pmd.json").read_text(encoding="utf-8"), jb)
     assert len(pm) == 7 and {f.file for f in pm} == {"src/App.java"} and "EmptyCatchBlock" in {f.rule_id for f in pm}
+
+
+def test_a_thousand_files_do_not_overflow_the_command_line(tmp_path):
+    from aigit.analyzers.base import COMMAND_MAX, batches
+    from aigit.analyzers.python_tools import Bandit, Ruff
+    from aigit.scope import Scope
+    names = [f"una_cartella_dal_nome_piuttosto_lungo/modulo_numero_{i:04d}_con_un_nome_lungo.py" for i in range(700)]
+    (tmp_path / "una_cartella_dal_nome_piuttosto_lungo").mkdir()
+    for n in names:
+        (tmp_path / n).write_text("import os\n")
+    (tmp_path / names[-1]).write_text("import os\nexec('1')\n")
+    assert sum(len(n) + 3 for n in names) > 32767 and [f for b in batches(names) for f in b] == names
+    assert all(sum(len(f) + 3 for f in b) <= COMMAND_MAX for b in batches(names)) and batches([]) == []
+    scope = Scope("all", tmp_path, "tutto", names)
+    ruff = Ruff({"args": ["--isolated", "--select", "F401"]}).analyze(scope)
+    assert not ruff.error and len(ruff.findings) == 700 and {f.rule_id for f in ruff.findings} == {"F401"}
+    bandit = Bandit({}).analyze(scope)
+    assert not bandit.error and [f.file for f in bandit.findings] == [names[-1]]
+
+
+def test_a_tool_that_answers_no_json_is_an_error_not_zero_problems(tmp_path):
+    from aigit.analyzers.python_tools import Ruff
+    from aigit.scope import Scope
+    (tmp_path / "a.py").write_text("import os\n")
+    r = Ruff({"args": ["--opzione-che-non-esiste"]}).analyze(Scope("all", tmp_path, "tutto", ["a.py"]))
+    assert r.error and "opzione-che-non-esiste" in r.error

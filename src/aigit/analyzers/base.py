@@ -55,6 +55,37 @@ def run(cmd: list[str], cwd: Path, timeout: int = 300) -> subprocess.CompletedPr
                           errors="replace", timeout=timeout)
 
 
+COMMAND_MAX = 24000          # caratteri: Windows rifiuta un comando oltre 32767
+
+
+def batches(files: list[str], room: int = COMMAND_MAX) -> list[list[str]]:
+    out: list[list[str]] = []
+    used = room + 1
+    for f in files:
+        if used + len(f) + 3 > room:
+            out.append([])
+            used = 0
+        out[-1].append(f)
+        used += len(f) + 3
+    return out
+
+
+def run_on(cmd: list[str], files: list[str], cwd: Path, timeout: int = 900) -> list[subprocess.CompletedProcess]:
+    """Lo stesso comando su tutti i file, a gruppi che stanno in una riga di comando, piu' gruppi insieme."""
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=max(1, min(8, (os.cpu_count() or 2) // 2))) as pool:
+        return list(pool.map(lambda part: run([*cmd, *part], cwd, timeout), batches(files)))
+
+
+def parsed(r: subprocess.CompletedProcess) -> object:
+    """Il JSON stampato da uno strumento; se non c'e', l'errore che lo strumento ha detto."""
+    import json
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        raise RuntimeError((r.stderr or r.stdout or "nessuna risposta").strip()[-400:] + f" (uscita {r.returncode})") from None
+
+
 class Skipped(Exception):
     """L'analizzatore non si applica a questo progetto (es. nessuna configurazione): non e' un errore, si dice perche'."""
 

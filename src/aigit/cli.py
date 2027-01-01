@@ -11,7 +11,7 @@ from pathlib import Path
 from . import config as cfgmod
 from . import gitutil, hooks, scope as scopemod
 from .models import STATUS_DEFERRED, STATUS_FALSE_POSITIVE, STATUS_ACCEPTED, Severity
-from .pipeline import finding_rows, run_review
+from .pipeline import STEPS, finding_rows, run_review
 from .sarif import to_sarif
 from .store import Store
 
@@ -123,13 +123,20 @@ def cmd_review(args) -> int:
         live.flush()
     try:
         outcome = run_review(store, sc, cfg, recheck_deps=args.recheck_deps, with_deps=not args.no_deps,
-                             dep_mode=args.deps_mode, on_event=on_event if live else None)
+                             dep_mode=args.deps_mode, on_event=on_event if live else None,
+                             steps=args.steps.split(",") if args.steps else STEPS)
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 2
     finally:
         if live:
             live.close()
     rows = finding_rows(store, outcome.review_id)
     if args.json:
-        print(json.dumps({"review_id": outcome.review_id, "blocked": outcome.blocked, "findings": rows}, indent=2))
+        broken = {r.name: r.error for r in outcome.runs if r.error}
+        for name, why in broken.items():
+            print(f"{name} NON eseguito: {why}", file=sys.stderr)
+        print(json.dumps({"review_id": outcome.review_id, "blocked": outcome.blocked, "not_run": broken, "findings": rows}, indent=2))
     else:
         _summarize(outcome, store, sys.stdout)
     if args.sarif:
@@ -710,7 +717,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true")
     s.add_argument("--sarif", help="scrive anche un file SARIF 2.1.0")
     s.add_argument("--set", action="append", metavar="VOCE=VALORE", help="cambia una voce della configurazione solo per questa review, es. llm.max_units=500")
-    s.add_argument("--live", metavar="FILE", help="scrive in FILE, una riga JSON alla volta, ogni risultato del modello appena arriva e l'avanzamento")
+    s.add_argument("--steps", metavar="PASSI", help="solo questi livelli, separati da virgola: static (strumenti e librerie), tests (i test e la copertura), model")
+    s.add_argument("--live", metavar="FILE", help="scrive in FILE, una riga JSON alla volta, quello che il modello trova in ogni pezzo di codice appena lo ha rivisto")
     s.add_argument("--no-deps", action="store_true")
     s.add_argument("--recheck-deps", action="store_true", help="ignora lo stato salvato delle librerie")
     s.add_argument("--deps-mode", choices=["online", "cache-only", "offline"])

@@ -363,10 +363,11 @@ def test_findings_arrive_while_the_review_runs_with_the_judge_already_in(repo, t
     assert seen[0][0]["event"] == "start" and seen[0][0]["units"] >= 8
     units = [e for e, _ in seen if e["event"] == "unit"]
     assert [u["done"] for u in units] == list(range(1, seen[0][0]["units"] + 1)) and units[-1]["total"] == len(units)
-    first = next((e, n) for e, n in seen if e["event"] == "finding")
+    found = [(f, n) for e, n in seen if e["event"] == "unit" for f in e["findings"]]
+    first = found[0]
     assert first[1] < len(fake.calls)                                   # arrivato prima della fine
-    assert any(e.get("judge") for e, _ in seen if e["event"] == "finding" and e["severity"] == "high")
-    assert sum(e["event"] == "finding" for e, _ in seen) == sum(f.source.startswith("llm:") for f in out.findings)
+    assert all(f["judge"] for f, _ in found if f["severity"] == "high") and any(f["severity"] == "high" for f, _ in found)
+    assert len(found) == sum(f.source.startswith("llm:") for f in out.findings)
 
 
 def test_parallel_units_give_the_same_findings_and_really_overlap(repo, tmp_path):
@@ -416,3 +417,65 @@ def test_live_file_of_the_command(repo, tmp_path, monkeypatch, capsys):
     with pytest.raises(RuntimeError):
         cli.main(["--repo", str(repo), "review", "--scope", "range:HEAD~0..HEAD", "--live", str(tmp_path / "live.jsonl")])
     assert json.loads((tmp_path / "live.jsonl").read_text(encoding="utf-8"))["units"] == 1
+
+
+def test_several_lenses_in_one_question_and_neighbours_in_one_packet(repo, tmp_path):
+    scope = _many(repo)
+    scope.files, scope.lines = ["many.py"], {"many.py": scope.lines["many.py"]}
+
+    class Several(FakeLlm):
+        named = True
+
+        def __call__(self, url, headers, body, timeout):
+            user = body["messages"][1]["content"]
+            if "<topic" not in user:
+                return super().__call__(url, headers, body, timeout)
+            self.calls.append({"system": "", "user": user, "body": body})
+            ids = re.findall(r'<topic id="([a-z]+)">', user)
+            return self._wrap(json.dumps({"findings": [{"line_start": 2, "title": f"p {i}", "message": "m", "severity": "low",
+                                                       **({"lens": i} if self.named or len(self.calls) > 1 else {})} for i in ids]}))
+    for named in (True, False):                                          # senza il nome della lente la domanda si ripete
+        cfg, fake, seen = configure(repo, tmp_path), Several(), []
+        fake.named = named
+        cfg["llm"].update(lenses_per_call=0, packet_lines=1000)
+        cfg["analyzers"]["coverage"].update(enabled=True, report="cov.json")
+        (repo / "cov.json").write_text(json.dumps({"files": {"many.py": {"missing_lines": [3, 7, 900]}}}))
+        (repo / ".aigit" / "aigit.db").unlink(missing_ok=True)
+        store = Store(repo)
+        out = run_review(store, scope, cfg, with_deps=False, llm_transport=fake, on_event=seen.append)
+        store.close()
+        assert len(fake.calls) == (1 if named else 2)
+        assert {f.source for f in out.findings if f.source.startswith("llm:")} == {"llm:simplicity", "llm:security", "llm:architecture"}
+        sent = fake.calls[0]["user"]
+        assert "Lines of this code that no test executes: 3, 7\n" in sent and all(f"def f{i}(" in sent for i in range(8))
+        unit = next(e for e in seen if e["event"] == "unit")
+        assert unit["untested_lines"] == 2 and len(unit["findings"]) == 3 and unit["symbol"].startswith("f0, f1")
+
+
+def test_packets_respect_the_size(tmp_path):
+    (tmp_path / "m.py").write_text("\n\n".join(f"def g{i}():\n    a = {i}\n    return a" for i in range(9)) + "\n")
+    units, _ = build_units(tmp_path, ["m.py"], None, packet_lines=12)
+    assert all(u.end - u.start + 1 <= 12 for u in units) and ", ".join(u.symbol for u in sorted(units, key=lambda u: u.start)) == ", ".join(f"g{i}" for i in range(9))
+    assert all(u.numbered().splitlines()[0].startswith(f"{u.start:>5}| def g") for u in units)
+
+
+def test_the_three_levels_run_on_their_own_and_the_model_knows_the_last_static_ones(repo, tmp_path):
+    (repo / "app.py").write_text("import os\n\n\ndef run(x):\n    y = 1\n    return x\n")
+    _sh(repo, "commit", "-qam", "two")
+    cfg, fake = configure(repo, tmp_path), FakeLlm()
+    cfg["llm"]["triage"] = False
+    (repo / "cov.json").write_text(json.dumps({"files": {"app.py": {"missing_lines": [5]}}}))
+    cfg["analyzers"]["coverage"].update(enabled=True, report="cov.json")
+    store = Store(repo)
+
+    def go(*steps):
+        return run_review(store, scopemod.build(repo, "range", "HEAD~1..HEAD"), cfg, with_deps=False, llm_transport=fake, steps=steps)
+    first = go("static")
+    assert {r.name for r in first.runs} >= {"ruff"} and "coverage" not in {r.name for r in first.runs} and not fake.calls
+    assert any(f.rule_id == "F841" for f in first.findings)
+    assert [r.name for r in go("tests").runs] == ["coverage"] and not fake.calls
+    last = go("model")
+    assert not last.runs and fake.calls and all("F841" in c["user"] for c in fake.calls if "senior code reviewer" in c["system"] and "y = 1" in c["user"].split("<code>")[1])
+    assert last.findings and all(f.source.startswith("llm:") for f in last.findings)
+    with pytest.raises(ValueError, match="boh"):
+        go("boh")

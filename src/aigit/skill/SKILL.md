@@ -12,11 +12,14 @@ description: Run and act on aigit-review, a local pre-push quality gate (linters
 The server `aigit` (`aigit mcp`, stdio) gives the same things as tools. Without them use the commands of the next section.
 
 1. `review_start(repo, scope, lenses, deps, settings)` answers at once with a `run` number; the review goes on by itself, also if the conversation ends. `lenses(repo)` lists what the model can look for and says whether a model answers.
-2. `review_progress(repo, after=next)` gives the findings **as they arrive**, each one once: call it again with the `next` of the answer before until `state` is `done`. It waits for news itself, do not pause between calls. Work on the findings while the rest arrives.
+2. `review_progress(repo, after=next)` gives what was found **as it arrives**, in packets: one piece of code (a class, or functions near each other) with its static checks, its untested lines and the model's findings. Each packet comes once: call it again with the `next` of the answer before until `state` is `done`. It waits for news itself, do not pause between calls. Work on the findings while the rest arrives.
+   The three levels can run on their own: `review_start(..., steps=["static"])` first, correct those, then `steps=["tests"]` and `steps=["model"]`; the model is given the last static results.
 3. `review_stop(repo)` stops it; started again with the same scope it goes on without asking the model again what it already answered.
 4. `findings`, `gate`, `dependencies` read the last finished review; `propose_fix` prepares a fix; `mark_finding` and `apply_fix` only on the user's yes.
 
-A large review needs room: the defaults stop at 30 units and 80 calls (`units.left_out` says how many were left out). Raise them for that run, for example `settings={"llm.max_units": 2000, "llm.max_calls": 10000}`; `llm.workers` above 1 only if the model's server answers several requests at a time. The address of the model must be a plain chat-completions endpoint, never an agent that answers with its own tools and instructions.
+A large review needs room: the defaults stop at 30 units and 80 calls (`units.left_out` says how many were left out). Raise them for that run, for example `settings={"llm.max_units": 2000, "llm.max_calls": 10000}`; `llm.packet_lines` (for example 250) reviews neighbouring functions together and `llm.lenses_per_call: 0` asks everything about a piece of code in one question: fewer calls. `llm.workers` above 1 only if the model's server answers several requests at a time. The address of the model must be a plain chat-completions endpoint, never an agent that answers with its own tools and instructions.
+
+`not_run` names the tools that failed and why: with something in it, few or no findings prove nothing.
 
 A finding of the model is a claim: read the code at `file:line_start` before you report it as real or change anything.
 
@@ -28,10 +31,11 @@ Always pass `--json` and read the JSON. Run every command from the repository ro
 
 | Goal | Command | Output / exit code |
 |---|---|---|
-| Review what is about to be pushed | `aigit review --scope range:@{u}..HEAD --json` | `{review_id, blocked, findings[]}`; exit 1 if blocked |
+| Review what is about to be pushed | `aigit review --scope range:@{u}..HEAD --json` | `{review_id, blocked, not_run, findings[]}`; exit 1 if blocked |
 | Review staged files | `aigit review --scope staged --json` | same |
 | Review the whole project / a directory / a commit | `--scope all`, `--scope dir:src/api`, `--scope commit:<sha>` | same |
-| Follow a long review while it runs | `aigit review --scope all --json --live live.jsonl` | one JSON line per finding as it arrives (`event`: `start`, `finding`, `unit`) |
+| One level at a time | `aigit review --scope all --steps static --json`, then `--steps tests`, `--steps model` | static tools; the tests with their coverage; the model, told what the last static review found |
+| Follow a long review while it runs | `aigit review --scope all --json --live live.jsonl` | one JSON line per piece of code as soon as it is reviewed (`event`: `start`, `unit`) |
 | Change a setting for one review | `aigit review --scope all --set llm.max_units=500 --json` | any entry of `.aigit/config.yml` |
 | Skip the LLM or the dependency check | `--llm off`, `--no-deps` | faster, deterministic only |
 | Outcome of the last review | `aigit gate --json` | `{review_id, blocked, blocking[]}`; exit 1 if blocked, 2 if no review yet |

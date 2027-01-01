@@ -27,6 +27,7 @@ _LANGS = {
 }
 _PARSERS: dict[str, object] = {}
 _HEADER_MAX = 40
+MODULE = "livello modulo"
 
 
 @dataclass
@@ -40,6 +41,7 @@ class Unit:
     header: list[str] = field(default_factory=list)
     changed: set[int] = field(default_factory=set)
     hints: list[dict] = field(default_factory=list)    # finding statici dentro l'unita'
+    uncovered: list[int] = field(default_factory=list)     # righe che nessun test esegue
 
     @property
     def language(self) -> str:
@@ -126,7 +128,7 @@ def _file_units(path: str, text: str, focus: set[int] | None, max_lines: int) ->
         for g in groups:
             a, b = max(1, g[0] - 3), min(len(lines), g[-1] + 3)
             for ca, cb in _chunks(a, b, max_lines):
-                ranges.append((ca, cb, "livello modulo", "module"))
+                ranges.append((ca, cb, MODULE, "module"))
     elif rest and parser is not None and focus is None:
         pass   # scope «tutto»: il codice fuori dalle definizioni non e' una unita' per se'
 
@@ -138,8 +140,24 @@ def _file_units(path: str, text: str, focus: set[int] | None, max_lines: int) ->
     return units
 
 
+def _packets(units: list[Unit], lines: list[str], size: int) -> list[Unit]:
+    """Le unita' vicine dello stesso file unite finche' stanno in `size` righe: il modello vede insieme cio' che sta insieme."""
+    out: list[Unit] = []
+    for u in sorted(units, key=lambda u: (u.start, u.end)):
+        last = out[-1] if out else None
+        if last is None or max(last.end, u.end) - last.start + 1 > size:
+            out.append(u)
+            continue
+        end = max(last.end, u.end)
+        names = [n for n in (*last.symbol.split(", "), u.symbol) if n != MODULE] or [MODULE]
+        joined = Unit(u.file, last.start, end, ", ".join(dict.fromkeys(names)), "group" if last.kind != u.kind or last.kind != "module" else "module",
+                      lines[last.start - 1:end], last.header, last.changed | u.changed)
+        out[-1] = joined
+    return out
+
+
 def build_units(repo: Path, files: list[str], focus: dict[str, set[int]] | None, hints: list | None = None,
-                max_lines: int = 150, max_units: int = 30, skip=lambda p: False) -> tuple[list[Unit], int]:
+                max_lines: int = 150, max_units: int = 30, skip=lambda p: False, packet_lines: int = 0) -> tuple[list[Unit], int]:
     """(unita' ordinate per priorita', numero di unita' scartate per il limite).
 
     `focus`: file -> righe da guardare (diff e righe dei finding statici); None = tutto il file.
@@ -156,7 +174,8 @@ def build_units(repo: Path, files: list[str], focus: dict[str, set[int]] | None,
         fo = None if focus is None else focus.get(f)
         if focus is not None and not fo:
             continue
-        units += _file_units(f, text, fo, max_lines)
+        mine = _file_units(f, text, fo, max_lines)
+        units += _packets(mine, text.splitlines(), packet_lines) if packet_lines > 0 else mine
     for u in units:
         u.hints = [h for h in hints if h.get("file") == u.file and u.start <= (h.get("line") or 0) <= u.end]
     units.sort(key=lambda u: (-len(u.hints), -len(u.changed), u.end - u.start))

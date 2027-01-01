@@ -95,15 +95,17 @@ def test_a_review_is_followed_to_its_end_and_each_finding_comes_once(project, mo
         started = await call("review_start", repo=str(project), scope="all", lenses=["security", "errors"], deps=False)
         assert started == {"run": 1, "scope": "all", "state": "running"}
         early = await call("review_progress", repo=str(project), wait_s=50)
-        assert early["state"] == "running" and early["findings"] and early["units"]["done"] < early["units"]["total"] == 4      # arriva mentre lavora
+        assert early["state"] == "running" and early["packets"] and early["units"]["done"] < early["units"]["total"] == 4      # arriva mentre lavora
         busy = await call("review_start", repo=str(project), scope="all")
         assert busy[0] == "error" and "in corso" in busy[1]
         model.hold.set()
-        seen, state = list(early["findings"]), early
+        seen, state = list(early["packets"]), early
         while state["state"] == "running" or state["more"]:
             state = await call("review_progress", repo=str(project), after=state["next"], wait_s=20)
-            seen += state["findings"]
+            seen += state["packets"]
         assert state["state"] == "done" and state["units"]["done"] == 4
+        assert len(seen) == 4
+        seen = [{**f, "file": p["file"]} for p in seen for f in p["findings"]]
         keys = [(f["file"], f["line_start"], f["lens"]) for f in seen]
         assert len(keys) == len(set(keys)) == 8 and {f["lens"] for f in seen} == {"security", "errors"}
         rows = await call("findings", repo=str(project), source="llm:")

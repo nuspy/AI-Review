@@ -222,15 +222,15 @@ Languages (`testgen.languages`, default all seven): **Python** with pytest; **Go
 
 ## MCP server
 
-`aigit mcp` is an MCP server on stdio (`pip install aigit-review[mcp]`): an agent starts a review, reads the findings **while they arrive** and prepares fixes, without parsing a command line. The review runs in a process of its own and survives the client; its state is in `.aigit/runs/`.
+`aigit mcp` is an MCP server on stdio (`pip install aigit-review[mcp]`): an agent starts a review, reads the findings **while they arrive**, one piece of code at a time, and prepares fixes, without parsing a command line. The review runs in a process of its own and survives the client; its state is in `.aigit/runs/`.
 
 ```
 claude mcp add -s user aigit -- C:\path\to\.venv\Scripts\aigit.exe mcp
 ```
 
-Tools: `review_start`, `review_progress`, `review_stop`, `findings`, `gate`, `mark_finding`, `propose_fix`, `apply_fix`, `dependencies`, `lenses`. On the command line the same live results come with `aigit review --live FILE` (one JSON line per finding), and `--set llm.max_units=500` changes a setting for one review.
+Tools: `review_start`, `review_progress`, `review_stop`, `findings`, `gate`, `mark_finding`, `propose_fix`, `apply_fix`, `dependencies`, `lenses`. On the command line the same live results come with `aigit review --live FILE` (one JSON line per piece of code), and `--set llm.max_units=500` changes a setting for one review.
 
-For large reviews: `llm.workers` reviews several functions at a time when the model's server can answer in parallel, and `llm.json_mode: true` asks the server for a JSON answer (`response_format`), which also keeps a server that stops repeating texts from cutting the JSON.
+For large reviews: `llm.packet_lines` reviews neighbouring functions together, `llm.lenses_per_call: 0` asks all the topics about a piece of code in one question, `llm.workers` reviews several functions at a time when the model's server can answer in parallel, and `llm.json_mode: true` asks the server for a JSON answer (`response_format`), which also keeps a server that stops repeating texts from cutting the JSON. Every question is a conversation of its own with the full instructions and one piece of code, so the size of the project never fills the model's context. The order is fixed: static checks, then the tests (`coverage`, or a ready `coverage json` named in `analyzers.coverage.report`), then the model, which is told what the first two found.
 
 ## The review document
 

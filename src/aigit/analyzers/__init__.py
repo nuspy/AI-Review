@@ -18,6 +18,9 @@ REGISTRY: dict[str, type[Analyzer]] = {c.name: c for c in (
     Ruff, Bandit, Gitleaks, GoVet, Staticcheck, Gosec, Clippy, Dotnet, Eslint, Pmd, Semgrep, Coverage)}
 
 
+DYNAMIC = {"coverage"}            # eseguono il progetto: vengono dopo quelli che lo leggono soltanto
+
+
 def select(config: dict, scope: Scope) -> list[Analyzer]:
     langs = languages(scope.repo, scope.files)
     chosen = []

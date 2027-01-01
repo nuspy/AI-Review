@@ -19,6 +19,7 @@ class Scope:
     lines: dict[str, set[int]] | None = None
     ref_range: str = ""
     spec: str = ""            # come rilanciare lo stesso scope: `kind` o `kind:arg`
+    uncovered: dict[str, set[int]] = field(default_factory=dict)      # righe che nessun test esegue (analizzatore coverage)
 
     def is_changed(self, file: str, line: int) -> bool:
         if self.lines is None:

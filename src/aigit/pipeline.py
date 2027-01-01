@@ -16,6 +16,7 @@ from .models import AnalyzerRun, Finding
 from .scope import Scope
 from .store import Store
 
+STEPS = ("static", "tests", "model")
 _MANIFEST_NAMES = ("requirements", "poetry.lock", "uv.lock", "Cargo.lock", "package-lock.json", "pom.xml",
                    "packages.lock.json", ".csproj", "go.mod")
 
@@ -52,9 +53,15 @@ def _line_text(repo: Path, f: Finding, cache: dict[str, list[str]]) -> str:
 
 def run_review(store: Store, scope: Scope, cfg: dict, recheck_deps: bool = False,
                with_deps: bool = True, dep_mode: str | None = None, with_llm: bool = True,
-               llm_transport=None, progress=None, on_event=None) -> Outcome:
+               llm_transport=None, progress=None, on_event=None, steps=STEPS) -> Outcome:
     """`progress(testo)`: chiamata a ogni fase (per la GUI); un suo errore non ferma la review.
+    `steps`: quali dei tre livelli eseguire, sempre in quest'ordine: gli strumenti statici e le librerie, i test, il modello. Senza gli statici il
+    modello riceve quelli dell'ultima review che li ha eseguiti.
     `on_event(dict)`: i risultati del modello appena arrivano (llm/stage.py)."""
+    bad = set(steps) - set(STEPS)
+    if bad or not steps:
+        raise ValueError(f"passi sconosciuti: {', '.join(sorted(bad)) or 'nessuno'} (sono: {', '.join(STEPS)})")
+
     def note(msg: str) -> None:
         if progress:
             try:
@@ -68,12 +75,14 @@ def run_review(store: Store, scope: Scope, cfg: dict, recheck_deps: bool = False
     out = Outcome(rid, scope)
 
     for a in az.select(cfg, scope):
+        if ("tests" if a.name in az.DYNAMIC else "static") not in steps:
+            continue
         note(f"analizzatore {a.name}")
         run = a.analyze(scope)
         out.runs.append(run)
         out.findings += run.findings
 
-    if with_deps and cfg["deps"].get("enabled", True):
+    if with_deps and "static" in steps and cfg["deps"].get("enabled", True):
         note("librerie")
         inv = inventory(scope.repo, exclude=tuple(cfg["paths"]["exclude"]))
         if inv:
@@ -95,11 +104,14 @@ def run_review(store: Store, scope: Scope, cfg: dict, recheck_deps: bool = False
 
     llm_mode = cfg["gate"].get("llm_mode", "advisory")
     unreachable_block = None
+    if "model" not in steps:
+        with_llm = False
     if with_llm and llm_mode != "off":
         note("controllo con il modello")
+        known = out.findings if "static" in steps else out.findings + store.last_static(scope.files)
         try:
             gw = LlmGateway(cfg, store, transport=llm_transport)
-            stage = run_stage(store, gw, cfg, scope, out.findings, rid, on_event=on_event)
+            stage = run_stage(store, gw, cfg, scope, known, rid, on_event=on_event)
             out.findings += stage.findings
             out.llm = {**stage.summary, "mode": llm_mode, "gateway": gw.summary()}
             if stage.unreachable:
@@ -151,6 +163,7 @@ def run_review(store: Store, scope: Scope, cfg: dict, recheck_deps: bool = False
         "analyzers": {r.name: {"state": _state(r), "findings": len(r.findings),
                                "reason": r.skipped_reason or r.error, "seconds": round(r.duration_s, 2)}
                       for r in out.runs},
+        "steps": [s for s in STEPS if s in steps],
         "scope": {"kind": scope.kind, "label": scope.label, "spec": scope.spec, "files": scope.files},
         "languages": sorted(languages(scope.repo, scope.files)),
         "branch": gitutil.current_branch(scope.repo),

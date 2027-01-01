@@ -87,11 +87,13 @@ def _events(d: Path) -> list[dict]:
     return [json.loads(line) for line in raw[:raw.rfind(b"\n") + 1].splitlines() if line.strip()]      # la riga ancora in scrittura si legge dopo
 
 
-def review_start(repo: str, scope: str = "range:@{u}..HEAD", llm: str = "", lenses: list[str] | None = None, deps: bool = True,
+def review_start(repo: str, scope: str = "range:@{u}..HEAD", llm: str = "", lenses: list[str] | None = None, deps: bool = True, steps: list[str] | None = None,
                  settings: dict[str, Any] | None = None) -> dict:
     """Start a code review in the background and return its `run` number at once; read the results while they arrive with review_progress.
     `repo`: a folder of the git repository. `scope`: staged, all, range:A..B, commit:SHA, dir:PATH. `llm`: off (only linters and scanners),
-    advisory or blocking; empty keeps the project's setting. `lenses`: what the model looks for (list with `lenses`). `settings`: other
+    advisory or blocking; empty keeps the project's setting. `steps`: which levels to run, empty for all three, always in this order: static
+    (linters, scanners, libraries), tests (runs the tests and measures what they cover), model. They can run one at a time: the model alone is
+    given the static results of the last review that had them. `lenses`: what the model looks for (list with `lenses`). `settings`: other
     entries of .aigit/config.yml for this run only, for example {"llm.max_units": 500, "llm.workers": 2}. A review that was interrupted
     and is started again with the same scope does not ask the model what it already answered."""
     root = _repo(repo)
@@ -113,6 +115,7 @@ def review_start(repo: str, scope: str = "range:@{u}..HEAD", llm: str = "", lens
     args = ["review", "--scope", scope, "--json", "--live", str(d / "live.jsonl")]
     args += ["--llm", llm] if llm else []
     args += [] if deps else ["--no-deps"]
+    args += ["--steps", ",".join(steps)] if steps else []
     for p in pairs:
         args += ["--set", p]
     with open(d / "out.json", "wb") as out, open(d / "err.txt", "wb") as err:
@@ -127,7 +130,7 @@ def _state(d: Path) -> dict:
     if not (d / "done").exists() and not _alive(meta["pid"]):
         try:
             res = json.loads((d / "out.json").read_text(encoding="utf-8"))
-            end = {"state": "done", "review_id": res["review_id"], "blocked": res["blocked"], "findings_total": len(res["findings"])}
+            end = {"state": "done", "review_id": res["review_id"], "blocked": res["blocked"], "findings_total": len(res["findings"]), "not_run": res["not_run"]}
         except (OSError, ValueError, KeyError):
             end = {"state": "failed", "error": (d / "err.txt").read_text(encoding="utf-8", errors="replace").strip()[-1500:] or "interrotta"}
         (d / "done").write_text(json.dumps(end), encoding="utf-8")
@@ -135,9 +138,10 @@ def _state(d: Path) -> dict:
     return {"run": int(d.name), "scope": meta["scope"], "started": meta["started"], **end}
 
 
-def review_progress(repo: str, run: int | None = None, after: int = 0, wait_s: int = 30, min_severity: str = "info", limit: int = 40) -> dict:
-    """The new findings of a running review and how far it is. Call it again with `after` set to the `next` of the answer before: each finding
-    comes once. It waits up to `wait_s` seconds (50 at most) for something new, so there is no need to pause between calls. `run`: the number
+def review_progress(repo: str, run: int | None = None, after: int = 0, wait_s: int = 30, min_severity: str = "info", limit: int = 10) -> dict:
+    """What a running review found since last time, in packets, and how far it is. A packet is one piece of code (a class, or functions that are
+    near each other) with everything known about it: the static checks, how many lines no test executes, the model's findings. Call it again with
+    `after` set to the `next` of the answer before: each packet comes once; one without findings is only counted. It waits up to `wait_s` seconds (50 at most) for something new, so there is no need to pause between calls. `run`: the number
     from review_start, empty for the last one. `min_severity`: info, low, medium, high, critical. `state` is running, done or failed."""
     d, floor = _run_dir(_repo(repo), run), int(Severity.parse(min_severity))
     until = time.monotonic() + max(0, min(int(wait_s), WAIT_MAX))
@@ -148,14 +152,15 @@ def review_progress(repo: str, run: int | None = None, after: int = 0, wait_s: i
         while at < len(events) and len(new) < max(1, int(limit)):
             e = events[at]
             at += 1
-            if e["event"] == "finding" and int(Severity.parse(e["severity"])) >= floor:
-                new.append({k: v for k, v in e.items() if k not in ("event", "at") and v not in (None, "")})
+            got = [f for f in e.get("findings", []) if int(Severity.parse(f["severity"])) >= floor] if e["event"] == "unit" else []
+            if got:
+                new.append({k: v for k, v in {**e, "findings": got}.items() if k not in ("event", "at", "done", "total") and v not in (None, "", [], 0)})
         if new or state["state"] != "running" or time.monotonic() >= until:
             break
         time.sleep(0.5)
     units = [e for e in events if e["event"] == "unit"]
     start = next((e for e in events if e["event"] == "start"), None)
-    out = {**state, "next": at, "more": at < len(events), "findings": new}
+    out = {**state, "next": at, "more": at < len(events), "packets": new}
     if start:
         out["units"] = {"done": len(units), "total": start["units"], "left_out": start["dropped"]}
         if units and len(units) < start["units"] and state["state"] == "running":
