@@ -66,7 +66,7 @@ def project(tmp_path, model):
     (w / ".aigit" / "providers.json").write_text(json.dumps({"version": 1, "providers": [
         {"id": "finto", "type": "openai_compat", "base_url": f"http://127.0.0.1:{model.http.server_port}/v1", "model": "finto", "api_key": ""}],
         "assignments": {r: "finto" for r in ("triage", "review", "judge", "fix", "study")}}))
-    (w / ".aigit" / "config.yml").write_text(f"llm:\n  registry_path: {json.dumps(str(w / '.aigit' / 'providers.json'))}\n  json_mode: true\n  triage: false\n")
+    (w / ".aigit" / "config.yml").write_text(f"llm:\n  registry_path: {json.dumps(str(w / '.aigit' / 'providers.json'))}\n  json_mode: true\n  triage: false\n  lenses_per_call: 1\n  packet_lines: 0\n")
     return w
 
 

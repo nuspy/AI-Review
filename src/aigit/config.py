@@ -58,8 +58,8 @@ DEFAULTS: dict[str, Any] = {
         "block_from": "high",          # gravita' minima dei finding LLM che bloccano (solo con gate.llm_mode: blocking)
         "min_confidence": 0.6,
         "max_units": 30, "max_unit_lines": 150, "max_calls": 80,
-        "lenses_per_call": 1,          # criteri chiesti insieme sullo stesso codice: 1 = uno per volta, 0 = tutti in una domanda
-        "packet_lines": 0,             # funzioni vicine dello stesso file riviste insieme fino a questo numero di righe; 0 = una per volta
+        "lenses_per_call": 0,          # criteri chiesti insieme sullo stesso codice: 0 = tutti in una domanda, 1 = uno per volta
+        "packet_lines": 120,           # funzioni vicine dello stesso file riviste insieme fino a questo numero di righe; 0 = una per volta
         "workers": 1,                  # unita' in revisione insieme: utile se il server del modello serve piu' richieste alla volta
         "temperature": 0.1, "reasoning": "none", "max_tokens": 1500, "timeout_s": 180,
         "json_mode": False,            # chiede al server una risposta JSON (response_format): solo se il server lo sa fare

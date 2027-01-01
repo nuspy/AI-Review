@@ -153,7 +153,7 @@ def configure(repo, tmp_path, ptype="openai_compat", base="http://127.0.0.1:9/v1
     cfg = cfgmod.load(repo)
     cfg["llm"]["registry_path"] = str(path)
     cfg["deps"]["enabled"] = False
-    cfg["llm"].update(llm)
+    cfg["llm"].update({"lenses_per_call": 1, "packet_lines": 0, **llm})      # un criterio e una funzione per domanda: le prove contano le domande
     return cfg
 
 
@@ -484,3 +484,13 @@ def test_the_three_levels_run_on_their_own_and_the_model_knows_the_last_static_o
     assert last.findings and all(f.source.startswith(("llm:", "orphans")) for f in last.findings)
     with pytest.raises(ValueError, match="boh"):
         go("boh")
+
+
+def test_the_library_lists_are_left_to_the_library_check(repo, tmp_path):
+    (repo / "requirements.txt").write_text("requests==2.19.1\n")
+    (repo / "go.mod").write_text("module x\n\nrequire github.com/a/b v1.0.0\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-qm", "libraries"], cwd=repo, check=True, capture_output=True)
+    fake = FakeLlm()
+    review(repo, configure(repo, tmp_path), fake)
+    assert not [c for c in fake.calls if "2.19.1" in str(c) or "go.mod" in str(c)]

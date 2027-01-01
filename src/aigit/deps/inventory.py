@@ -5,6 +5,7 @@ import json
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from fnmatch import fnmatch
 from pathlib import Path
 
 try:
@@ -131,6 +132,12 @@ _PARSERS = [
     ("*.csproj", _csproj),
     ("go.mod", _go_mod),
 ]
+
+
+def is_manifest(file: str) -> bool:
+    """Un elenco di librerie: lo leggono i controlli delle librerie, che sanno versioni e vulnerabilità vere."""
+    name = file.rsplit("/", 1)[-1]
+    return any(fnmatch(name, pattern) for pattern, _ in _PARSERS)
 
 
 def inventory(repo: Path, files: list[str] | None = None, exclude: tuple[str, ...] = ()) -> list[Dependency]:

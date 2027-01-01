@@ -4,6 +4,7 @@ from __future__ import annotations
 from ..models import Finding, Severity
 from ..scope import Scope
 from .base import Analyzer, parsed, run_on
+from .orphans import is_test
 
 
 def _rel(path: str, scope: Scope) -> str:
@@ -59,6 +60,8 @@ class Bandit(Analyzer):
         done = run_on([*cmd, "-f", "json", "-q", *[str(a) for a in self.options.get("args") or []]], files, scope.repo)
         out: list[Finding] = []
         for it in (it for r in done for it in parsed(r).get("results", [])):
+            if it["test_id"] == "B101" and is_test(_rel(it["filename"], scope)):      # in un test `assert` è il modo giusto di verificare
+                continue
             f = Finding("bandit", it["test_id"], "security", self._SEV.get(it["issue_severity"], Severity.LOW),
                         it["issue_text"], _rel(it["filename"], scope), it["line_number"], it["line_number"],
                         confidence=self._CONF.get(it["issue_confidence"], 0.5), evidence=it.get("code", "").strip())
