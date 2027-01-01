@@ -1,8 +1,7 @@
 """GUI, seconda parte: nuova review in background, impostazioni, librerie, codice collegato, export, confronto."""
 import json
-import threading
+import subprocess
 import time
-from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -11,7 +10,6 @@ from fastapi.testclient import TestClient
 from aigit import hooks
 from aigit import scope as scopemod
 from aigit.deps import sources
-from aigit.gui import more
 from aigit.gui.server import create_app
 from aigit.pipeline import run_review
 from test_fixes import CALC, GOOD, FixFake, _setup, proj  # noqa: F401  (proj e' una fixture)
@@ -36,47 +34,51 @@ def test_git_refs_and_scope_preview(proj, c):
 
 
 # ---------------------------------------------------------------------------- nuova review
-def test_start_review_runs_in_background_one_at_a_time_and_reports_progress(proj, c, monkeypatch):
-    gate = threading.Event()
-    seen = {}
-
-    def slow(store, scope, cfg, **kw):
-        seen["kw"], seen["mode"] = kw, cfg["gate"]["llm_mode"]
-        kw["progress"]("analizzatore ruff")
-        gate.wait(10)
-        return SimpleNamespace(review_id=store.start_review("x"), blocked=False, findings=[1, 2], blocking=[])
-
-    monkeypatch.setattr(more, "run_review", slow)
-    j = c.post("/api/reviews", headers=H, json={"spec": "all", "llm": "blocking", "deps": False}).json()
-    assert j["state"] == "running"
-    time.sleep(0.3)
-    assert c.get(f"/api/jobs/{j['id']}", headers=H).json()["message"] == "analizzatore ruff"
-    assert c.post("/api/reviews", headers=H, json={"spec": "all"}).status_code == 409           # una alla volta
-    gate.set()
-    for _ in range(50):
-        done = c.get(f"/api/jobs/{j['id']}", headers=H).json()
-        if done["state"] != "running":
-            break
-        time.sleep(0.1)
-    assert done["state"] == "done" and done["review_id"] and done["findings"] == 2
-    assert seen["mode"] == "blocking" and seen["kw"]["with_deps"] is False and seen["kw"]["with_llm"] is True
-    assert c.post("/api/reviews", headers=H, json={"spec": "boh"}).status_code == 422
-    assert c.post("/api/reviews", headers=H, json={"spec": "all", "llm": "tutto"}).status_code == 422
-    assert c.get("/api/jobs/nonesiste", headers=H).status_code == 404
-
-
-def test_start_review_for_real_then_the_new_review_is_listed(proj, c):
-    j = c.post("/api/reviews", headers=H, json={"spec": "all", "llm": "off", "deps": False}).json()
-    for _ in range(200):
-        d = c.get(f"/api/jobs/{j['id']}", headers=H).json()
-        if d["state"] != "running":
-            break
+def _wait(c, run, most=90):
+    t0, after, got = time.time(), 0, []
+    while time.time() - t0 < most:
+        d = c.get(f"/api/runs/{run}", headers=H, params={"after": after}).json()
+        after, got = d["next"], got + d["packets"]
+        if d["state"] != "running" and not d["more"]:
+            return d, got
         time.sleep(0.2)
+    raise AssertionError(d)
+
+
+def test_a_review_runs_on_its_own_one_at_a_time_and_is_followed(proj, c):
+    j = c.post("/api/runs", headers=H, json={"kind": "review", "spec": "all", "llm": "off", "deps": False, "steps": ["static"]}).json()
+    assert j["state"] == "running" and j["kind"] == "review"
+    assert c.post("/api/runs", headers=H, json={"kind": "review", "spec": "all"}).status_code == 409           # una alla volta
+    d, _ = _wait(c, j["run"])
     assert d["state"] == "done", d
-    st = c.get("/api/state", headers=H).json()
-    assert st["reviews"][0]["id"] == d["review_id"]
+    assert {t["name"] for t in d["tools"]} >= {"ruff", "orphans", "patterns"} and all(t["state"] in ("ok", "skipped") for t in d["tools"])
+    assert c.get("/api/runs", headers=H).json()["runs"][0]["run"] == j["run"]
+    assert c.get("/api/state", headers=H).json()["reviews"][0]["id"] == d["review_id"]
     rv = c.get(f"/api/reviews/{d['review_id']}", headers=H).json()
     assert any(f["rule_id"] == "F841" for f in rv["findings"])
+
+
+def test_a_run_with_wrong_choices_never_starts(proj, c):
+    for bad in ({"kind": "review", "spec": "boh"}, {"kind": "review", "spec": "all", "llm": "tutto"}, {"kind": "review", "spec": "all", "steps": ["inventato"]},
+                {"kind": "review", "spec": "dir:tests,../fuori"}, {"kind": "review", "spec": "all", "settings": {"fixes.test_command": "x"}},
+                {"kind": "review", "spec": "all", "settings": {"llm.workers": 0}}, {"kind": "boh"}, {"kind": "fixes", "fingerprints": ["a; b"]},
+                {"kind": "tests", "spec": "range:x; rm -rf /"}, {"kind": "tests", "ticket": "no spaces"}, {"kind": "tests", "limit": 0}):
+        assert c.post("/api/runs", headers=H, json=bad).status_code == 422, bad
+    assert c.get("/api/runs/77", headers=H).status_code == 404 and c.get("/api/runs", headers=H).json() == {"runs": []}
+
+
+def test_coverage_and_structure_are_read_from_the_last_measure(proj, c):
+    assert c.get("/api/coverage", headers=H).json() == {}
+    (proj / "sola.py").write_text("def mai(x):\n    y = x + 1\n    return y\n")                         # nessun test la importa: conta lo stesso
+    subprocess.run(["git", "add", "sola.py"], cwd=proj, check=True)
+    d, _ = _wait(c, c.post("/api/runs", headers=H, json={"kind": "coverage"}).json()["run"])
+    assert d["state"] == "done", d
+    cov = c.get("/api/coverage", headers=H).json()
+    assert 0 < cov["percent"] < 100 and cov["functions"][0]["symbol"] == "mai"
+    d, _ = _wait(c, c.post("/api/runs", headers=H, json={"kind": "orphans", "no_model": True}).json()["run"])
+    got = c.get("/api/structure/orphans", headers=H).json()["items"]
+    assert got and all(o["answer"] is None and o["candidates"] is not None for o in got)
+    assert c.get("/api/structure/boh", headers=H).status_code == 404
 
 
 # ---------------------------------------------------------------------------- impostazioni
@@ -90,10 +92,10 @@ def test_settings_read_write_validate_and_persist(proj, c):
     ok = c.put("/api/settings", headers=H, json={"changes": {
         "gate.block_from": "medium", "llm.min_confidence": 0.75, "llm.context.mode": "depth", "llm.context.depth": 2,
         "llm.lenses": ["security"], "analyzers.ruff.blocking_from": "low", "analyzers.bandit.enabled": False,
-        "fixes.auto": "blocking", "deps.ttl_days": 30}})
+        "fixes.redo": False, "deps.ttl_days": 30}})
     assert ok.status_code == 200
     v = ok.json()["values"]
-    assert v["gate.block_from"] == "medium" and v["llm.context.depth"] == 2 and v["fixes.auto"] == "blocking"
+    assert v["gate.block_from"] == "medium" and v["llm.context.depth"] == 2 and v["fixes.redo"] is False
     saved = yaml.safe_load((proj / ".aigit" / "config.yml").read_text(encoding="utf-8"))
     assert saved["gate"]["block_from"] == "medium" and saved["llm"]["lenses"] == ["security"]
     assert saved["analyzers"]["bandit"]["enabled"] is False and saved["analyzers"]["ruff"]["blocking_from"] == "low"

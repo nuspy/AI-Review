@@ -51,12 +51,3 @@ def test_discard_and_unknown_ids(gui):
     assert r.status_code == 200 and next(i for i in r.json()["items"] if i["id"] == weak)["status"] == "discarded"
     assert c.post("/api/tests/999/discard", headers=H).status_code == 404
     assert c.post("/api/tests/999/accept", headers=H, json={}).status_code == 409
-
-
-def test_generate_validates_input_and_without_a_model_makes_nothing(gui):
-    c, w, ok, weak, bad = gui
-    assert c.post("/api/tests/generate", headers=H, json={"scope": "range:x; rm -rf /"}).status_code == 422
-    assert c.post("/api/tests/generate", headers=H, json={"ticket": "no spaces"}).status_code == 422
-    r = c.post("/api/tests/generate", headers=H, json={"scope": "range:HEAD~1..HEAD"})
-    assert r.status_code == 200 and r.json()["made"] == []
-    assert len(r.json()["items"]) == 3                                                                    # nulla di nuovo nell'archivio

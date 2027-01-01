@@ -5,9 +5,7 @@ Tutto passa dal token e dal controllo dell'host di `server.create_app`; qui si a
 from __future__ import annotations
 
 import re
-import threading
 import time
-import uuid
 from pathlib import Path
 
 import yaml
@@ -23,7 +21,6 @@ from ..llm.gateway import ROLES
 from ..llm.lenses import load_lenses
 from ..llm.units import build_units
 from ..models import Severity
-from ..pipeline import run_review
 from ..report import export as exp
 from ..store import Store
 
@@ -48,15 +45,30 @@ SETTINGS: dict[str, dict] = {
     "llm.judge_from": {"enum": SEV, "label": "Seconda passata di conferma da questa gravità"},
     "llm.block_from": {"enum": SEV, "label": "Finding del modello: gravità minima che blocca"},
     "llm.min_confidence": {"type": "float", "min": 0, "max": 1, "label": "Confidenza minima per bloccare"},
-    "llm.max_calls": {"type": "int", "min": 1, "max": 1000, "label": "Chiamate al modello al massimo per review"},
-    "llm.max_units": {"type": "int", "min": 1, "max": 500, "label": "Funzioni/classi rivedute al massimo per review"},
+    "llm.max_calls": {"type": "int", "min": 1, "max": 100000, "label": "Chiamate al modello al massimo per review"},
+    "llm.max_units": {"type": "int", "min": 1, "max": 100000, "label": "Funzioni/classi rivedute al massimo per review"},
     "llm.cloud_consent": {"type": "bool", "label": "Consenso a mandare il codice a modelli nel cloud"},
     "llm.context.enabled": {"type": "bool", "label": "Mostra al modello il codice collegato"},
     "llm.context.mode": {"enum": ["auto", "depth"], "label": "Codice collegato: per coesione · numero fisso di salti"},
     "llm.context.depth": {"type": "int", "min": 0, "max": 5, "label": "Salti (modo «numero fisso»)"},
     "llm.context.max_depth": {"type": "int", "min": 1, "max": 5, "label": "Salti al massimo (modo «per coesione»)"},
     "llm.context.min_score": {"type": "float", "min": 0, "max": 1, "label": "Coesione minima (modo «per coesione»)"},
-    "fixes.auto": {"enum": ["off", "blocking"], "label": "Genera da sola la correzione dei problemi bloccanti"},
+    "llm.workers": {"type": "int", "min": 1, "max": 32, "label": "Domande al modello insieme (1 se il suo server ne serve una per volta)"},
+    "llm.packet_lines": {"type": "int", "min": 0, "max": 2000, "label": "Funzioni vicine riviste insieme fino a queste righe (0 = una per volta)"},
+    "llm.lenses_per_call": {"type": "int", "min": 0, "max": 20, "label": "Cose da cercare in una domanda sola (0 = tutte insieme)"},
+    "llm.json_mode": {"type": "bool", "label": "Chiedi al server risposte in JSON (solo se lo sa fare)"},
+    "analyzers.patterns.similarity": {"type": "float", "min": 0.4, "max": 1, "label": "Quanto devono somigliarsi due funzioni (1 = uguali)"},
+    "analyzers.patterns.min_lines": {"type": "int", "min": 3, "max": 200, "label": "Funzioni quasi uguali: da queste righe in su"},
+    "analyzers.patterns.min_branches": {"type": "int", "min": 3, "max": 100, "label": "Catene di confronti: da questi rami in su"},
+    "analyzers.orphans.history": {"type": "bool", "label": "Cerca nella storia di git quando una funzione è stata scollegata"},
+    "analyzers.coverage.min_total": {"type": "float", "min": 0, "max": 100, "label": "Copertura minima di tutto il progetto, in % (0 = non controllare)"},
+    "analyzers.coverage.min_changed": {"type": "float", "min": 0, "max": 100, "label": "Copertura minima delle righe cambiate, in % (0 = non controllare)"},
+    "testgen.max_units": {"type": "int", "min": 1, "max": 200, "label": "Test scritti al massimo per volta"},
+    "fixes.min_severity": {"enum": SEV, "label": "Proponi una modifica da questa gravità"},
+    "fixes.redo": {"type": "bool", "label": "Rifai da sole le proposte superate da una modifica applicata"},
+    "fixes.join_max_lines": {"type": "int", "min": 20, "max": 5000, "label": "Righe al massimo di una modifica che unisce più problemi"},
+    "fixes.join_max_problems": {"type": "int", "min": 1, "max": 100, "label": "Problemi al massimo risolti insieme"},
+    "fixes.max_files": {"type": "int", "min": 1, "max": 100, "label": "File al massimo toccati da una modifica"},
     "fixes.verify": {"type": "bool", "label": "Prova le correzioni in una copia temporanea"},
     "fixes.run_tests": {"enum": ["auto", "never"], "label": "Esegui i test nella verifica"},
     "spec.enabled": {"type": "bool", "label": "Usa reviews.md"},
@@ -103,8 +115,6 @@ def _check(key: str, value, rule: dict, lenses: set[str]):
 
 
 def register(app: FastAPI, repo: Path, ctx, fail) -> None:
-    jobs: dict[str, dict] = {}
-    lock = threading.Lock()
     graph_cache: dict = {}
 
     # ------------------------------------------------------------------ testo delle lenti
@@ -173,9 +183,10 @@ def register(app: FastAPI, repo: Path, ctx, fail) -> None:
         if kind in ("range", "commit") and (not arg or arg.startswith("-") or not _REF.match(arg)):
             raise ValueError("riferimento git non valido")
         if kind in ("dir", "module"):
-            p = (repo / arg).resolve()
-            if not arg or not p.is_relative_to(repo.resolve()) or not p.is_dir():
-                raise ValueError("cartella non valida")
+            for one in arg.split(","):                                  # una o piu' cartelle, con tutto quello che contengono
+                p = (repo / one.strip()).resolve()
+                if not one.strip() or not p.is_relative_to(repo.resolve()) or not p.is_dir():
+                    raise ValueError("cartella non valida")
         try:
             return scopemod.build(repo, kind, arg, cfg["paths"]["exclude"])
         except Exception as e:  # noqa: BLE001
@@ -191,50 +202,8 @@ def register(app: FastAPI, repo: Path, ctx, fail) -> None:
         lines = None if sc.lines is None else sum(len(v) for v in sc.lines.values())
         return {"label": sc.label, "files": len(sc.files), "changed_lines": lines, "sample": sc.files[:12]}
 
-    # ------------------------------------------------------------------ nuova review in background
-    @app.post("/api/reviews")
-    def start_review(body: dict = Body(...), c=Depends(ctx)):
-        cfg, _ = c
-        spec = str(body.get("spec", ""))
-        llm = body.get("llm", "default")
-        if llm not in ("default", "off", "advisory", "blocking"):
-            fail(422, "modalità del modello non valida")
-        try:
-            build_scope(spec, cfg)
-        except ValueError as e:
-            fail(422, str(e))
-        with lock:
-            if any(j["state"] == "running" for j in jobs.values()):
-                fail(409, "c'è già una review in corso: aspetta che finisca")
-            jid = uuid.uuid4().hex[:10]
-            jobs[jid] = {"id": jid, "state": "running", "message": "avvio", "started": time.time(), "spec": spec}
-
-        def work() -> None:
-            store = Store(repo)
-            try:
-                cfg2 = cfgmod.load(repo)
-                if llm in ("advisory", "blocking"):
-                    cfg2["gate"]["llm_mode"] = llm
-                out = run_review(store, build_scope(spec, cfg2), cfg2, with_deps=bool(body.get("deps", True)),
-                                 recheck_deps=bool(body.get("recheck_deps", False)), with_llm=llm != "off",
-                                 progress=lambda m: jobs[jid].update(message=m))
-                jobs[jid].update(state="done", review_id=out.review_id, blocked=out.blocked,
-                                 findings=len(out.findings), blocking=len(out.blocking), message="finita")
-            except Exception as e:  # noqa: BLE001
-                jobs[jid].update(state="error", message=f"{type(e).__name__}: {e}")
-            finally:
-                jobs[jid]["finished"] = time.time()
-                store.close()
-
-        threading.Thread(target=work, daemon=True, name=f"review-{jid}").start()
-        return dict(jobs[jid])
-
-    @app.get("/api/jobs/{job_id}")
-    def job(job_id: str):
-        j = jobs.get(job_id)
-        if j is None:
-            fail(404, "job inesistente")
-        return dict(j, seconds=round((j.get("finished") or time.time()) - j["started"], 1))
+    from . import work_api
+    work_api.register(app, repo, ctx, fail, build_scope, lambda k, v: _check(k, v, SETTINGS.get(k, {}), set(load_lenses(repo))))
 
     # ------------------------------------------------------------------ impostazioni
     def _settings_view(cfg: dict, store: Store) -> dict:
@@ -281,13 +250,13 @@ def register(app: FastAPI, repo: Path, ctx, fail) -> None:
             try:
                 if key == "llm.lenses":
                     ok[key] = _check(key, value, {}, lens_ids)
+                elif key in SETTINGS:
+                    ok[key] = _check(key, value, SETTINGS[key], lens_ids)
                 elif key.startswith("analyzers."):
                     _, name, field = (key.split(".") + ["", ""])[:3]
                     if name not in cfg["analyzers"] or field not in ("enabled", "blocking_from"):
                         raise ValueError("analizzatore o campo sconosciuto")
                     ok[key] = _check(key, value, {"type": "bool"} if field == "enabled" else {"enum": SEV}, lens_ids)
-                elif key in SETTINGS:
-                    ok[key] = _check(key, value, SETTINGS[key], lens_ids)
                 else:
                     raise ValueError("impostazione non modificabile da qui")
             except ValueError as e:

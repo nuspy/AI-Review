@@ -1,158 +1,8 @@
-/* aigit GUI: React (UMD) + htm, nessun passaggio di build. Routing a hash: #/  #/review/N  #/finding/N  #/fix/N  #/spec  #/tickets */
+/* aigit GUI: React (UMD) + htm, nessun passaggio di build: core.js (parti comuni), work.js (lavori, modifiche, struttura, test), questo file (il resto e la pagina).
+   Percorsi: #/  #/review/N  #/finding/N  #/fix/N  #/fixes  #/patterns  #/orphans  #/tests  #/run/N  #/new  #/libs  #/tickets  #/settings  #/spec */
 (function () {
+  const { html, TOKEN, SEV_IT, SEV_N, STATUS_IT, VERD_IT, api, useRoute, useLoad, Sev, SubNav, RunningElsewhere, RunPage, FixView, FixesPage, StructurePage, TestsPage, NewReviewPage, PatternBody, OrphanBody } = window.Aigit;
   const { useState, useEffect, useMemo, useRef, useCallback } = React;
-  const html = htm.bind(React.createElement);
-  const TOKEN = document.querySelector('meta[name="aigit-token"]').content;
-  const SEV_IT = { critical: "critica", high: "alta", medium: "media", low: "bassa", info: "info" };
-  const SEV_N = { critical: 4, high: 3, medium: 2, low: 1, info: 0 };
-  const STATUS_IT = { open: "aperto", false_positive: "falso positivo", accepted: "rischio accettato", deferred: "rinviato", fixed: "corretto" };
-  const VERD_IT = { verified: "verificata", partial: "verificata in parte", unverified: "non verificata", failed: "fallita" };
-
-  async function api(method, path, body) {
-    const res = await fetch("/api" + path, {
-      method, headers: { "X-Aigit-Token": TOKEN, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
-    let data = null;
-    try { data = await res.json(); } catch (e) { /* risposta vuota */ }
-    if (!res.ok) throw new Error((data && (data.detail || data.error)) || `errore ${res.status}`);
-    return data;
-  }
-
-  function useRoute() {
-    const parse = () => { const p = (location.hash || "#/").slice(1).split("/").filter(Boolean); return { page: p[0] || "review", id: p[1] ? Number(p[1]) || p[1] : null }; };
-    const [r, setR] = useState(parse);
-    useEffect(() => { const f = () => setR(parse()); window.addEventListener("hashchange", f); return () => window.removeEventListener("hashchange", f); }, []);
-    return r;
-  }
-
-  function useLoad(fn, deps) {
-    const [s, setS] = useState({ loading: true, data: null, error: "" });
-    const reload = useCallback(() => {
-      setS((o) => ({ ...o, loading: true }));
-      return fn().then((data) => setS({ loading: false, data, error: "" })).catch((e) => setS({ loading: false, data: null, error: e.message }));
-    }, deps);
-    useEffect(() => { reload(); }, [reload]);
-    return [s, reload, (d) => setS({ loading: false, data: d, error: "" })];
-  }
-
-  function Sev({ label }) {
-    return html`<span className=${"sev s" + SEV_N[label]}>${SEV_IT[label] || label}</span>`;
-  }
-
-  // ---------------------------------------------------------------- diff in stile GitHub
-  function Marked({ text, marks }) {
-    if (!marks || !marks.length) return text || " ";
-    const out = []; let pos = 0;
-    marks.slice().sort((a, b) => a[0] - b[0]).forEach(([a, b], i) => {
-      out.push(text.slice(pos, a)); out.push(html`<mark key=${i}>${text.slice(a, b)}</mark>`); pos = b;
-    });
-    out.push(text.slice(pos));
-    return out;
-  }
-  const SIGN = { add: "+", del: "-", ctx: " " };
-  const SIGN_WORD = { add: "riga aggiunta", del: "riga tolta", ctx: "riga invariata" };
-  function DiffTable({ diff }) {
-    if (!diff.hunks.length) return html`<p className="muted" style=${{ padding: "8px 12px" }}>Nessuna differenza.</p>`;
-    return html`<div className="aig-scroll"><table className="aig-diff"><tbody>
-      ${diff.hunks.map((h, i) => html`<${React.Fragment} key=${i}>
-        <tr className="aig-hunk"><td className="aig-no"></td><td className="aig-no"></td><td className="aig-sign"></td><td className="aig-code">${h.header}</td></tr>
-        ${h.lines.map((l, j) => html`<tr key=${j} className=${"aig-" + l.kind}>
-          <td className="aig-no">${l.old ?? ""}</td><td className="aig-no">${l.new ?? ""}</td>
-          <td className="aig-sign" aria-label=${SIGN_WORD[l.kind]}>${SIGN[l.kind]}</td>
-          <td className="aig-code"><${Marked} text=${l.text} marks=${l.marks} /></td></tr>`)}
-      <//>`)}
-    </tbody></table></div>`;
-  }
-
-  // ---------------------------------------------------------------- correzione: diff, modifica inline, applicazione
-  function FixView({ fixId, toast, onChange }) {
-    const [s, reload, setData] = useLoad(() => api("GET", `/fixes/${fixId}`), [fixId]);
-    const [busy, setBusy] = useState("");
-    const [editing, setEditing] = useState({});     // path -> testo in modifica
-    const [confirm, setConfirm] = useState("");     // "" | "all" | path
-    const [onBranch, setOnBranch] = useState(false);   // applica su un ramo nuovo (git switch -c), mai un commit
-    const [branchName, setBranchName] = useState("");
-    const fix = s.data;
-    const isTicket = !!fix && String(fix.fingerprint || "").startsWith("ticket-implement:");
-
-    async function act(name, fn, ok) {
-      setBusy(name);
-      try { const d = await fn(); if (d && d.files) setData(d); toast(ok(d)); if (onChange) onChange(); return true; }
-      catch (e) { toast(e.message, true); return false; }
-      finally { setBusy(""); setConfirm(""); }
-    }
-    if (s.loading && !fix) return html`<p className="muted"><span className="spin"></span> Carico la correzione…</p>`;
-    if (s.error) return html`<p className="banner">${s.error}</p>`;
-    const pending = fix.files.filter((f) => !f.applied);
-    const risky = fix.verification === "failed" || fix.verification === "unverified";
-    const dirty = fix.files.some((f) => f.edited);
-    return html`<section aria-label="Correzione proposta">
-      <div className="row">
-        <h2 style=${{ margin: 0 }}>Correzione proposta #${fix.id}</h2>
-        <span className=${"verd " + fix.verification}>${VERD_IT[fix.verification] || fix.verification}</span>
-        <span className="chip">${fix.status === "applied" ? "applicata" : fix.status === "partial" ? "applicata in parte" : fix.status === "discarded" ? "scartata" : "proposta"}</span>
-        <span className="chip">modello ${fix.model || "-"}</span>
-      </div>
-      ${fix.explanation && html`<p>${fix.explanation}</p>`}
-      <ul className="checks">${fix.checks.map((c, i) => html`<li key=${i}>${c.ok === true ? "✔ " : c.ok === false ? "✘ " : "– "}<b>${c.name}</b>: ${c.detail}</li>`)}</ul>
-      ${dirty && html`<p className="banner">Hai modificato a mano questa correzione: la verifica non vale più, rifalla prima di applicare.</p>`}
-
-      ${fix.files.map((f) => {
-        const draft = editing[f.path];
-        const isEditing = draft !== undefined;
-        return html`<div key=${f.path} className="aig-file">
-          <div className="aig-file-head"><span className="aig-path">${f.path}</span>
-            ${f.diff.status === "new" && html`<span className="aig-tag">nuovo file</span>`}
-            ${f.edited && html`<span className="aig-tag">modificato a mano</span>`}
-            ${f.applied && html`<span className="aig-tag">applicato</span>`}
-            <span className="aig-stat"><b className="aig-plus">+${f.diff.added}</b> <b className="aig-minus">−${f.diff.removed}</b></span></div>
-          ${isEditing
-            ? html`<div style=${{ padding: 12 }}>
-                <label className="muted" htmlFor=${"ed-" + f.path}>Testo del file dopo la correzione (si salva senza toccare il progetto)</label>
-                <textarea id=${"ed-" + f.path} className="mono editor" spellCheck=${false} wrap="off" value=${draft}
-                  onChange=${(e) => setEditing({ ...editing, [f.path]: e.target.value })}
-                  onKeyDown=${(e) => { if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); document.getElementById("save-" + f.path).click(); } }}></textarea>
-                <div className="file-actions">
-                  <button id=${"save-" + f.path} className="primary" disabled=${!!busy}
-                    onClick=${() => act("save", () => api("PUT", `/fixes/${fix.id}/files`, { path: f.path, text: draft }),
-                      (d) => d.saved.syntax_error ? "Salvato, ma il file ha errori di sintassi" : "Modifica salvata")
-                      .then((ok) => ok && setEditing((o) => { const n = { ...o }; delete n[f.path]; return n; }))}>Salva modifica</button>
-                  <button disabled=${!!busy} onClick=${() => setEditing((o) => { const n = { ...o }; delete n[f.path]; return n; })}>Annulla</button>
-                </div></div>`
-            : html`<${DiffTable} diff=${f.diff} />`}
-          ${!isEditing && !f.applied && fix.status !== "discarded" && html`<div className="file-actions" style=${{ padding: "8px 12px" }}>
-            <button disabled=${!!busy} onClick=${() => setEditing({ ...editing, [f.path]: f.new_text })}>✎ Modifica</button>
-            ${f.edited && html`<button disabled=${!!busy} onClick=${() => act("revert", () => api("DELETE", `/fixes/${fix.id}/files?path=${encodeURIComponent(f.path)}`), () => "Ripristinata la proposta del modello")}>↺ Ripristina proposta</button>`}
-            ${confirm === f.path
-              ? html`<span className="row"><span>Scrivo solo <code>${f.path}</code> nel progetto, senza commit.</span>
-                  <button className="primary" disabled=${!!busy} onClick=${() => act("apply", () => api("POST", `/fixes/${fix.id}/apply`, { files: [f.path], force: risky }), (d) => `Scritto: ${d.written.join(", ")}`)}>Sì, sostituisci</button>
-                  <button onClick=${() => setConfirm("")}>No</button></span>`
-              : html`<button disabled=${!!busy} onClick=${() => setConfirm(f.path)}>⇄ Sostituisci solo questo file</button>`}
-          </div>`}
-        </div>`;
-      })}
-
-      ${fix.status !== "discarded" && fix.status !== "applied" && html`<div className="fix-actions">
-        ${confirm === "all"
-          ? html`<span className="row grow"><span>${risky ? "La verifica non è riuscita: applico lo stesso? " : ""}Scrivo ${pending.length} file nel progetto, senza commit.</span>
-              <label className="check"><input type="checkbox" checked=${onBranch} onChange=${(e) => setOnBranch(e.target.checked)} /> su un ramo nuovo</label>
-              ${onBranch && html`<input type="text" aria-label="Nome del ramo" style=${{ width: 220 }} value=${branchName} placeholder=${isTicket ? "automatico: CHIAVE-titolo" : "nome del ramo"} onChange=${(e) => setBranchName(e.target.value)} />`}
-              <button className="primary" disabled=${!!busy || (onBranch && !isTicket && !branchName.trim())} onClick=${() => act("apply", () => api("POST", `/fixes/${fix.id}/apply`, { force: risky, ...(onBranch ? { branch: branchName.trim() || "auto" } : {}) }), (d) => `Scritto: ${d.written.join(", ")}` + (d.branch ? ` sul ramo nuovo ${d.branch}` : ""))}>Sì, sostituisci tutto</button>
-              <button onClick=${() => setConfirm("")}>No</button></span>`
-          : html`<button className="primary" disabled=${!!busy || !pending.length} onClick=${() => setConfirm("all")}>⇄ ${risky ? "Applica comunque" : "Sostituisci tutto"}</button>`}
-        <button disabled=${!!busy} onClick=${() => act("verify", () => api("POST", `/fixes/${fix.id}/verify`), (d) => "Verifica: " + (VERD_IT[d.verification] || d.verification))}>${busy === "verify" ? html`<span className="spin"></span>` : "✓"} Verifica di nuovo</button>
-        <button className="danger" disabled=${!!busy} onClick=${() => act("discard", () => api("POST", `/fixes/${fix.id}/discard`).then(() => ({ ...fix, status: "discarded", files: fix.files })), () => "Correzione scartata")}>Scarta</button>
-      </div>`}
-      <details className="cmds"><summary>Gli stessi comandi da terminale</summary>
-        <div><code>aigit fix show ${fix.id}</code> rivedere</div>
-        <div><code>aigit fix apply ${fix.id}</code> sostituire tutto nel progetto (nessun commit)</div>
-        <div><code>aigit fix apply ${fix.id} --branch${isTicket ? "" : " NOME"}</code> farlo su un ramo nuovo</div>
-        <div><code>aigit fix apply ${fix.id} --file ${fix.files[0] ? fix.files[0].path : "<percorso>"}</code> sostituire un solo file</div>
-        <div><code>aigit fix discard ${fix.id}</code> scartare</div>
-      </details>
-    </section>`;
-  }
 
   // ---------------------------------------------------------------- finding
   function FindingPage({ id, toast }) {
@@ -161,7 +11,7 @@
     const f = s.data;
     if (s.loading && !f) return html`<p className="muted"><span className="spin"></span> Carico…</p>`;
     if (s.error) return html`<p className="banner">${s.error}</p>`;
-    const live = f.fixes.filter((x) => x.status !== "discarded");
+    const live = f.fixes.filter((x) => !["discarded", "replaced", "obsolete"].includes(x.status));
     const mark = (status) => api("POST", `/findings/${f.id}/mark`, { status }).then(() => { toast("Segnato: " + STATUS_IT[status]); reload(); }).catch((e) => toast(e.message, true));
     return html`<div>
       <p><a href="#/">← Tutti i problemi</a></p>
@@ -175,20 +25,22 @@
         const n = f.code.start + i; const hl = n >= f.code.highlight[0] && n <= f.code.highlight[1];
         return html`<span key=${n} className=${"ln" + (hl ? " hl" : "")}><span className="no">${n}</span>${l || " "}</span>`;
       })}</pre>`}
-      ${f.suggestion && html`<div className="card"><b>Suggerimento</b><p style=${{ margin: "4px 0 0" }}>${f.suggestion}</p></div>`}
+      ${f.orphan && html`<div className="card"><${OrphanBody} o=${{ ...f.orphan, candidates: f.orphan.candidates || [] }} /></div>`}
+      ${f.pattern && html`<div className="card"><${PatternBody} p=${f.pattern} /></div>`}
+      ${f.suggestion && !f.orphan && !f.pattern && html`<div className="card"><b>Suggerimento</b><p style=${{ margin: "4px 0 0" }}>${f.suggestion}</p></div>`}
       ${f.triage && html`<p className="muted">Triage del modello: <b>${f.triage.verdict}</b> — ${f.triage.reason}</p>`}
       ${f.judge && html`<p className="muted">Giudice: <b>${f.judge.verdict}</b> — ${f.judge.reason}</p>`}
       <div className="row" style=${{ margin: "12px 0" }}>
         ${f.status === "open"
           ? html`<button onClick=${() => mark("false_positive")}>Falso positivo</button><button onClick=${() => mark("accepted")}>Rischio accettato</button><button onClick=${() => mark("deferred")}>Rinvia</button>`
           : html`<button onClick=${() => mark("open")}>Riapri</button>`}
-        <button className="primary" disabled=${busy} onClick=${() => { setBusy(true); api("POST", `/findings/${f.id}/fix`, {}).then(() => { toast("Correzione generata"); reload(); }).catch((e) => toast(e.message, true)).finally(() => setBusy(false)); }}>
-          ${busy ? html`<span className="spin"></span>` : "✨"} ${live.length ? "Genera un'altra correzione" : "Genera correzione"}</button>
+        <button className="primary" disabled=${busy} onClick=${() => { setBusy(true); api("POST", `/findings/${f.id}/fix`, {}).then(() => { toast("Modifica proposta"); reload(); }).catch((e) => toast(e.message, true)).finally(() => setBusy(false)); }}>
+          ${busy ? html`<span className="spin"></span>` : "✨"} ${live.length ? "Rifai da capo" : "Proponi una modifica"}</button>
       </div>
-      ${busy && html`<p className="muted">Il modello sta scrivendo e verificando la correzione: può volerci un po'.</p>`}
+      ${busy && html`<p className="muted">Il modello sta scrivendo e provando la modifica: può volerci un po'.</p>`}
       <${Related} id=${f.id} />
       ${live.length ? html`<${FixView} key=${live[0].id} fixId=${live[0].id} toast=${toast} onChange=${reload} />`
-        : html`<p className="muted">Nessuna correzione ancora. Con «Genera correzione» il modello la scrive, la prova in una copia temporanea del progetto e te la mostra come diff: il progetto non cambia finché non scegli di sostituire.</p>`}
+        : html`<p className="muted">Ancora nessuna proposta. Il modello la scrive, la prova in una copia temporanea e te la mostra: il progetto non cambia finché non la accetti.</p>`}
     </div>`;
   }
 
@@ -362,72 +214,16 @@
   }
   const ago = (t) => { if (!t) return "mai"; const s = Math.max(0, Date.now() / 1000 - t); return s < 3600 ? `${Math.round(s / 60)} min fa` : s < 172800 ? `${Math.round(s / 3600)} ore fa` : `${Math.round(s / 86400)} giorni fa`; };
 
-  // ---------------------------------------------------------------- nuova review
-  function NewReviewPage({ toast }) {
-    const [refs] = useLoad(() => api("GET", "/git/refs"), []);
-    const [kind, setKind] = useState("all");
-    const [commit, setCommit] = useState("");
-    const [base, setBase] = useState("");
-    const [dir, setDir] = useState("");
-    const [llm, setLlm] = useState("default");
-    const [deps, setDeps] = useState(true);
-    const [recheck, setRecheck] = useState(false);
-    const [prev, setPrev] = useState(null);
-    const [job, setJob] = useState(null);
-    const r = refs.data;
-    useEffect(() => { if (r) { setCommit((c) => c || (r.commits[0] && r.commits[0].sha) || ""); setBase((c) => c || (r.commits[1] && r.commits[1].sha) || ""); setDir((c) => c || r.dirs[0] || ""); if (r.staged) setKind("staged"); } }, [r]);
-    const spec = kind === "all" ? "all" : kind === "staged" ? "staged" : kind === "commit" ? `commit:${commit}` : kind === "range" ? `range:${base}..HEAD` : `dir:${dir}`;
-    useEffect(() => {
-      let live = true; setPrev(null);
-      if (!r) return;
-      api("GET", `/scope?spec=${encodeURIComponent(spec)}`).then((d) => live && setPrev(d)).catch((e) => live && setPrev({ error: e.message }));
-      return () => { live = false; };
-    }, [spec, !!r]);
-    useEffect(() => {
-      if (!job || job.state !== "running") return;
-      const t = setInterval(() => api("GET", `/jobs/${job.id}`).then(setJob).catch(() => {}), 1000);
-      return () => clearInterval(t);
-    }, [job && job.id, job && job.state]);
-    const start = () => api("POST", "/reviews", { spec, llm, deps, recheck_deps: recheck }).then(setJob).catch((e) => toast(e.message, true));
-    if (refs.error) return html`<p className="banner">${refs.error}</p>`;
-    if (!r) return html`<p className="muted"><span className="spin"></span> Carico…</p>`;
-    const running = job && job.state === "running";
-    const opt = (v, label, extra) => html`<label className="check"><input type="radio" name="kind" checked=${kind === v} onChange=${() => setKind(v)} /> ${label} ${extra || ""}</label>`;
-    return html`<div>
-      <h1>Nuova review</h1>
-      <div className="card" role="radiogroup" aria-label="Cosa rivedere">
-        <b>Cosa rivedere</b>
-        <div>${opt("staged", `Modifiche in staging (${r.staged} file)`)}</div>
-        <div>${opt("commit", "Un commit", html`<select aria-label="Commit" value=${commit} disabled=${kind !== "commit"} onChange=${(e) => setCommit(e.target.value)}>${r.commits.map((c) => html`<option key=${c.sha} value=${c.sha}>${c.sha} · ${c.subject.slice(0, 50)}</option>`)}</select>`)}</div>
-        <div>${opt("range", "Da un commit fino a oggi", html`<select aria-label="Da" value=${base} disabled=${kind !== "range"} onChange=${(e) => setBase(e.target.value)}>${r.commits.map((c) => html`<option key=${c.sha} value=${c.sha}>${c.sha} · ${c.subject.slice(0, 50)}</option>`)}</select>`)}</div>
-        <div>${opt("dir", "Una cartella o un modulo", html`<select aria-label="Cartella" value=${dir} disabled=${kind !== "dir"} onChange=${(e) => setDir(e.target.value)}>${r.dirs.map((d) => html`<option key=${d} value=${d}>${d}</option>`)}</select>`)}</div>
-        <div>${opt("all", "Tutto il progetto")}</div>
-        <p className="muted" aria-live="polite">${!prev ? "…" : prev.error ? prev.error : `${prev.files} file${prev.changed_lines !== null ? `, ${prev.changed_lines} righe cambiate` : ", ogni riga conta come toccata"}.`}${prev && prev.sample && prev.sample.length ? " Es.: " + prev.sample.slice(0, 4).join(", ") : ""}</p>
-      </div>
-      <div className="card">
-        <b>Controlli</b>
-        <div className="row"><label htmlFor="llm">Modello</label>
-          <select id="llm" value=${llm} onChange=${(e) => setLlm(e.target.value)}>
-            <option value="default">come da impostazioni</option><option value="off">spento</option><option value="advisory">solo consigli</option><option value="blocking">può bloccare</option></select></div>
-        <div><label className="check"><input type="checkbox" checked=${deps} onChange=${(e) => setDeps(e.target.checked)} /> controlla le librerie</label></div>
-        <div><label className="check"><input type="checkbox" checked=${recheck} disabled=${!deps} onChange=${(e) => setRecheck(e.target.checked)} /> riverifica le librerie anche se lo stato salvato è valido</label></div>
-      </div>
-      <button className="primary" disabled=${running || !prev || !!prev.error || !prev.files} onClick=${start}>${running ? html`<span className="spin"></span>` : "▶"} Avvia la review</button>
-      ${job && html`<div className="card" role="status" aria-live="polite">
-        ${job.state === "running" && html`<p><span className="spin"></span> In corso: <b>${job.message}</b> · ${job.seconds || 0} s</p>`}
-        ${job.state === "done" && html`<p><b>Finita</b> in ${job.seconds} s: ${job.findings} problemi, ${job.blocking} bloccanti → <b>${job.blocked ? "push bloccato" : "push consentito"}</b>.</p><a className="btn primary" href=${"#/review/" + job.review_id}>Apri i risultati</a>`}
-        ${job.state === "error" && html`<p className="banner">${job.message}</p>`}
-      </div>`}
-    </div>`;
-  }
-
   // ---------------------------------------------------------------- impostazioni
   const GROUPS = [
     ["Cosa blocca il push", ["gate.block_from", "gate.block_preexisting", "gate.fail_on_tool_missing"]],
-    ["Controllo con il modello", ["gate.llm_mode", "gate.llm_unreachable", "llm.triage", "llm.triage_min_severity", "llm.triage_can_unblock", "llm.judge_from", "llm.block_from", "llm.min_confidence", "llm.max_calls", "llm.max_units", "llm.cloud_consent"]],
+    ["Controllo con il modello", ["gate.llm_mode", "gate.llm_unreachable", "llm.triage", "llm.triage_min_severity", "llm.triage_can_unblock", "llm.judge_from", "llm.block_from", "llm.min_confidence", "llm.cloud_consent"]],
+    ["Come si fanno le domande al modello", ["llm.lenses_per_call", "llm.packet_lines", "llm.workers", "llm.max_units", "llm.max_calls", "llm.json_mode"]],
+    ["Pattern e funzioni scollegate", ["analyzers.patterns.similarity", "analyzers.patterns.min_lines", "analyzers.patterns.min_branches", "analyzers.orphans.history"]],
+    ["Copertura e test", ["analyzers.coverage.min_total", "analyzers.coverage.min_changed", "testgen.max_units"]],
     ["Codice collegato mostrato al modello", ["llm.context.enabled", "llm.context.mode", "llm.context.depth", "llm.context.max_depth", "llm.context.min_score"]],
     ["Librerie", ["deps.enabled", "deps.mode", "deps.ttl_days", "deps.block_from", "deps.block_if_kev"]],
-    ["Correzioni", ["fixes.auto", "fixes.verify", "fixes.run_tests"]],
+    ["Modifiche proposte", ["fixes.min_severity", "fixes.redo", "fixes.join_max_lines", "fixes.join_max_problems", "fixes.max_files", "fixes.verify", "fixes.run_tests"]],
     ["reviews.md", ["spec.enabled", "spec.max_steps"]],
   ];
   const ENUM_IT = { off: "spento", advisory: "solo consigli", blocking: "può bloccare", open: "non bloccare", closed: "bloccare", online: "rete", "cache-only": "solo stato salvato", offline: "offline", never: "mai", info: "info", low: "bassa", medium: "media", high: "alta", critical: "critica" };
@@ -505,7 +301,7 @@
     const toggleLens = (id, on) => save("llm.lenses", d.lenses.filter((l) => (l.id === id ? on : l.enabled)).map((l) => l.id));
     return html`<div>
       <h1>Impostazioni</h1>
-      <p className="row"><a href="#/spec" className="btn">Regole del progetto (reviews.md) →</a> <a href="#/tests" className="btn">Test proposti →</a></p>
+      <p className="row"><a href="#/spec" className="btn">Regole del progetto (reviews.md) →</a></p>
       <p className="muted">Si salvano subito in <code>.aigit/config.yml</code> (valgono per tutti i branch: un branch finisce comunque in main).</p>
       ${GROUPS.map(([title, keys]) => html`<section key=${title} className="card"><h2 style=${{ margin: "0 0 6px" }}>${title}</h2>
         ${keys.map((k) => html`<${Field} key=${k} k=${k} sc=${d.schema[k]} value=${d.values[k]} save=${save} busy=${busy} />`)}
@@ -860,44 +656,8 @@
     </div>`;
   }
 
-  // ---------------------------------------------------------------- test proposti
-  const TEST_ST = { verified: ["✔", "verificato", "ok"], passed: ["✔", "passa", "ok"], weak: ["!", "debole: non prova nulla", "warn"], failing: ["✘", "fallisce sul codice attuale", "block"],
-    error: ["✘", "errore", "block"], unsafe: ["⛔", "rifiutato, mai eseguito", "block"], skipped: ["–", "non testabile", ""], unverified: ["?", "non provato", "warn"], discarded: ["–", "scartato", ""] };
-  function TestsPage({ toast }) {
-    const [s, , setData] = useLoad(() => api("GET", "/tests"), []);
-    const [busy, setBusy] = useState("");
-    const [scope, setScope] = useState("staged");
-    const [ticket, setTicket] = useState("");
-    const d = s.data;
-    if (s.error) return html`<p className="banner">${s.error}</p>`;
-    if (!d) return html`<p className="muted"><span className="spin"></span> Carico…</p>`;
-    const act = (name, fn, ok) => { setBusy(name); fn().then((x) => { setData(x); toast(typeof ok === "function" ? ok(x) : ok); }).catch((e) => toast(e.message, true)).finally(() => setBusy("")); };
-    const gen = () => act("gen", () => api("POST", "/tests/generate", ticket.trim() ? { ticket: ticket.trim().toUpperCase() } : { scope }), (x) => x.made.length ? `${x.made.length} proposte` : (x.notes[0] || "Nessuna proposta"));
-    return html`<div>
-      <h1>Test proposti</h1>
-      <p className="muted">Il modello scrive un test per le funzioni cambiate che nessun test nomina (Python, Go, JavaScript, TypeScript, Rust, Java, C#) o uno per ogni criterio di un ticket. Ogni test è provato in una copia del progetto; per le funzioni deve anche <b>fallire quando la funzione viene svuotata</b>. Niente entra nel progetto senza «Accetta», e non c'è mai un commit.</p>
-      <section className="card"><div className="row">
-        <label htmlFor="ts" className="muted">Cosa</label>
-        <select id="ts" value=${scope} disabled=${!!busy || !!ticket.trim()} onChange=${(e) => setScope(e.target.value)}><option value="staged">file in staging</option><option value="range:@{u}..HEAD">il push in corso</option><option value="commit:HEAD">l'ultimo commit</option></select>
-        <label htmlFor="tk" className="muted">oppure ticket</label><input id="tk" type="text" style=${{ width: 130 }} placeholder="PROJ-123" value=${ticket} disabled=${!!busy} onChange=${(e) => setTicket(e.target.value)} />
-        <button className="primary" disabled=${!!busy} onClick=${gen}>${busy === "gen" ? html`<span className="spin"></span> Genero e provo…` : "Genera"}</button></div></section>
-      ${!d.items.length && html`<p className="muted">Nessuna proposta ancora.</p>`}
-      <ul style=${{ padding: 0, margin: 0 }}>${d.items.map((t) => { const st = TEST_ST[t.status] || ["?", t.status, ""];
-        return html`<li key=${t.id} className="card" style=${{ listStyle: "none" }}>
-          <div className="row"><span className=${"chip " + st[2]}><span aria-hidden="true">${st[0]}</span> ${st[1]}</span><b>${t.symbol || (t.ticket + " " + t.criterion)}</b>${t.accepted ? html`<span className="chip ok">accettato</span>` : null}</div>
-          <div className="muted" style=${{ overflowWrap: "anywhere" }}>${t.file}${t.path ? " → " : ""}<code>${t.path}</code></div>
-          ${t.notes && html`<p style=${{ margin: "6px 0", overflowWrap: "anywhere" }}>${t.notes}</p>`}
-          ${t.content && html`<details><summary>Vedi il test</summary><pre className="code" style=${{ padding: 10, whiteSpace: "pre" }}>${t.content}</pre>${t.output && html`<pre className="code" style=${{ padding: 10 }}>${t.output}</pre>`}</details>`}
-          ${!t.accepted && !["unsafe", "skipped", "error", "discarded"].includes(t.status) && t.content && html`<div className="row" style=${{ marginTop: 6 }}>
-            ${["weak", "failing", "unverified"].includes(t.status)
-              ? html`<button disabled=${!!busy} onClick=${() => act("a" + t.id, () => api("POST", `/tests/${t.id}/accept`, { force: true }), (x) => `Scritto ${x.written}`)}>Accetta lo stesso</button>`
-              : html`<button className="primary" disabled=${!!busy} onClick=${() => act("a" + t.id, () => api("POST", `/tests/${t.id}/accept`, {}), (x) => `Scritto ${x.written}`)}>Accetta</button>`}
-            <button disabled=${!!busy} onClick=${() => act("d" + t.id, () => api("POST", `/tests/${t.id}/discard`), "Scartato")}>Scarta</button></div>`}
-        </li>`; })}</ul>
-    </div>`;
-  }
-
   // ---------------------------------------------------------------- app
+  const WORK = ["review", "finding", "fix", "fixes", "patterns", "orphans", "tests"];
   function App() {
     const route = useRoute();
     const [st] = useLoad(() => api("GET", "/state"), []);
@@ -906,19 +666,25 @@
     const toast = useCallback((msg, err) => { setToast({ msg, err }); clearTimeout(timer.current); timer.current = setTimeout(() => setToast(null), err ? 9000 : 4500); }, []);
     const state = st.data;
     const page = route.page;
+    const section = { finding: "review", fix: "fixes" }[page] || page;
     return html`<div>
       <header className="top"><span className="brand">aigit</span><span className="repo">${state ? state.repo + (state.branch ? " · " + state.branch : "") : ""}</span></header>
       <nav className="tabs" aria-label="Sezioni">
-        <a href="#/" aria-current=${["review", "finding", "fix"].includes(page) ? "page" : undefined}><span aria-hidden="true">▤</span>Problemi</a>
-        <a href="#/new" aria-current=${page === "new" ? "page" : undefined}><span aria-hidden="true">▶</span>Nuova</a>
+        <a href="#/" aria-current=${WORK.includes(page) ? "page" : undefined}><span aria-hidden="true">▤</span>Problemi</a>
+        <a href="#/new" aria-current=${["new", "run"].includes(page) ? "page" : undefined}><span aria-hidden="true">▶</span>Nuova</a>
         <a href="#/libs" aria-current=${page === "libs" ? "page" : undefined}><span aria-hidden="true">▦</span>Librerie</a>
         <a href="#/tickets" aria-current=${page === "tickets" ? "page" : undefined}><span aria-hidden="true">☑</span>Ticket</a>
-        <a href="#/settings" aria-current=${["settings", "spec", "tests"].includes(page) ? "page" : undefined}><span aria-hidden="true">⚙</span>Impostazioni</a></nav>
+        <a href="#/settings" aria-current=${["settings", "spec"].includes(page) ? "page" : undefined}><span aria-hidden="true">⚙</span>Impostazioni</a></nav>
+      ${WORK.includes(page) && html`<${SubNav} page=${section} />`}
       <main>
+        <${RunningElsewhere} page=${page} />
         ${st.error && html`<p className="banner">${st.error}</p>`}
         ${state && (page === "review") && html`<${ReviewPage} id=${route.id} reviews=${state.reviews} toast=${toast} />`}
         ${page === "finding" && route.id && html`<${FindingPage} id=${route.id} toast=${toast} />`}
-        ${page === "fix" && route.id && html`<div><p><a href="#/">← Tutti i problemi</a></p><${FixView} fixId=${route.id} toast=${toast} /></div>`}
+        ${page === "fix" && route.id && html`<div><p><a href="#/fixes">← Tutte le modifiche proposte</a></p><${FixView} key=${route.id} fixId=${route.id} toast=${toast} /></div>`}
+        ${page === "fixes" && html`<${FixesPage} toast=${toast} />`}
+        ${(page === "patterns" || page === "orphans") && html`<${StructurePage} key=${page} topic=${page} toast=${toast} />`}
+        ${page === "run" && route.id && html`<${RunPage} id=${route.id} toast=${toast} />`}
         ${page === "spec" && html`<${SpecPage} toast=${toast} />`}
         ${page === "new" && html`<${NewReviewPage} toast=${toast} />`}
         ${page === "libs" && html`<${LibsPage} toast=${toast} />`}

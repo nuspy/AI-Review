@@ -14,9 +14,8 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .. import config as cfgmod
-from .. import fixes, gitutil, plan as planmod, spec as specmod
+from .. import gitutil, plan as planmod, spec as specmod
 from ..llm import LlmGateway
-from ..llm.gateway import LlmUnavailable
 from ..models import Severity
 from ..store import Store
 
@@ -62,7 +61,7 @@ def create_app(repo: Path, token: str | None = None, host: str = "127.0.0.1", po
 
     # ------------------------------------------------------------------ revisioni e finding
     def _fix_brief(store: Store, fp: str) -> dict | None:
-        fx = store.latest_fix(fp)
+        fx = next(iter(store.fixes_of(fp)), None)
         return {"id": fx["id"], "verification": fx["verification"], "status": fx["status"]} if fx else None
 
     @app.get("/api/state")
@@ -108,13 +107,13 @@ def create_app(repo: Path, token: str | None = None, host: str = "127.0.0.1", po
             code = {"start": a, "highlight": [f["line_start"], f["line_end"] or f["line_start"]],
                     "lines": lines[a - 1:b]}
         fixes_ = [{"id": x["id"], "verification": x["verification"], "status": x["status"], "created": x["created"],
-                   "files": json.loads(x["files"])} for x in store.fixes(f["fingerprint"])]
+                   "reason": x["reason"], "files": json.loads(x["files"])} for x in store.fixes_of(f["fingerprint"])]
         ex = f["extra"]
         return {**{k: f[k] for k in ("id", "fingerprint", "source", "rule_id", "category", "file", "message", "evidence",
                                       "status", "confidence")},
                 "line": f["line_start"], "severity": f["severity"], "severity_label": Severity(f["severity"]).label,
                 "blocking": bool(f["blocking"]), "preexisting": not f["on_changed_line"], "code": code, "fixes": fixes_,
-                "suggestion": ex.get("suggestion", ""), "triage": ex.get("llm_triage"), "judge": ex.get("judge")}
+                "places": ex.get("places") or [], "orphan": ex.get("orphan"), "pattern": ex.get("pattern"), "suggestion": ex.get("suggestion", ""), "triage": ex.get("llm_triage"), "judge": ex.get("judge")}
 
     @app.post("/api/findings/{finding_id}/mark")
     def mark(finding_id: int, body: dict = Body(...), c=Depends(ctx)):
@@ -128,92 +127,6 @@ def create_app(repo: Path, token: str | None = None, host: str = "127.0.0.1", po
         (store.clear_mark(f["fingerprint"]) if status == "open" else
          store.mark(f["fingerprint"], status, str(body.get("note", ""))[:500]))
         return {"ok": True, "status": status}
-
-    # ------------------------------------------------------------------ correzioni
-    def _view(store: Store, cfg: dict, fix_id: int) -> dict:
-        row = store.get_fix(fix_id)
-        if row is None:
-            fail(404, "correzione inesistente")
-        try:
-            files = fixes.file_views(repo, row, cfg)
-        except ValueError as e:
-            fail(409, f"la correzione non e' piu' ricostruibile: {e}")
-        return {"id": row["id"], "fingerprint": row["fingerprint"], "file": row["file"], "line": row["line"],
-                "model": row["model"], "status": row["status"], "verification": row["verification"],
-                "explanation": row["explanation"], "checks": json.loads(row["checks"]), "files": files}
-
-    @app.post("/api/findings/{finding_id}/fix")
-    def propose(finding_id: int, body: dict = Body(default={}), c=Depends(ctx)):
-        cfg, store = c
-        f = store.get_finding(finding_id)
-        if f is None:
-            fail(404, "finding inesistente")
-        try:
-            p = fixes.propose_fix(store, LlmGateway(cfg, store), cfg, repo, f, verify=bool(body.get("verify", True)),
-                                  review_id=f["review_id"])
-        except LlmUnavailable as e:
-            fail(422, str(e))
-        return _view(store, cfg, p.fix_id)
-
-    @app.get("/api/fixes/{fix_id}")
-    def fix_view(fix_id: int, c=Depends(ctx)):
-        return _view(c[1], c[0], fix_id)
-
-    @app.put("/api/fixes/{fix_id}/files")
-    def fix_save(fix_id: int, body: dict = Body(...), c=Depends(ctx)):
-        cfg, store = c
-        try:
-            info = fixes.save_override(store, repo, fix_id, str(body.get("path", "")), body.get("text"), cfg)
-        except ValueError as e:
-            fail(422, str(e))
-        return {**_view(store, cfg, fix_id), "saved": info}
-
-    @app.delete("/api/fixes/{fix_id}/files")
-    def fix_revert(fix_id: int, path: str, c=Depends(ctx)):
-        cfg, store = c
-        row = store.get_fix(fix_id)
-        if row is None:
-            fail(404, "correzione inesistente")
-        base, _, _ = fixes.materialize(repo, {**dict(row), "overrides": "{}"}, cfg)
-        try:
-            fixes.save_override(store, repo, fix_id, path, base.get(path, ""), cfg)
-        except ValueError as e:
-            fail(422, str(e))
-        return _view(store, cfg, fix_id)
-
-    @app.post("/api/fixes/{fix_id}/verify")
-    def fix_verify(fix_id: int, c=Depends(ctx)):
-        cfg, store = c
-        try:
-            fixes.reverify(store, LlmGateway(cfg, store), repo, fix_id, cfg)
-        except ValueError as e:
-            fail(422, str(e))
-        return _view(store, cfg, fix_id)
-
-    @app.post("/api/fixes/{fix_id}/apply")
-    def fix_apply(fix_id: int, body: dict = Body(default={}), c=Depends(ctx)):
-        cfg, store = c
-        files = body.get("files") or None
-        if files is not None and not (isinstance(files, list) and all(isinstance(x, str) for x in files)):
-            fail(422, "«files» deve essere una lista di percorsi")
-        want_branch = body.get("branch")
-        if want_branch is not None and not isinstance(want_branch, str):
-            fail(422, "«branch» deve essere un nome (o «auto»)")
-        bname = None
-        try:
-            bname = fixes.branch_name(store, fix_id, want_branch) if want_branch is not None else None
-            written = fixes.apply_fix(store, repo, fix_id, cfg, force=bool(body.get("force", False)), files=files, branch=bname)
-        except ValueError as e:
-            fail(409, str(e))
-        return {**_view(store, cfg, fix_id), "written": written, "branch": bname}
-
-    @app.post("/api/fixes/{fix_id}/discard")
-    def fix_discard(fix_id: int, c=Depends(ctx)):
-        cfg, store = c
-        if store.get_fix(fix_id) is None:
-            fail(404, "correzione inesistente")
-        store.set_fix_status(fix_id, "discarded")
-        return {"ok": True}
 
     # ------------------------------------------------------------------ reviews.md e sessioni
     def _plan_info(store: Store, cfg: dict) -> dict:
