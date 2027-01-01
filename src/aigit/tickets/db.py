@@ -62,8 +62,7 @@ CREATE TABLE IF NOT EXISTS push_watch(
 
 
 def ensure(store) -> None:
-    store.db.executescript(SCHEMA)
-    store.db.commit()
+    store.db.tables(SCHEMA)
 
 
 # --- cache -------------------------------------------------------------------

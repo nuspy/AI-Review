@@ -559,8 +559,7 @@ def _dest(repo: Path, cfg: dict, stem: str) -> str:
 
 # --- archivio -----------------------------------------------------------------------
 def ensure(store) -> None:
-    store.db.executescript(SCHEMA)
-    store.db.commit()
+    store.db.tables(SCHEMA)
 
 
 def _save(store, **v) -> int:

@@ -84,7 +84,7 @@ _JSON = ("overrides", "applied_files", "files", "checks", "members", "base", "re
 class _Shared(sqlite3.Connection):
     """Una connessione usata da piu' thread: un'istruzione per volta, altrimenti due che scrivono insieme aprono due transazioni."""
     def __init__(self, *a, **kw):
-        self._turn = threading.RLock()
+        self._turn, self._made = threading.RLock(), set()
         super().__init__(*a, **kw)
 
     def execute(self, *a):
@@ -98,6 +98,13 @@ class _Shared(sqlite3.Connection):
     def commit(self):
         with self._turn:
             super().commit()
+
+    def tables(self, script: str) -> None:
+        """Le tabelle di una parte dell'archivio, create una volta per connessione."""
+        with self._turn:
+            if script not in self._made:
+                super().executescript(script)
+                self._made.add(script)
 
 
 class Store:
@@ -115,7 +122,7 @@ class Store:
             self.db.execute("PRAGMA journal_mode=WAL").fetchone()
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.row_factory = sqlite3.Row
-        self.db.executescript(SCHEMA)
+        self.db.tables(SCHEMA)
         columns = lambda: {r["name"] for r in self.db.execute("PRAGMA table_info(fix)")}          # noqa: E731
         if set(FIX_COLUMNS) - columns():                          # archivi creati prima di queste colonne
             self.db.execute("BEGIN IMMEDIATE")                    # due che aprono insieme: il secondo aspetta e trova gia' fatto

@@ -99,6 +99,8 @@ def reread(store, gw, cfg: dict, repo: Path, rows: list[dict], on_event=None, st
         except LlmUnavailable as e:
             said = str(e)
             silent[0] = 0 if isinstance(e, LlmBadResponse) else silent[0] + 1
+        except Exception as e:                                     # un intoppo nostro su un pezzo non ferma gli altri; tre di fila si'
+            said, silent[0] = f"{type(e).__name__}: {e}", silent[0] + 1
         with lock:
             rows_ = []
             for (f, a, _), j in zip(xs, got, strict=False):

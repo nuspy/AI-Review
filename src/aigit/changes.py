@@ -389,6 +389,9 @@ def solve(store, gw: LlmGateway, cfg: dict, repo: Path, *, min_severity: str = "
         except (LlmUnavailable, ValueError) as e:
             where, quiet = "failed", isinstance(e, LlmUnavailable) and not isinstance(e, LlmBadResponse)
             what = lost = {**name, "why": str(e)}
+        except Exception as e:                                     # un intoppo nostro su un problema non ferma gli altri; tre di fila si'
+            where, quiet, what = "failed", True, {**name, "why": f"{type(e).__name__}: {e}"}
+            lost = what
         with lock:
             out[where].append(what)
             silent = silent + 1 if quiet else 0

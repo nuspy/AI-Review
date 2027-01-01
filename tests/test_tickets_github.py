@@ -4,6 +4,7 @@ import json
 import pytest
 
 from aigit.store import Store
+from aigit.store import _Shared
 from aigit.tickets import actions, criteria as crit
 from aigit.tickets.base import TicketError
 from aigit.tickets.connections import open_provider, save
@@ -67,7 +68,7 @@ class _FakeStore:
 
     def __init__(self):
         import sqlite3
-        self.db = sqlite3.connect(":memory:")
+        self.db = sqlite3.connect(":memory:", factory=_Shared)
         self.db.row_factory = sqlite3.Row
 
 

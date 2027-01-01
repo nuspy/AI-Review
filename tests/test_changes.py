@@ -339,3 +339,33 @@ def test_a_problem_recognised_as_false_takes_its_part_out_of_the_proposal(work):
     assert store.get_fix(both["id"])["status"] == "stale" and "1 dei suoi 2" in store.get_fix(both["id"])["reason"]
     redone = changes.solve(store, gw, cfg, w)["redone"]
     assert len(redone) == 1 and json.loads(store.get_fix(redone[0])["members"]) == [fp["u2"]]
+
+
+def test_one_unexpected_error_does_not_stop_the_others_and_three_in_a_row_do(work, monkeypatch):
+    w, cfg, store, model, gw = work
+    _review(w, cfg, store, model)
+    real, left = fixes.propose_fix, ["once"]
+
+    def propose(*a, **kw):
+        if left:
+            left.pop()
+            raise RuntimeError("si rompe")
+        return real(*a, **kw)
+    monkeypatch.setattr(fixes, "propose_fix", propose)
+    out = changes.solve(store, gw, cfg, w)
+    assert [f["why"] for f in out["failed"]] == ["RuntimeError: si rompe"] and out["proposed"] and "stopped" not in out
+    left.extend(["sempre"] * 9)
+    _ = [store.judged(r["fingerprint"], {"verdict": "confirm", "severity": "low", "confidence": .9, "reason": "vera", "work": "spot"}) for r in changes.pending(store, cfg)]
+    again = changes.solve(store, gw, cfg, w, again=True)
+    assert all("si rompe" in f["why"] for f in again["failed"])
+
+
+def test_proposed_tests_are_saved_by_many_at_once(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from aigit import testgen
+    s = Store(tmp_path)
+    with ThreadPoolExecutor(8) as ex:
+        ids = list(ex.map(lambda n: (testgen.save_proof(s, n, "a.py", "f", "t.py", "x", "m", []), s.fixes(), testgen.listing(s))[0], range(200)))
+    assert len(set(ids)) == 200 and len(testgen.listing(s)) == 200
+    s.close()
