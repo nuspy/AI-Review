@@ -25,6 +25,8 @@ _LANGS = {
                                                 "method_declaration", "constructor_declaration"}),
     ".go": ("tree_sitter_go", "language", {"function_declaration", "method_declaration", "type_declaration"}),
 }
+# dati: una modifica si guarda (un valore sbagliato e' un difetto), un file intero no
+_DATA = {".json", ".jsonl", ".txt", ".csv", ".tsv", ".xml", ".svg", ".map", ".lock", ".po", ".srt"}
 _PARSERS: dict[str, object] = {}
 _HEADER_MAX = 40
 MODULE = "livello modulo"
@@ -168,9 +170,12 @@ def build_units(repo: Path, files: list[str], focus: dict[str, set[int]] | None,
         if skip(f):
             continue
         try:
-            text = (repo / f).read_text(encoding="utf-8", errors="replace")
+            raw = (repo / f).read_bytes()
         except OSError:
             continue
+        if b"\0" in raw[:8192] or (focus is None and Path(f).suffix.lower() in _DATA):      # immagini, caratteri, archivi: nulla da leggere
+            continue
+        text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n")
         fo = None if focus is None else focus.get(f)
         if focus is not None and not fo:
             continue

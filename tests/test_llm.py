@@ -494,3 +494,12 @@ def test_the_library_lists_are_left_to_the_library_check(repo, tmp_path):
     fake = FakeLlm()
     review(repo, configure(repo, tmp_path), fake)
     assert not [c for c in fake.calls if "2.19.1" in str(c) or "go.mod" in str(c)]
+
+
+def test_pictures_are_never_read_and_data_only_when_it_changes(tmp_path):
+    (tmp_path / "a.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "words.json").write_text('{"a": 1}\n', encoding="utf-8")
+    (tmp_path / "p.webp").write_bytes(b"RIFF\0\0\0\0WEBP\n\n")
+    files = ["a.py", "words.json", "p.webp"]
+    assert [u.file for u in build_units(tmp_path, files, None)[0]] == ["a.py"]
+    assert {u.file for u in build_units(tmp_path, files, {f: {1} for f in files})[0]} == {"a.py", "words.json"}
