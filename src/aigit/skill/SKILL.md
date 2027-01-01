@@ -33,7 +33,7 @@ Always pass `--json` and read the JSON. Run every command from the repository ro
 |---|---|---|
 | Review what is about to be pushed | `aigit review --scope range:@{u}..HEAD --json` | `{review_id, blocked, not_run, findings[]}`; exit 1 if blocked |
 | Review staged files | `aigit review --scope staged --json` | same |
-| Review the whole project / a directory / a commit | `--scope all`, `--scope dir:src/api`, `--scope commit:<sha>` | same |
+| Review the whole project / one or more folders with all below them / a commit | `--scope all`, `--scope dir:src/api,tools`, `--scope commit:<sha>` | same |
 | One level at a time | `aigit review --scope all --steps static --json`, then `--steps tests`, `--steps model` | static tools; the tests with their coverage; the model, told what the last static review found |
 | Follow a long review while it runs | `aigit review --scope all --json --live live.jsonl` | one JSON line per piece of code as soon as it is reviewed (`event`: `start`, `unit`) |
 | Change a setting for one review | `aigit review --scope all --set llm.max_units=500 --json` | any entry of `.aigit/config.yml` |

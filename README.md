@@ -127,7 +127,7 @@ aigit install                      # pre-push hook, .aigit/config.yml, a reviews
 aigit llm add lmstudio --model <name> --id local
 aigit llm use all local            # or a different provider per role: triage, review, judge, fix, study
 aigit llm status
-aigit review --scope staged        # or range:A..B, commit:SHA, dir:path, all
+aigit review --scope staged        # or range:A..B, commit:SHA, dir:path,path, all
 git push                           # now gated
 ```
 

@@ -44,8 +44,16 @@ def build(repo: Path, kind: str, arg: str = "", exclude: list[str] | None = None
         rng = f"{arg}^..{arg}"
         files, lines, label = gitutil.changed_files(repo, rng), gitutil.changed_lines(repo, rng), f"commit {arg[:10]}"
     elif kind in ("dir", "module"):
-        base = (repo / arg).resolve()
-        files = [f for f in gitutil.tracked_files(repo) if (repo / f).resolve().is_relative_to(base)]
+        root = repo.resolve()
+        bases = []
+        for name in filter(None, (a.strip() for a in arg.split(","))):
+            base = (root / name).resolve()
+            if not base.is_dir() or not base.is_relative_to(root):
+                raise ValueError(f"cartella non trovata nel progetto: {name}")
+            bases.append("" if base == root else base.relative_to(root).as_posix() + "/")
+        if not bases:
+            raise ValueError("indica almeno una cartella, es. dir:src,tools")
+        files = [f for f in gitutil.tracked_files(repo) if f.startswith(tuple(bases))]
         lines, rng, label = None, "", f"{kind} {arg}"
     elif kind == "all":
         files, lines, rng, label = gitutil.tracked_files(repo), None, "", "tutto il progetto"

@@ -713,7 +713,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_uninstall)
 
     s = sub.add_parser("review", help="esegue una review")
-    s.add_argument("--scope", default="staged", help="staged | all | range:A..B | commit:SHA | dir:PATH | module:PATH")
+    s.add_argument("--scope", default="staged", help="staged | all | range:A..B | commit:SHA | dir:PATH[,PATH...] (with their subfolders) | module:PATH")
     s.add_argument("--json", action="store_true")
     s.add_argument("--sarif", help="scrive anche un file SARIF 2.1.0")
     s.add_argument("--set", action="append", metavar="VOCE=VALORE", help="cambia una voce della configurazione solo per questa review, es. llm.max_units=500")

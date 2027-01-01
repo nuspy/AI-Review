@@ -356,3 +356,22 @@ def test_a_tool_that_answers_no_json_is_an_error_not_zero_problems(tmp_path):
     (tmp_path / "a.py").write_text("import os\n")
     r = Ruff({"args": ["--opzione-che-non-esiste"]}).analyze(Scope("all", tmp_path, "tutto", ["a.py"]))
     assert r.error and "opzione-che-non-esiste" in r.error
+
+
+def test_a_scope_of_several_folders_takes_everything_below_them(tmp_path):
+    import subprocess
+
+    import pytest
+
+    from aigit import scope
+    for n in ("a/x.py", "a/sub/deep/y.py", "ab/no.py", "c/z.py", "c/.venv/lib.py", "top.py"):
+        (tmp_path / n).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / n).write_text("x = 1\n")
+    (tmp_path / ".gitignore").write_text(".venv/\n")
+    for c in (["init", "-q"], ["add", "."]):
+        subprocess.run(["git", *c], cwd=tmp_path, check=True)
+    assert sorted(scope.build(tmp_path, "dir", "a, c").files) == ["a/sub/deep/y.py", "a/x.py", "c/z.py"]
+    assert len(scope.build(tmp_path, "dir", ".").files) == 6 - 1 + 1
+    for bad in ("", "nothere", "../x"):
+        with pytest.raises(ValueError):
+            scope.build(tmp_path, "dir", bad)

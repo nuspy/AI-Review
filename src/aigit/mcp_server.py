@@ -90,7 +90,7 @@ def _events(d: Path) -> list[dict]:
 def review_start(repo: str, scope: str = "range:@{u}..HEAD", llm: str = "", lenses: list[str] | None = None, deps: bool = True, steps: list[str] | None = None,
                  settings: dict[str, Any] | None = None) -> dict:
     """Start a code review in the background and return its `run` number at once; read the results while they arrive with review_progress.
-    `repo`: a folder of the git repository. `scope`: staged, all, range:A..B, commit:SHA, dir:PATH. `llm`: off (only linters and scanners),
+    `repo`: a folder of the git repository. `scope`: staged, all, range:A..B, commit:SHA, dir:PATH or dir:PATH,PATH (folders with everything below them). `llm`: off (only linters and scanners),
     advisory or blocking; empty keeps the project's setting. `steps`: which levels to run, empty for all three, always in this order: static
     (linters, scanners, libraries), tests (runs the tests and measures what they cover), model. They can run one at a time: the model alone is
     given the static results of the last review that had them. `lenses`: what the model looks for (list with `lenses`). `settings`: other
