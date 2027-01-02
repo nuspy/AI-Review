@@ -569,6 +569,7 @@ def verify_fix(repo: Path, cfg: dict, members: list[dict], new: dict[str, str], 
         else:
             tests_ok, said = _tests(b, cfg, new, crlf, [u.symbol for u in units])
             add("test", tests_ok, said)
+            checks[-1]["v"] = bench.VERSION
             if tests_ok is False:
                 return "failed", checks
 
@@ -775,7 +776,11 @@ def outdated(row, cfg: dict, repo: Path) -> bool:
         return False
     checks = {c["name"] for c in json.loads(row["checks"])}
     unproved = any(c["name"] == "problema dimostrato" and "per il codice Python" in c["detail"] for c in json.loads(row["checks"])) and not proof.how(repo, cfg, {f: _read(repo, f)[0] for f in json.loads(row["files"]) if (repo / f).is_file()}).why
-    return "secondo parere" in row["checks"] and worse.NAME not in checks or unproved or _harm_is_old(row) or _reach_is_old(row)
+    return "secondo parere" in row["checks"] and worse.NAME not in checks or unproved or _harm_is_old(row) or _reach_is_old(row) or _bench_is_old(row)
+
+
+def _bench_is_old(row) -> bool:
+    return any(c["name"] == "test" and c["ok"] is None and "gia' prima della correzione" in c["detail"] and c.get("v", 1) < bench.VERSION for c in json.loads(row["checks"]))
 
 
 def _reach_is_old(row) -> bool:
@@ -789,7 +794,7 @@ def _harm_is_old(row) -> bool:
 def _look_again(store, gw, repo: Path, row, cfg: dict, new: dict[str, str], graph) -> str | None:
     """Solo la domanda sul danno, per una proposta a cui manca solo quella; None se va rifatto tutto."""
     checks, was = json.loads(row["checks"]), {f: _read(repo, f)[0] if (repo / f).is_file() else None for f in new}
-    if row["recheck"] or not _harm_is_old(row) or _reach_is_old(row) or any(c["name"] == "problema dimostrato" and c["ok"] is None for c in checks):
+    if row["recheck"] or not _harm_is_old(row) or _reach_is_old(row) or _bench_is_old(row) or any(c["name"] == "problema dimostrato" and c["ok"] is None for c in checks):
         return None
     graph = graph or CodeGraph.build(repo, gitutil.tracked_files(repo), cfg["paths"]["exclude"])
     try:

@@ -264,3 +264,5 @@ write each session's "instructions" in English as a checklist a reviewer applies
 {{"steps":[{{"id":"short-kebab-slug","title":"short title in Italian","instructions":"...","files":[],"severity_cap":"medium","blocking":false}}],"ignored":[{{"text":"the request","reason":"why, in Italian"}}]}}
 », in
 lint: {0}, {1} correction{2} by {3}
+gia' prima della correzione
+Output ONLY one JSON object: {"said":[{"n":1,"meant":"","who":"","is":"repair|harm|nothing|owner","why":""}]}. Write in Italian, each text within 30 words.

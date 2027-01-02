@@ -104,6 +104,19 @@ def test_a_fix_that_takes_away_a_name_still_used_fails(project):
     assert lostnames.lost(project, {"calc.py": CALC}, {"calc.py": gone}) == ["use (tests/test_calc.py)"]
 
 
+def test_the_bench_holds_the_new_files_git_does_not_know_yet_and_not_the_ignored_ones(project):
+    (project / "fresh.py").write_text("z = 1\n")
+    (project / ".gitignore").write_text("*.log\n")
+    (project / "x.log").write_text("x")
+    with bench.borrow(project, load(project)) as b:
+        assert (b.tmp / "fresh.py").is_file() and not (b.tmp / "x.log").exists()
+
+
+def test_a_change_whose_tests_failed_on_the_old_bench_is_tried_again(project):
+    row = {"checks": '[{"name": "test", "ok": null, "detail": "questi test fallivano gia\' prima della correzione"}]'}
+    assert fixes._bench_is_old(row) and not fixes._bench_is_old({"checks": row["checks"].replace('"ok"', '"v": %d, "ok"' % bench.VERSION)})
+
+
 def test_the_bench_goes_back_to_the_project_and_keeps_the_persons_folders_out(project):
     cfg = load(project)
     with bench.borrow(project, cfg) as b:

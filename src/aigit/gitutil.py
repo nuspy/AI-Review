@@ -91,6 +91,11 @@ def tracked_files(repo: Path) -> list[str]:
     return [l for l in git(repo, "ls-files").splitlines() if l]
 
 
+def present_files(repo: Path) -> list[str]:
+    """I file del progetto di adesso: anche quelli nuovi che git non conosce ancora, non quelli che gli si e' detto di ignorare."""
+    return tracked_files(repo) + [l for l in git(repo, "ls-files", "--others", "--exclude-standard", check=False).splitlines() if l]
+
+
 def file_at_worktree(repo: Path, rel: str) -> list[str]:
     try:
         return (repo / rel).read_text(encoding="utf-8", errors="replace").splitlines()

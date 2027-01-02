@@ -31,6 +31,9 @@ def _rmtree(path: Path) -> None:
     shutil.rmtree(path, onerror=onerror)
 
 
+VERSION = 2        # cambia quando la copia di prova cambia: i test che «fallivano gia' prima» con quella di ieri si riprovano
+
+
 class Bench:
     def __init__(self, repo: Path):
         self.repo = repo
@@ -78,7 +81,7 @@ class Bench:
 @contextlib.contextmanager
 def borrow(repo: Path, cfg: dict):
     """Un banco gia' riallineato, o None se il progetto e' oltre `fixes.copy_limit_mb`. Chi lavora in parallelo ne ha uno ciascuno."""
-    files = [f for f in gitutil.tracked_files(repo) if (repo / f).is_file()]
+    files = [f for f in gitutil.present_files(repo) if (repo / f).is_file()]
     if sum((repo / f).stat().st_size for f in files) > int(cfg.get("fixes", {}).get("copy_limit_mb", 300)) * 1_000_000:
         yield None
         return
