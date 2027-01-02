@@ -9,7 +9,7 @@ from . import blind, called, gitutil
 
 AROUND, BODY, MOST_BODIES = 45, 70, 12                           # righe attorno a una modifica, righe di una funzione chiamata, quante se ne mostrano
 NAME = "cosa peggiora"
-VERSION = 2                                                      # cresce quando si guarda una cosa in piu': le proposte di prima si riguardano
+VERSION = 3                                                      # cresce quando si guarda una cosa in piu': le proposte di prima si riguardano
 KINDS = {
     "lost": "a value that used to be saved, returned, shown or sent is no longer. Follow each value the new lines hand to a function INTO the body of that function: does it use that key or argument, or ignore it without a word? Also a list read in order (a conversation, a log, a history) that was whole up to where it stopped and now has a hole in the middle: whoever reads it takes the two sides as following each other.",
     "erased": "something a person or another part of the program wrote is removed or put back to a default: records not named in the new data, a state moved by hand, an entry added elsewhere. For every remove, overwrite or reset among the new lines say who else can have written what it touches, and how the code tells those apart.",
@@ -41,8 +41,9 @@ The problems come from a reviewer who is sometimes wrong: do not take their word
 - "harm": a use that is legitimate, and that the problem does not complain of, went well before and goes worse now: a value no longer kept, work that is stopped, repeated without end or much slower, a limit nobody asked for, a wrong state left behind, a reader that gets less than it needs.
   What was "meant" is "harm" when it goes away, unless the example in "who" shows a wrong result with the old code.
 - "nothing": the case is not reached, or nobody notices the difference.
+- "owner": only for a line marked RULE, and only when the two outcomes are both sensible and the choice belongs to who owns the program: what a person, tool or model may do without being asked, what is paid, sent outside or deleted, which account, model, voice, server or file is used in place of the one that was chosen and is missing, a threshold or a limit picked on purpose. NOT "owner": a malformed, mistyped or impossible input now refused, or told with an error instead of a crash; a value the caller wrote that used to be dropped or misread and now counts; the same rule now carried out in a case it had forgotten (upper case, a path written in another way, an empty file); a failure no longer reported as a success: these are "repair".
 A problem that says "there is no limit" or "the measure may be missing" does not make a new limit or refusal right by itself: if long or large legitimate work is now stopped, or something that worked without the measure is now refused, it is "harm".
-Output ONLY one JSON object: {"said":[{"n":1,"meant":"","who":"","is":"repair|harm|nothing","why":""}]}. Write in Italian, each text within 30 words."""
+Output ONLY one JSON object: {"said":[{"n":1,"meant":"","who":"","is":"repair|harm|nothing|owner","why":""}]}. Write in Italian, each text within 30 words."""
 
 
 def _bodies(graph, repo: Path, new: dict[str, str], diff: str) -> str:
@@ -110,11 +111,13 @@ def look(gw, cfg: dict, graph, repo: Path, was: dict[str, str | None], new: dict
     got, _ = gw.complete_json("judge", SYSTEM, protect(asked), blind._with("kinds"), lens="worse", version=str(VERSION), max_tokens=6000)
     seen = [x for x in got["kinds"] if x.get("happens") is True]
     rules, bad = [x for x in seen if x.get("kind") == RULE and x.get("sure") is not False], [x for x in seen if x.get("kind") != RULE]
+    bad, rules = bad + rules, []
     if bad:                                                    # chi non conosce il problema prende per danno anche la riparazione: lo decide una seconda domanda
-        said = "\n".join(f"{n}. {x.get('case', '')} Before: {x.get('before', '')} After: {x.get('after', '')}" for n, x in enumerate(bad, 1))
+        said = "\n".join(f"{n}. {'RULE: ' if x.get('kind') == RULE else ''}{x.get('case', '')} Before: {x.get('before', '')} After: {x.get('after', '')}" for n, x in enumerate(bad, 1))
         weighed, _ = gw.complete_json("judge", SYSTEM_WEIGH, protect(f"{asked}\n\n<problems>\n" + "\n".join(f"- {p[:900]}" for p in problems) + f"\n</problems>\n\n<said>\n{said}\n</said>"),
-                                      blind._with("said"), lens="worse", version="1", max_tokens=4000)
+                                      blind._with("said"), lens="worse", version="2", max_tokens=5000)
         by = {str(x.get("n")): x for x in weighed["said"]}
+        rules = [x for n, x in enumerate(bad, 1) if x.get("kind") == RULE and by.get(str(n), {}).get("is", "owner") == "owner"]
         harm = [x for n, x in enumerate(bad, 1) if by.get(str(n), {}).get("is") == "harm"]
         if certain := [x for x in harm if x.get("sure") is not False]:
             return False, _say(certain)

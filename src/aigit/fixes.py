@@ -788,7 +788,7 @@ def _reach_is_old(row) -> bool:
 
 
 def _harm_is_old(row) -> bool:
-    return any(c["name"] == worse.NAME and c.get("v", 1) < worse.VERSION for c in json.loads(row["checks"]))
+    return any(c["name"] == worse.NAME and c.get("v", 1) < (worse.VERSION if c["ok"] is None else 2) for c in json.loads(row["checks"]))
 
 
 def _look_again(store, gw, repo: Path, row, cfg: dict, new: dict[str, str], graph) -> str | None:

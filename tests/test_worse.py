@@ -55,10 +55,12 @@ def test_a_harm_stops_the_change_a_repair_does_not_and_what_was_meant_is_for_a_p
     assert ok is None and "da guardare" in said
 
 
-def test_a_changed_rule_is_for_the_person_and_does_not_need_the_second_question(project):
-    m = Model(also=[{"kind": "rule", "case": "manca la chiave", "before": "si ferma", "after": "usa quella di un altro", "happens": True, "sure": True}])
+def test_a_changed_rule_is_weighed_and_is_for_the_person_only_when_it_is_the_owners_choice(project):
+    rule = {"kind": "rule", "case": "manca la chiave", "before": "si ferma", "after": "usa quella di un altro", "happens": True, "sure": True}
+    m = Model(**{"is": "owner"}, also=[rule])
     fine, said = _look(project, m)
-    assert fine is None and "usa quella di un altro" in said and len(m.asked) == 1
+    assert fine is None and "usa quella di un altro" in said and len(m.asked) == 2
+    assert _look(project, Model(**{"is": "repair"}, also=[rule]))[0] is not False
 
 
 def test_a_proposal_checked_before_the_rule_was_looked_at_gets_only_that_question(project, monkeypatch):
