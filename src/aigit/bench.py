@@ -31,12 +31,20 @@ def _rmtree(path: Path) -> None:
     shutil.rmtree(path, onerror=onerror)
 
 
-VERSION = 2        # cambia quando la copia di prova cambia: i test che «fallivano gia' prima» con quella di ieri si riprovano
+VERSION = 3        # cambia quando la copia di prova cambia: i test che «fallivano gia' prima» con quella di ieri si riprovano
+
+
+def _own_path(repo: Path) -> re.Pattern:
+    """Il percorso assoluto del progetto com'e' scritto nei suoi file: con qualunque barra e, su Windows, maiuscole o minuscole."""
+    parts = [re.escape(p) for p in re.split(r"[\\/]+", str(repo)) if p]
+    lead = "" if os.name == "nt" else "/"
+    return re.compile((lead + r"([\\/]+)".join(parts[:2]) + "".join(r"[\\/]+" + p for p in parts[2:]) + r"(?![\w.-])").encode(), re.I if os.name == "nt" else 0)
 
 
 class Bench:
     def __init__(self, repo: Path):
         self.repo = repo
+        self.own = _own_path(repo)
         self.root = Path(tempfile.mkdtemp(prefix="aigit-banco-")).resolve()
         self.tmp, self.home = self.root / "p", self.root / "home"
         self.home.mkdir()
@@ -55,8 +63,19 @@ class Bench:
             if self.have.get(rel) != mark or rel in self.dirty:
                 dst = self.tmp / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(self.repo / rel, dst)
+                data = (self.repo / rel).read_bytes()
+                here = self.here(data)
+                if here == data:
+                    shutil.copy2(self.repo / rel, dst)
+                else:
+                    dst.write_bytes(here)
         self.have, self.dirty = now, set()
+
+    def here(self, data: bytes) -> bytes:
+        """Il testo con il percorso del progetto cambiato in quello della copia: uno script che lo ha scritto dentro non tocca il progetto vero."""
+        if b"\0" in data[:8192]:
+            return data
+        return self.own.sub(lambda m: self.tmp.as_posix().replace("/", m[1].decode()).encode(), data)
 
     def put(self, rel: str, text: str | None, crlf: bool = False) -> None:
         """Scrive (o con None toglie) un file della copia; al prossimo `align` torna come nel progetto."""
@@ -66,7 +85,7 @@ class Bench:
             path.unlink(missing_ok=True)
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes((text.replace("\n", "\r\n") if crlf else text).encode("utf-8"))
+        path.write_bytes(self.here((text.replace("\n", "\r\n") if crlf else text).encode("utf-8")))
 
     def env(self) -> dict:
         h = str(self.home)

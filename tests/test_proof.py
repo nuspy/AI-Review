@@ -146,3 +146,19 @@ def test_a_changed_value_brings_the_tests_of_the_functions_that_read_it():
     old = "KINDS = ('a',)\n\n\ndef kinds():\n    return KINDS\n\n\ndef other():\n    return 1\n"
     assert set(languages.of("x.py").touched(old, old.replace("('a',)", "('a', 'b')"))) == {"KINDS", "kinds"}
     assert languages.of("x.py").touched(old, old.replace("return 1", "return 2")) == ["other"]
+
+
+def test_a_script_that_names_the_project_by_its_full_path_writes_in_the_copy(project):
+    """Un percorso fisso dentro uno script non porta la prova a scrivere nel progetto vero, con qualunque barra; una cartella dal nome simile resta com'e'."""
+    full = str(project)
+    (project / "out.txt").write_text("vero")
+    (project / "dump.py").write_text(f"def dump():\n    open({(full + '/out.txt').replace(chr(92), '/')!r}, 'w').write('finto')\n\n\nNEAR = {full + '-copia'!r}\nBACK = {full!r}\n")
+    for a in (["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "y"]):
+        subprocess.run(["git", *a], cwd=project, check=True)
+    cfg = load(project)
+    with bench.borrow(project, cfg) as b:
+        b.put("tests/test_dump.py", f"import dump\n\n\ndef test_dump():\n    dump.dump()\n    assert dump.NEAR == {full + '-copia'!r}\n    assert open(dump.BACK + '/out.txt').read() == 'finto'\n")
+        ok, _, out = bench.run_tests(b, cfg, ["tests/test_dump.py"], 60)
+        assert ok, out
+        assert (b.tmp / "out.txt").read_text() == "finto"
+    assert (project / "out.txt").read_text() == "vero"
