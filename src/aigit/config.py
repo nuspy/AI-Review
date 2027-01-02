@@ -115,6 +115,7 @@ DEFAULTS: dict[str, Any] = {
         "impact": True,                # dopo la correzione guarda uno per uno i punti del progetto che usano cio' che cambia
         "impact_places": 60,
         "simpler_within": 8,           # una correzione fatta solo per la semplicita' non puo' aggiungere piu' righe di queste
+        "most_parameters": 7,          # una correzione fatta solo per la semplicita' non puo' creare una funzione con piu' valori da passare; 0 = nessun tetto
         "related_tests": 6,            # file di test del progetto, fra quelli che riguardano i file toccati, eseguiti a ogni correzione
         "python": "",                  # il Python con cui provare i test; vuoto = l'ambiente virtuale del progetto, poi quello di aigit
         "run_tests": "auto",           # auto = i test che riguardano i file toccati, o `test_command` | never
@@ -159,7 +160,8 @@ DEFAULTS: dict[str, Any] = {
         "languages": ["python", "go", "javascript", "typescript", "rust", "java", "csharp", "kotlin", "c", "cpp", "php", "ruby"],   # linguaggi in cui si generano test (servono i loro strumenti per provarli)
     },
     "report": {"enabled": True, "auto_export": [], "browser": "", "dir": ".aigit/reports", "max_nodes": 30, "depth": 1, "snippet_lines": 3},
-    "paths": {"exclude": [".git", ".venv", "venv", "node_modules", "target", "build", "dist", "__pycache__", ".aigit"]},
+    "paths": {"exclude": [".git", ".venv", "venv", "node_modules", "target", "build", "dist", "__pycache__", ".aigit"],
+              "others": []},            # file scritti da altri e tenuti com'erano (es. "lib/*_encoding.py"): si correggono solo gli errori, non si riordinano
 }
 
 

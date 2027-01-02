@@ -84,6 +84,7 @@ SETTINGS: dict[str, dict] = {
     "llm.context.reach": {"type": "int", "min": 0, "max": 200, "label": "Fin dove arriva il codice: quanti punti del progetto mostrare al modello"},
     "fixes.repairs": {"type": "int", "min": 0, "max": 10, "label": "Quante volte il modello rifà da solo una correzione che non supera le prove"},
     "fixes.proof": {"type": "bool", "label": "Dimostra ogni errore con un test che fallisce prima e passa dopo"},
+    "fixes.most_parameters": {"type": "int", "min": 0, "max": 50, "label": "Valori al massimo di una funzione creata solo per semplificare (0 = nessun tetto)"},
     "fixes.related_tests": {"type": "int", "min": 1, "max": 200, "label": "File di test eseguiti per ogni correzione"},
     "bulk.formal": {"type": "bool", "label": "Nel blocco: le correzioni formali degli strumenti"},
     "bulk.proved": {"type": "bool", "label": "Nel blocco: le modifiche del modello verificate"},

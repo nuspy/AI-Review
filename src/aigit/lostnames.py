@@ -18,6 +18,10 @@ def _names(rel: str, text: str) -> tuple[set[str], set[str], set[str]] | None:
     return lang.names(text, Path(rel).suffix.lower()) if lang else None
 
 
+def names(rel: str, text: str) -> tuple[set[str], set[str], set[str]] | None:
+    return _names(rel, text)
+
+
 def _takes(rel: str, text: str, module: str, name: str) -> bool:
     """Vero se `text` prende `name` dal file che si chiama `module`."""
     lang = languages.of(rel)

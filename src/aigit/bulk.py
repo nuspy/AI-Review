@@ -16,7 +16,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import bench, changes, commits, fixes, gitutil, lostnames
+from . import bench, changes, commits, fixes, gitutil, lostnames, worth
 from .analyzers.base import find_tool, run_on
 from .models import STATUS_FIXED, STATUS_OPEN
 from .scope import Scope
@@ -404,8 +404,10 @@ def find(repo: Path, cfg: dict, store, scope: Scope, say=lambda _t: None) -> dic
                 mine = sorted(json.loads(r["base"]))
                 if set(mine) & set(files):
                     outside = any(((store.finding_by_fp(fp) or {"extra": {}})["extra"].get("judge") or {}).get("outside") for fp in json.loads(r["members"]))
-                    items.append(Item("proved", "modello", "", r["file"], r["line"], r["explanation"], fix=r["id"], files=mine, on=not outside,
-                                      why="si basa su un fatto fuori dal progetto: controllalo prima" if outside else ""))
+                    new, was, _ = fixes.materialize(store, repo, r)
+                    unfit = worth.unfit(cfg, fixes.members_of(store, r), was, new)
+                    items.append(Item("proved", "modello", "", r["file"], r["line"], r["explanation"], fix=r["id"], files=mine, on=not outside and not unfit,
+                                      why=unfit or ("si basa su un fatto fuori dal progetto: controllalo prima" if outside else "")))
     kept = load(repo).get("left_out", {})
     for i, x in enumerate(items, 1):
         x.id = str(i)

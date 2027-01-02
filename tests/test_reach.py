@@ -3,7 +3,7 @@ import subprocess
 
 import pytest
 
-from aigit import bench, fixes, index, reach, reread
+from aigit import bench, fixes, index, reach, reread, worth
 from aigit.config import load
 from aigit.graph import CodeGraph
 from aigit.models import Finding, Severity
@@ -136,3 +136,27 @@ def test_a_change_made_to_simplify_that_makes_the_code_longer_fails(repo):
     new = FILES["core.py"] + "".join(f"\n\ndef helper{i}():\n    return {i}\n" for i in range(8))
     how, checks = fixes.verify_fix(repo, cfg, [f], {"core.py": new}, {"core.py": False}, "", None, [])
     assert how == "failed" and checks[-1]["name"] == "più semplice"
+
+
+def _orphan(**answer):
+    return {"source": "orphans", "fingerprint": "f1", "message": "m", "file": "core.py", "line_start": 1, "extra": {"orphan": {"symbol": "list", "answer": {"same_as": None, **answer}}}}
+
+
+def test_a_function_nobody_calls_is_not_taken_away_unless_another_does_its_work(repo):
+    cfg, new = load(repo), FILES["core.py"].replace("def list(x):\n    return x\n", "")
+    was = {"core.py": FILES["core.py"]}
+    assert "nessun'altra funzione" in worth.unfit(cfg, [_orphan()], was, {"core.py": new})
+    assert not worth.unfit(cfg, [_orphan(same_as={"symbol": "x", "file": "y.py"})], was, {"core.py": new})
+    assert not worth.unfit(cfg, [_orphan()], was, {"core.py": FILES["core.py"] + "\nlist(1)\n"})
+
+
+def test_a_simplification_that_asks_for_many_values_or_tidies_a_file_of_others_is_not_written(repo):
+    cfg, tidy = load(repo), {"source": "llm:simplicity", "fingerprint": "f1", "message": "m", "file": "core.py", "line_start": 1}
+    was = {"core.py": FILES["core.py"]}
+    wide = {"core.py": FILES["core.py"] + "\n\ndef both(a, b, c, d, e, f, g, h):\n    return a\n"}
+    assert "8 valori" in worth.unfit(cfg, [tidy], was, wide) and not worth.unfit(cfg, [{**tidy, "source": "llm:logic"}], was, wide)
+    script = {"page.js": FILES["page.js"] + "function both(a, b, c, d, e, f, g, h) { return a; }\n"}
+    assert "8 valori" in worth.unfit(cfg, [{**tidy, "file": "page.js"}], {"page.js": FILES["page.js"]}, script)
+    cfg["paths"]["others"] = ["co*.py"]
+    small = {"core.py": FILES["core.py"] + "\nX = 1\n"}
+    assert "scritti da altri" in worth.unfit(cfg, [tidy], was, small) and not worth.unfit(cfg, [{**tidy, "source": "llm:errors"}], was, small)

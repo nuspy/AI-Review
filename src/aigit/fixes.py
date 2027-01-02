@@ -23,7 +23,7 @@ from pathlib import Path
 
 from . import bench, blind, commits, proof, reach, testgen
 from . import context as ctxmod
-from . import called, diffview, gitutil, languages, lostnames, newcalls, places, worse
+from . import called, diffview, gitutil, languages, lostnames, newcalls, places, worse, worth
 from .graph import CodeGraph
 from .llm.gateway import LlmGateway, LlmUnavailable
 from .llm.redact import MASK, is_sensitive_file, redact
@@ -239,6 +239,8 @@ def propose_fix(store, gw: LlmGateway, cfg: dict, repo: Path, f: dict | list[dic
         for p in (m.get("extra") or {}).get("places") or []:
             if p.get("file") and p.get("start") and readable(p["file"]) and (repo / p["file"]).is_file():
                 focus.setdefault(p["file"], set()).add(int(p["start"]))
+    if worth.only_tidies(members) and worth.of_others(at[0].file, cfg):
+        raise LlmUnavailable(f"{at[0].file} è scritto da altri (paths.others): si correggono solo i suoi errori")
     units, _ = build_units(repo, list(focus), focus, max_lines=int(cfg["llm"].get("max_unit_lines", 150)), max_units=10 ** 6)
     if not units:
         raise LlmUnavailable("nessun codice da mostrare al modello per questo finding")
@@ -519,6 +521,10 @@ def verify_fix(repo: Path, cfg: dict, members: list[dict], new: dict[str, str], 
         if more > int(fcfg.get("simpler_within", 8)):                   # l'unico motivo della modifica e' la semplicita'
             add("più semplice", False, f"la modifica aggiunge {more} righe di codice per rendere il codice più semplice: se non c'è un modo più corto, il problema non vale la modifica (not_solved)")
             return "failed", checks
+    unfit = worth.unfit(cfg, members, was, new)
+    if unfit:
+        add(worth.NAME, False, unfit)
+        return "failed", checks
     looks = graph is not None and fcfg.get("impact", True)
     arrives: bool | None = None
     calls = reach.broken_calls(repo, graph, was, new) if looks else []
